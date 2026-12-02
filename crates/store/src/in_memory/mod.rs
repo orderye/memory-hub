@@ -12,11 +12,11 @@ use mem_core::{
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
     DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
     IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
-    MemoryFilter, MemoryRelation, MemoryRelationKind, MemoryStats, MemoryStatus, MemoryTask,
-    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
-    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, ProposalStatus, Scored, SessionRecord,
-    TaskStatus, VersionChange,
+    MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryStats,
+    MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
+    ProposalStatus, Scored, SessionRecord, TaskStatus, VersionChange,
 };
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -54,6 +54,10 @@ pub struct InMemoryHubStore {
     dream_transcripts: RwLock<BTreeMap<(Namespace, String, i32, String), DreamTranscript>>,
     /// Dreaming 运行审计（按 started_at 排序）
     dream_runs: RwLock<Vec<DreamRun>>,
+    /// 主题页：(namespace, slug) → page
+    pages: RwLock<BTreeMap<(Namespace, String), MemoryPage>>,
+    /// 页面链接：(page_id, memory_id, section_key) → link
+    page_links: RwLock<BTreeMap<(Uuid, Uuid, String), MemoryPageLink>>,
 }
 
 /// 内部账户记录（含口令散列）
@@ -221,4 +225,5 @@ mod collections;
 mod dreaming;
 mod integration;
 mod memory;
+mod pages;
 mod working;

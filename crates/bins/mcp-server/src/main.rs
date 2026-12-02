@@ -49,7 +49,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ===== 存储 =====
-    let (store, dreaming_store, transcript_store, shared_rate_store) = build_store(&cfg).await?;
+    let (store, dreaming_store, transcript_store, page_store, shared_rate_store) =
+        build_store(&cfg).await?;
     info!(mode = %store::storage_mode_label(cfg_is_pg(&cfg)), "存储已就绪");
 
     // ===== 内嵌后台作业（可选，HUB_EMBEDDED_WORKER=1）=====
@@ -64,6 +65,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             store.clone(),
             Some(dreaming_store.clone()),
             Some(transcript_store.clone()),
+            Some(page_store.clone()),
             rate_store,
             &cfg,
         )?;
@@ -254,14 +256,17 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let dreaming_service: Option<Arc<mem_core::DreamingService>> = if cfg.dreaming_enabled {
         extractor.map(|extractor| {
-            Arc::new(mem_core::DreamingService::new(
-                dreaming_store,
-                extractor,
-                cfg.dreaming_mode.clone(),
-                cfg.dreaming_max_sessions_per_run,
-                cfg.dreaming_max_notes_per_session,
-                cfg.evidence_retention_days,
-            ))
+            Arc::new(
+                mem_core::DreamingService::new(
+                    dreaming_store,
+                    extractor,
+                    cfg.dreaming_mode.clone(),
+                    cfg.dreaming_max_sessions_per_run,
+                    cfg.dreaming_max_notes_per_session,
+                    cfg.evidence_retention_days,
+                )
+                .with_pages(page_store.clone()),
+            )
         })
     } else {
         None
@@ -292,6 +297,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(service) = dreaming_service {
         dispatcher = dispatcher.with_dreaming(service);
     }
+    dispatcher = dispatcher.with_pages(Arc::new(mem_core::PageService::new(page_store)));
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }
@@ -403,6 +409,7 @@ async fn build_store(
     Arc<dyn MemoryHubStore>,
     Arc<dyn mem_core::DreamingStore>,
     Arc<dyn mem_core::DreamTranscriptStore>,
+    Arc<dyn mem_core::PageStore>,
     Option<Arc<dyn common::RateLimitStore>>,
 )> {
     if cfg_is_pg(cfg) {
@@ -420,7 +427,8 @@ async fn build_store(
                 let pg = Arc::new(pg);
                 let dreaming: Arc<dyn mem_core::DreamingStore> = pg.clone();
                 let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = pg.clone();
-                return Ok((pg, dreaming, transcripts, Some(shared)));
+                let pages: Arc<dyn mem_core::PageStore> = pg.clone();
+                return Ok((pg, dreaming, transcripts, pages, Some(shared)));
             }
             Err(e) => {
                 let allow_fallback = std::env::var("HUB_STORE_FALLBACK_MEMORY")
@@ -444,7 +452,8 @@ async fn build_store(
     let memory = Arc::new(InMemoryHubStore::new());
     let dreaming: Arc<dyn mem_core::DreamingStore> = memory.clone();
     let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = memory.clone();
-    Ok((memory, dreaming, transcripts, None))
+    let pages: Arc<dyn mem_core::PageStore> = memory.clone();
+    Ok((memory, dreaming, transcripts, pages, None))
 }
 
 /// Bearer 令牌 → AuthCtx 的内省器（离线验签，无需回调授权服务器）

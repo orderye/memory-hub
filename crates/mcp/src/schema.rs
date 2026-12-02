@@ -1,6 +1,6 @@
 //! MCP 工具 JSON Schema 规范定义
 //!
-//! 40 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
+//! 42 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
 //! 与 Agent 记忆集合治理。
 //! 每个 schema 都关闭 `additionalProperties` 并给出边界约束——
 //! 这是与调用方 Agent 的契约：schema 之外的字段一律拒绝。
@@ -60,6 +60,9 @@ fn terminal_task_status_values() -> Vec<&'static str> {
         mem_core::TaskStatus::terminal(),
         mem_core::TaskStatus::as_str,
     )
+}
+fn page_status_values() -> Vec<&'static str> {
+    domain_values(mem_core::PageStatus::all(), mem_core::PageStatus::as_str)
 }
 fn code_change_values() -> Vec<&'static str> {
     domain_values(
@@ -159,7 +162,7 @@ fn collection_filter_schema() -> Value {
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// 全局缓存：40 个 ToolDefinition 仅构建一次
+/// 全局缓存：42 个 ToolDefinition 仅构建一次
 static TOOL_DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
 
 /// 全局缓存：工具名 → 作用域的快速查找表
@@ -847,6 +850,50 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        // ===== 主题页（P2，派生视图）=====
+        ToolDefinition {
+            name: "memory_pages_list",
+            description: "列出命名空间的主题页（派生视图，不是事实源）。页面按主题标签聚合，可随时重建；删除页面不删除记忆。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "status": { "enum": page_status_values(), "description": "页面状态过滤（省略 = 不限）" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "memory_page_get",
+            description: "读取单个主题页正文与链接的 memory id；页面是派生视图，详细事实仍用 memory_get / memory_search。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace", "slug"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "slug": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^[a-z0-9._-]+$"
+                    }
+                }
+            }),
+        },
         // ===== 认知增强：对话提炼与提案审核 =====
         ToolDefinition {
             name: "cognitive_chat_propose",
@@ -1434,8 +1481,8 @@ mod tests {
         let defs = get_tool_definitions();
         assert_eq!(
             defs.len(),
-            40,
-            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming 工具"
+            42,
+            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming + 2 个主题页工具"
         );
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
@@ -1485,6 +1532,8 @@ mod tests {
             "memory_collection_unbind",
             "memory_dream_run",
             "memory_dream_status",
+            "memory_pages_list",
+            "memory_page_get",
         ] {
             assert!(names.contains(&expected), "认知增强工具缺少: {}", expected);
         }

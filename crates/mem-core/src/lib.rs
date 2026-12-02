@@ -32,6 +32,7 @@ pub mod fingerprint;
 pub mod infra;
 pub mod integration_service;
 pub mod memory_service;
+pub mod page_service;
 pub mod redaction;
 pub mod testing;
 pub mod working_memory_service;
@@ -70,13 +71,13 @@ pub use domain::{
     DreamRun, DreamRunStatus, DreamSessionSummary, DreamTranscript, EvidenceSourceKind,
     ExperienceCandidate, ExperienceChangeKind, ExperienceStatus, ExperienceTransition,
     ExperienceVersion, IntegrationKind, IntegrationProposal, MemoryCollection, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPatch, MemoryRelation,
-    MemoryRelationKind, MemoryScene, MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience,
-    MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision,
-    NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemory,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page, ProposalStatus,
-    ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot, Scored, TaskStatus,
-    UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
+    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage, MemoryPageLink,
+    MemoryPatch, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStats, MemoryStatus,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemory, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page,
+    PageStatus, ProposalStatus, ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot,
+    Scored, TaskStatus, UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
 };
 pub use dreaming_service::DreamingService;
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
@@ -85,8 +86,8 @@ pub use infra::{
     BackupStore, ChatCognitiveExtractor, Clock, CodingStore, CognitiveProposalStore,
     CollectionStore, CreateProposalOutcome, DreamRunStore, DreamTranscriptStore, DreamingStore,
     Embedder, EvidenceStore, ExperienceStore, GrantStore, IntegrationStore, MemoryHubStore,
-    MemoryStore, RelationStore, Retriever, SessionRecord, SystemClock, TaskStore,
-    TokenIntrospector,
+    MemoryPageStore, MemoryStore, PageStore, RelationStore, Retriever, SessionRecord, SystemClock,
+    TaskStore, TokenIntrospector,
 };
 pub use integration_service::{
     IntegrationService, ResolveAction, ResolveRequest, ScanReport, ScanRequest,
@@ -95,6 +96,7 @@ pub use memory_service::{
     decode_cursor, encode_cursor, DefaultMemoryService, GetRequest, ListRequest, MemoryService,
     PutRequest,
 };
+pub use page_service::{slugify, PageService};
 pub use redaction::{
     redact, sanitize_evidence_excerpt, RedactionFinding, RedactionKind, RedactionReport,
     EVIDENCE_EXCERPT_MAX_CHARS,

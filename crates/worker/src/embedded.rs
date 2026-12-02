@@ -20,6 +20,7 @@ use common::cron::CronSchedule;
 use common::{AppConfig, HubError, RateLimitStore, Result};
 use mem_core::{
     ChatCognitiveExtractor, DreamTranscriptStore, DreamingService, DreamingStore, MemoryHubStore,
+    PageStore,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +56,7 @@ impl EmbeddedJobs {
         store: Arc<dyn MemoryHubStore>,
         dreaming_store: Option<Arc<dyn DreamingStore>>,
         transcript_store: Option<Arc<dyn DreamTranscriptStore>>,
+        page_store: Option<Arc<dyn PageStore>>,
         cfg: &AppConfig,
     ) -> Result<Self> {
         if !cfg.is_postgres() {
@@ -132,14 +134,18 @@ impl EmbeddedJobs {
                         ))
                     }
                 };
-            let service = Arc::new(DreamingService::new(
+            let mut service = DreamingService::new(
                 store,
                 extractor,
                 cfg.dreaming_mode.clone(),
                 cfg.dreaming_max_sessions_per_run,
                 cfg.dreaming_max_notes_per_session,
                 cfg.evidence_retention_days,
-            ));
+            );
+            if let Some(pages) = page_store {
+                service = service.with_pages(pages);
+            }
+            let service = Arc::new(service);
             let cron = CronSchedule::parse(&cfg.dreaming_cron).map_err(|e| {
                 HubError::InvalidArgument(format!("HUB_DREAMING_CRON 不合法: {}", e))
             })?;
@@ -393,10 +399,11 @@ pub fn spawn_embedded(
     store: Arc<dyn MemoryHubStore>,
     dreaming_store: Option<Arc<dyn DreamingStore>>,
     transcript_store: Option<Arc<dyn DreamTranscriptStore>>,
+    page_store: Option<Arc<dyn PageStore>>,
     rate_store: Arc<dyn RateLimitStore>,
     cfg: &AppConfig,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let jobs = EmbeddedJobs::new(store, dreaming_store, transcript_store, cfg)?
+    let jobs = EmbeddedJobs::new(store, dreaming_store, transcript_store, page_store, cfg)?
         .with_lease_from(rate_store, cfg.job_lease_h);
     info!(cron = %cfg.backup_cron, "内嵌后台作业调度已启动（HUB_EMBEDDED_WORKER=1）");
     Ok(tokio::spawn(async move {
@@ -432,7 +439,7 @@ mod tests {
 
     /// EmbeddedJobs 未实现 Debug，unwrap_err() 不可用；手动解构取 Err
     fn expect_new_error(store: Arc<dyn MemoryHubStore>, cfg: &AppConfig) -> String {
-        match EmbeddedJobs::new(store, None, None, cfg) {
+        match EmbeddedJobs::new(store, None, None, None, cfg) {
             Ok(_) => panic!("预期装配失败，实际成功"),
             Err(e) => e.to_string(),
         }
@@ -496,7 +503,7 @@ mod tests {
     async fn spawn_embedded_returns_live_handle_for_pg_config() {
         let cfg = pg_cfg();
         let rate_store: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
-        let handle = spawn_embedded(memory_store(), None, None, rate_store, &cfg)
+        let handle = spawn_embedded(memory_store(), None, None, None, rate_store, &cfg)
             .expect("PG 配置必须可装配");
         // 立即中止：测试只验证装配与 spawn 成功，不真跑 30 秒 tick
         handle.abort();

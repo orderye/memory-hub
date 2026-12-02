@@ -21,11 +21,12 @@ use mem_core::{
     DreamSessionSummary, DreamTranscript, DreamTranscriptStore, EvidenceSourceKind, EvidenceStore,
     ExperienceChangeKind, ExperienceStatus, ExperienceStore, ExperienceVersion, IntegrationKind,
     IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
-    MemoryFilter, MemoryKind, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStatus,
-    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
-    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, ProposalStatus,
-    RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
+    MemoryFilter, MemoryKind, MemoryPage, MemoryPageLink, MemoryPageStore, MemoryRelation,
+    MemoryRelationKind, MemoryScene, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion,
+    Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread,
+    NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemoryExperience, NewMemoryRelation,
+    NewMemoryTask, PageStatus, ProposalStatus, RelationStore, Scored, SessionRecord, TaskStatus,
+    TaskStore, VersionChange,
 };
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection as _, Row};
@@ -243,6 +244,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261202000020_dream_runs",
         include_str!("../../migrations/20261202000020_dream_runs.sql"),
+    ),
+    (
+        "20261202000021_memory_pages",
+        include_str!("../../migrations/20261202000021_memory_pages.sql"),
     ),
 ];
 
@@ -1237,4 +1242,5 @@ mod collections;
 mod dreaming;
 mod integration;
 mod memory;
+mod pages;
 mod working;

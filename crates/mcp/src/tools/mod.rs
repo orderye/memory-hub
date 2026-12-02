@@ -1,6 +1,6 @@
 //! MCP 工具执行器与双模输出生成
 //!
-//! 40 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
+//! 42 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
 //! **备份**（backup_create/backup_list/restore）、**整合**（integrate_scan/
 //! integration_list/integration_resolve），外加命名空间共享（grant/revoke）。
 //!
@@ -144,6 +144,8 @@ pub struct ToolDispatcher {
     pub experience_verify_min_sources: usize,
     /// Dreaming 回放服务（None = 未启用；memory_dream_run 返回不可用）
     pub dreaming: Option<Arc<mem_core::DreamingService>>,
+    /// 主题页读服务（None = 未装配；memory_pages_* 返回不可用）
+    pub pages: Option<Arc<mem_core::PageService>>,
     /// 整合健康度统计缓存：`(account, namespace) → (写入时刻, 响应)`
     ///
     /// 放在 `Arc<Mutex<..>>` 里是因为 `ToolDispatcher` 会被克隆分发；
@@ -217,6 +219,7 @@ impl ToolDispatcher {
             coding_memory: None,
             experience_verify_min_sources: 2,
             dreaming: None,
+            pages: None,
             stats_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -276,6 +279,12 @@ impl ToolDispatcher {
     /// 注入 Dreaming 回放服务（未启用时保持 None）
     pub fn with_dreaming(mut self, dreaming: Arc<mem_core::DreamingService>) -> Self {
         self.dreaming = Some(dreaming);
+        self
+    }
+
+    /// 注入主题页读服务
+    pub fn with_pages(mut self, pages: Arc<mem_core::PageService>) -> Self {
+        self.pages = Some(pages);
         self
     }
 
@@ -355,6 +364,9 @@ impl ToolDispatcher {
             // ===== Dreaming（P1）=====
             "memory_dream_run" => self.memory_dream_run(auth, arguments).await,
             "memory_dream_status" => self.memory_dream_status(auth, arguments).await,
+            // ===== 主题页（P2）=====
+            "memory_pages_list" => self.memory_pages_list(auth, arguments).await,
+            "memory_page_get" => self.memory_page_get(auth, arguments).await,
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }
@@ -370,6 +382,7 @@ mod collections;
 mod dreaming;
 mod integration;
 mod memory;
+mod pages;
 mod working;
 
 #[cfg(test)]

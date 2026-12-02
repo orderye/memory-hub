@@ -2,7 +2,8 @@ use super::*;
 use mem_core::{
     AccountStore, BackupStore, ChatRole, CognitiveProposalStore, DreamRun, DreamRunStatus,
     DreamRunStore, DreamTranscriptStore, EvidenceStore, GrantStore, IntegrationStore,
-    MemoryHubStore, MemoryKind, MemoryScene, MemoryStore, NewDreamTranscript, RelationStore,
+    MemoryHubStore, MemoryKind, MemoryPage, MemoryPageLink, MemoryPageStore, MemoryScene,
+    MemoryStore, NewDreamTranscript, PageStatus, RelationStore,
 };
 
 fn entry(ns: &str, content: &str, key: Option<&str>) -> MemoryEntry {
@@ -927,4 +928,74 @@ async fn test_dream_transcript_buffer_and_runs() {
         .await
         .unwrap();
     assert_eq!(purged, 2);
+}
+
+#[tokio::test]
+async fn test_memory_pages_upsert_list_links_and_stale() {
+    let store = InMemoryHubStore::new();
+    let now = Utc::now();
+    let ns = "acct/pages";
+    let page = MemoryPage {
+        id: Uuid::new_v4(),
+        namespace: ns.to_string(),
+        slug: "writing-style".to_string(),
+        title: "写作风格".to_string(),
+        summary: "共 1 条".to_string(),
+        status: PageStatus::Draft,
+        confidence: 0.5,
+        version: 1,
+        model: Some("test".to_string()),
+        source_window_start: None,
+        source_window_end: None,
+        last_built_at: now,
+        created_at: now,
+        updated_at: now,
+    };
+    let memory_id = Uuid::new_v4();
+    let link = MemoryPageLink {
+        page_id: page.id,
+        memory_id,
+        section_key: "notes".to_string(),
+        weight: 1.0,
+        added_at: now,
+    };
+    let saved = store.upsert_page(&page, &[link]).await.unwrap();
+    assert_eq!(saved.id, page.id);
+    assert_eq!(store.count_pages(ns, None).await.unwrap(), 1);
+    assert_eq!(
+        store
+            .list_pages(ns, Some(PageStatus::Draft), 10, 0)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(store.list_page_links(page.id).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .mark_pages_stale_for_memory(ns, memory_id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .get_page(ns, "writing-style")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        PageStatus::Stale
+    );
+
+    // upsert 同 slug：保留 id、版本 +1、链接整体替换
+    let mut next = page.clone();
+    next.summary = "共 2 条".to_string();
+    let saved2 = store.upsert_page(&next, &[]).await.unwrap();
+    assert_eq!(saved2.id, page.id);
+    assert_eq!(saved2.version, 2);
+    assert!(store.list_page_links(page.id).await.unwrap().is_empty());
+
+    store.delete_page(ns, page.id).await.unwrap();
+    assert!(store.get_page(ns, "writing-style").await.unwrap().is_none());
 }

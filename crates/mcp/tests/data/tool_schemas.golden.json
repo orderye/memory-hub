@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 40,
+  "tool_count": 42,
   "tools": [
     {
       "destructive": false,
@@ -1204,6 +1204,88 @@
         "type": "object"
       },
       "name": "memory_list",
+      "open_world": false,
+      "read_only": true,
+      "required": [
+        "namespace"
+      ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "description": "记忆命名空间（小写字母/数字/-/_/./*）；首次写入方自动成为 owner",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._*-]+$",
+            "type": "string"
+          },
+          "slug": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._-]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "slug"
+        ],
+        "type": "object"
+      },
+      "name": "memory_page_get",
+      "open_world": false,
+      "read_only": true,
+      "required": [
+        "namespace",
+        "slug"
+      ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 20,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "namespace": {
+            "description": "记忆命名空间（小写字母/数字/-/_/./*）；首次写入方自动成为 owner",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._*-]+$",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status": {
+            "description": "页面状态过滤（省略 = 不限）",
+            "enum": [
+              "draft",
+              "active",
+              "stale",
+              "archived"
+            ]
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "type": "object"
+      },
+      "name": "memory_pages_list",
       "open_world": false,
       "read_only": true,
       "required": [

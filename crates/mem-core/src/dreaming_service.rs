@@ -15,7 +15,8 @@ use crate::domain::{
     ChatCognitiveInput, ChatMessage, CognitiveProposalRecord, CognitiveProposalStatus, DreamRun,
     DreamRunStatus, EvidenceSourceKind, MemoryScene, NewEvidence,
 };
-use crate::infra::{ChatCognitiveExtractor, DreamingStore};
+use crate::infra::{ChatCognitiveExtractor, DreamingStore, PageStore};
+use crate::page_service::PageService;
 use crate::redaction::EVIDENCE_EXCERPT_MAX_CHARS;
 use chrono::{DateTime, Utc};
 use common::Result;
@@ -30,6 +31,8 @@ pub struct DreamingService {
     max_sessions_per_run: usize,
     max_notes_per_session: usize,
     evidence_retention_days: u32,
+    /// P2：主题页存储（None = 只回放、不建页）
+    pages: Option<Arc<dyn PageStore>>,
 }
 
 impl DreamingService {
@@ -48,7 +51,14 @@ impl DreamingService {
             max_sessions_per_run: max_sessions_per_run.max(1),
             max_notes_per_session: max_notes_per_session.max(1),
             evidence_retention_days,
+            pages: None,
         }
+    }
+
+    /// 注入主题页存储；回放结束后按标签重建 draft 页面。
+    pub fn with_pages(mut self, pages: Arc<dyn PageStore>) -> Self {
+        self.pages = Some(pages);
+        self
     }
 
     /// 最近 N 轮运行（审计/状态查询）。
@@ -261,6 +271,16 @@ impl DreamingService {
             }
 
             run.cursor_after = Some(session.last_turn_at.to_rfc3339());
+        }
+
+        if let Some(pages) = &self.pages {
+            match PageService::rebuild_tag_pages(pages.as_ref(), namespace, now, 20, 2_000).await {
+                Ok(built) => run.pages_built = built,
+                Err(e) => {
+                    run.error = Some(format!("主题页重建失败: {}", e));
+                    run.status = DreamRunStatus::Partial;
+                }
+            }
         }
 
         run.finished_at = Some(Utc::now());

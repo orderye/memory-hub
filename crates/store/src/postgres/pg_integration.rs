@@ -1112,3 +1112,67 @@ async fn pg_dream_transcripts_and_runs_roundtrip() {
         .unwrap();
     assert!(purged >= 2);
 }
+
+/// P2：主题页与链接的 PostgreSQL 往返（含记忆删除级联）。
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_memory_pages_roundtrip() {
+    let store = store().await;
+    let ns = "it-ns-pages";
+    store
+        .ensure_namespace(ns, &AgentId::from("it-agent"))
+        .await
+        .unwrap();
+    let memory = entry(ns, "it-agent", "写作风格：少用大词");
+    store.insert(&memory).await.unwrap();
+    let now = Utc::now();
+    let page = MemoryPage {
+        id: Uuid::new_v4(),
+        namespace: ns.to_string(),
+        slug: "writing-style".into(),
+        title: "写作风格".into(),
+        summary: "共 1 条".into(),
+        status: PageStatus::Draft,
+        confidence: 0.5,
+        version: 1,
+        model: Some("test".into()),
+        source_window_start: None,
+        source_window_end: None,
+        last_built_at: now,
+        created_at: now,
+        updated_at: now,
+    };
+    let link = MemoryPageLink {
+        page_id: page.id,
+        memory_id: memory.id,
+        section_key: "notes".into(),
+        weight: 1.0,
+        added_at: now,
+    };
+    let saved = store.upsert_page(&page, &[link]).await.unwrap();
+    assert_eq!(saved.id, page.id);
+    assert_eq!(store.count_pages(ns, None).await.unwrap(), 1);
+    assert_eq!(store.list_page_links(page.id).await.unwrap().len(), 1);
+    assert_eq!(
+        store
+            .mark_pages_stale_for_memory(ns, memory.id)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .get_page(ns, "writing-style")
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        PageStatus::Stale
+    );
+
+    // 记忆物理删除 -> 链接级联清理
+    store.delete(ns, memory.id).await.unwrap();
+    assert!(store.list_page_links(page.id).await.unwrap().is_empty());
+    store.delete_page(ns, page.id).await.unwrap();
+    assert!(store.get_page(ns, "writing-style").await.unwrap().is_none());
+}

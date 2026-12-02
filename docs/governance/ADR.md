@@ -263,3 +263,22 @@
 - 回放前按 `expires_at > now` 过滤尚未清理的过期缓冲。
 - 已知限制：P1 遇到首个抽取失败会停止本轮以保留游标重试（head-of-line）；失败会写
   `dream_runs(Failed)`，P2 再引入失败重试表/退避。
+
+
+## ADR-015 P2：主题页是派生视图，不是事实源
+
+- **日期**：2026-12-02
+- **批次**：Dreaming 方案 P2
+- **背景**：文章第三层 Memory Representations 需要“按主题整理的 Wiki”。当前只有条目与
+  重复/冲突组，没有稳定主题视图。
+- **决策**：
+  1. 迁移 021 `memory_pages` + `memory_page_links`；链接外键到 `memories(id)`，
+     记忆物理删除时级联清理；
+  2. 页面是**派生视图**：删除页面不删记忆；事实仍以 memories / versions 为准；
+  3. P2 先做确定性标签分组（`deterministic-tag-grouper`），默认 `draft`；
+     模型综合留到 P3，避免把未校准的生成内容直接当 active Wiki；
+  4. Dreaming 回放结束后重建受影响页；`memory_pages_list/get` 只读；
+  5. 页面读取使用用户可见命名空间，ACL 与 memory 读路径同一套 `GrantStore` 校验。
+- **影响**：工具数 40→42；迁移数 20→21；页面/链接默认不进备份（可重建）。
+- **机器把关**：内存页面 upsert/list/stale/delete 测试、PG roundtrip（ignored）、
+  `test_page_rebuild_and_read_service`、schema/README/黄金快照。

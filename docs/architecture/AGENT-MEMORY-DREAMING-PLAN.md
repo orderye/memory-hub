@@ -415,7 +415,7 @@ sequenceDiagram
 - **实施记录**：迁移 019/020、`dreaming_service`、`DreamJob`、`memory_dream_run/status`
   已落地；工具数 38 → 40；见 [`ADR-014`](../governance/ADR.md)。
 
-### P2 — 主题页（2 批）
+### P2 — 主题页（2 批）✅ 已实施
 
 **目标**：把散落 notes 整理成 Wiki 页面。
 
@@ -424,6 +424,8 @@ sequenceDiagram
 - Dreaming 输出 `page_updates`；默认 `draft`；`memory_pages_list/get`。
 - 测试：页面可重建、删记忆后链接清理、冲突页变 `stale`、分页/权限。
 - 验收：`memory_pages_list` 能给出主题索引；页面不是事实源。
+- **实施记录**：迁移 021、`MemoryPageStore/PageStore`、`PageService`、
+  `memory_pages_list/get` 已落地；P2 先用确定性标签分组，模型综合留 P3。
 
 ### P3 — Injected Context + 评估（1–2 批）
 

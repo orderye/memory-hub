@@ -19,6 +19,8 @@
 | 账户沙箱 / 命名空间前缀 | `mem-core/src/account_scope.rs`（`scope_name` / `AccountScopedStore`） | 不要手工拼 `{account}/{ns}` | `store/src/account_scope_tests.rs` |
 | 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`） | 不要在服务里手写 `has_scope + can_read` | `access::gate_tests` + 各服务跨命名空间测试 |
 | 命名空间/键名校验 | `mem-core/src/access.rs`（`validate_namespace` / `validate_key`） | 不要在各工具重复正则 | `access::tests::test_validate_*` |
+| 主题页（派生 Wiki） | `crates/mem-core/src/page_service.rs` + 迁移 021 | 不要把页面当事实源、不要在页面里存无来源断言 | `test_page_rebuild_and_read_service`、store 页面测试 |
+| 主题页存储 | `MemoryPageStore` + `memory_pages` / `memory_page_links` | 不要用 memory 条目模拟 Wiki 页面 | 内存测试 + PG roundtrip |
 | Dreaming 回放缓冲 | `crates/store/migrations/20261202000019_dream_transcripts.sql` + `DreamTranscriptStore` | 不要把完整会话塞进 `memory_evidence` | store 单测 + PG roundtrip |
 | Dreaming 运行审计 | `dream_runs` + `DreamRunStore` + `mem-core/src/dreaming_service.rs` | 不要在 worker 里手写计数/游标 | `test_dreaming_replay_creates_proposals_and_is_idempotent` |
 | Dreaming 后台作业 | `worker/src/dream_job.rs` + `EmbeddedJobs` | 不要在 bin 里再写一套调度 | `dream_job_replays_and_creates_proposals` |

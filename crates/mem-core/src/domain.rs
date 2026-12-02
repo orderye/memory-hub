@@ -429,6 +429,79 @@ impl DreamRunStatus {
     }
 }
 
+/// 主题页状态（派生视图，不是事实源）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageStatus {
+    Draft,
+    Active,
+    Stale,
+    Archived,
+}
+
+impl PageStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PageStatus::Draft => "draft",
+            PageStatus::Active => "active",
+            PageStatus::Stale => "stale",
+            PageStatus::Archived => "archived",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "draft" => Some(PageStatus::Draft),
+            "active" => Some(PageStatus::Active),
+            "stale" => Some(PageStatus::Stale),
+            "archived" => Some(PageStatus::Archived),
+            _ => None,
+        }
+    }
+
+    pub fn all() -> &'static [PageStatus] {
+        &[
+            PageStatus::Draft,
+            PageStatus::Active,
+            PageStatus::Stale,
+            PageStatus::Archived,
+        ]
+    }
+}
+
+/// 主题页（Memory Representations 的派生视图）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryPage {
+    pub id: Uuid,
+    /// 存储层内部命名空间键
+    pub namespace: Namespace,
+    pub slug: String,
+    pub title: String,
+    pub summary: String,
+    pub status: PageStatus,
+    pub confidence: f32,
+    pub version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_window_start: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_window_end: Option<DateTime<Utc>>,
+    pub last_built_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 页面到记忆条目的链接
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryPageLink {
+    pub page_id: Uuid,
+    pub memory_id: Uuid,
+    pub section_key: String,
+    pub weight: f32,
+    pub added_at: DateTime<Utc>,
+}
+
 /// Dreaming 单轮运行审计记录
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DreamRun {

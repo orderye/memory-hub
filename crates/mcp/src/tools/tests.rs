@@ -2070,3 +2070,86 @@ async fn test_dreaming_failure_does_not_advance_cursor() {
     assert_eq!(last.status, DreamRunStatus::Failed);
     assert!(last.cursor_after.is_none());
 }
+
+/// P2：标签分组重建主题页，页面是派生视图，链接指向真实 memory id。
+#[tokio::test]
+async fn test_page_rebuild_and_read_service() {
+    use mem_core::{MemoryPageStore, MemoryStore, PageService};
+    use uuid::Uuid;
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let now = chrono::Utc::now();
+    let ns = format!("{}/pages", common::BOOTSTRAP_ACCOUNT_ID);
+    store
+        .ensure_namespace(&ns, &"agent-a".to_string())
+        .await
+        .unwrap();
+    store
+        .grant(&mem_core::NamespaceGrantRecord {
+            namespace: ns.clone(),
+            agent_id: "agent-a".into(),
+            can_read: true,
+            can_write: true,
+            granted_by: "agent-a".into(),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    for (i, content) in ["文章不要用大词", "标题要具体"].into_iter().enumerate() {
+        let mut e = mem_core::MemoryEntry {
+            id: Uuid::new_v4(),
+            namespace: ns.clone(),
+            key: None,
+            kind: mem_core::MemoryKind::Preference,
+            content: content.into(),
+            tags: vec!["写作".into()],
+            metadata: serde_json::json!({}),
+            embedding: None,
+            embedding_model: None,
+            source_agent: "agent-a".into(),
+            confidence: 0.9,
+            status: mem_core::MemoryStatus::Active,
+            version: 1,
+            expires_at: None,
+            merged_into: None,
+            created_at: now,
+            updated_at: now,
+            scene: Some(mem_core::MemoryScene::Chat),
+            layer: Some(mem_core::CognitiveLayer::Identity),
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+        };
+        e.content = format!("{content} {i}");
+        store.insert(&e).await.unwrap();
+    }
+
+    let built = PageService::rebuild_tag_pages(store.as_ref(), &ns, now, 10, 100)
+        .await
+        .unwrap();
+    assert_eq!(built, 1);
+    let page = store
+        .list_pages(&ns, None, 10, 0)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(page.status, mem_core::PageStatus::Draft);
+    assert_eq!(store.list_page_links(page.id).await.unwrap().len(), 2);
+    let slug = page.slug.clone();
+
+    let auth = AuthCtx {
+        agent_id: "agent-a".into(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read],
+        acl: Default::default(),
+    };
+    let svc = PageService::new(store.clone());
+    let pages = svc.list(&auth, "pages", None, 10, 0).await.unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].namespace, "pages");
+    let (page, links) = svc.get(&auth, "pages", &slug).await.unwrap();
+    assert_eq!(page.slug, slug);
+    assert_eq!(links.len(), 2);
+}

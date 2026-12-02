@@ -202,3 +202,21 @@
   `cargo test --workspace`、`cargo build --release --workspace` 全部通过。
 - 独立审查修正：status 输出脱敏、transcript 回放排序、去掉 `unwrap_or_default` 吞错、
   游标 `>=` 边界、过期缓冲过滤；补失败不推进游标测试。
+
+
+## Dreaming 方案 P2 — 主题页（✅）
+
+**改了什么**
+- 迁移 021 `memory_pages` + `memory_page_links`；`MIGRATIONS` 与迁移计数 20→21。
+- `mem-core/src/domain.rs`：`MemoryPage` / `MemoryPageLink` / `PageStatus`。
+- `mem-core/src/infra.rs`：`MemoryPageStore` / `PageStore`。
+- `store`：PG/内存两套实现；内存 upsert/list/links/stale/delete 测试 + PG roundtrip。
+- `mem-core/src/page_service.rs`：只读服务 + 确定性标签分组重建；页面命名空间输出脱敏。
+- `DreamingService`：可选 `.with_pages(...)`，回放结束后重建 draft 页并计入 `pages_built`。
+- MCP：`memory_pages_list` / `memory_page_get`；工具数 40→42；schema/README/黄金快照。
+- `mcp-server` / `backup-worker`：同时暴露 `PageStore`；worker 的 DreamJob 可建页。
+
+**验证**
+- `cargo test --workspace`（含页面服务、页面存储、Dreaming+页面装配）。
+- `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
+- PG 页面 roundtrip 用例 `#[ignore]`，由 CI 的 `--ignored` job 执行。

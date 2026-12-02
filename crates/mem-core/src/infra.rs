@@ -8,10 +8,11 @@ use crate::domain::{
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
     DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
     IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
-    MemoryFilter, MemoryRelation, MemoryRelationKind, MemoryTask, MemoryTaskExperience,
-    MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision,
-    NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemoryExperience,
-    NewMemoryRelation, NewMemoryTask, ProposalStatus, Scored, TaskStatus,
+    MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryTask,
+    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
+    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
+    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus, ProposalStatus, Scored,
+    TaskStatus,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -470,6 +471,45 @@ pub trait DreamRunStore: Send + Sync {
     /// 最近一轮运行（用于游标）。
     async fn last_dream_run(&self, namespace: &str) -> Result<Option<DreamRun>>;
 }
+
+/// 主题页（Memory Representations）存储。
+///
+/// 页面是派生视图：`upsert_page` 会整页替换 links；`mark_pages_stale_for_memory`
+/// 在记忆变更时把关联页标脏，具体重建由 PageService 负责。
+#[async_trait]
+pub trait MemoryPageStore: Send + Sync {
+    /// 按 (namespace, slug) upsert 页面，并整体替换 links。
+    async fn upsert_page(&self, page: &MemoryPage, links: &[MemoryPageLink]) -> Result<MemoryPage>;
+
+    async fn get_page(&self, namespace: &str, slug: &str) -> Result<Option<MemoryPage>>;
+
+    async fn get_page_by_id(&self, namespace: &str, id: uuid::Uuid) -> Result<Option<MemoryPage>>;
+
+    async fn list_pages(
+        &self,
+        namespace: &str,
+        status: Option<PageStatus>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<MemoryPage>>;
+
+    async fn count_pages(&self, namespace: &str, status: Option<PageStatus>) -> Result<usize>;
+
+    async fn list_page_links(&self, page_id: uuid::Uuid) -> Result<Vec<MemoryPageLink>>;
+
+    async fn delete_page(&self, namespace: &str, id: uuid::Uuid) -> Result<()>;
+
+    /// 把引用了该记忆的页面标记为 stale，返回受影响页数。
+    async fn mark_pages_stale_for_memory(
+        &self,
+        namespace: &str,
+        memory_id: uuid::Uuid,
+    ) -> Result<usize>;
+}
+
+/// PageService 所需的存储能力组合。
+pub trait PageStore: MemoryPageStore + MemoryStore + GrantStore {}
+impl<T: MemoryPageStore + MemoryStore + GrantStore> PageStore for T {}
 
 /// Dreaming 所需的存储能力组合。
 ///

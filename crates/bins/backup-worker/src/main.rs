@@ -91,9 +91,16 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 备份作业必须落在持久化存储上（EmbeddedJobs::new 内部同样强制）
-    let (store, dreaming_store, transcript_store, rate_store) = build_store(&cfg).await?;
+    let (store, dreaming_store, transcript_store, page_store, rate_store) =
+        build_store(&cfg).await?;
 
-    let jobs = EmbeddedJobs::new(store, Some(dreaming_store), Some(transcript_store), &cfg)?;
+    let jobs = EmbeddedJobs::new(
+        store,
+        Some(dreaming_store),
+        Some(transcript_store),
+        Some(page_store),
+        &cfg,
+    )?;
 
     // ===== 单次手动执行（--once 是人工显式触发，不占用周期租约）=====
     if run_mode == RunMode::Once {
@@ -118,6 +125,7 @@ async fn build_store(
     Arc<dyn MemoryHubStore>,
     Arc<dyn mem_core::DreamingStore>,
     Arc<dyn mem_core::DreamTranscriptStore>,
+    Arc<dyn mem_core::PageStore>,
     Arc<dyn common::RateLimitStore>,
 )> {
     if !cfg.is_postgres() {
@@ -138,7 +146,8 @@ async fn build_store(
     let pg = Arc::new(pg);
     let dreaming: Arc<dyn mem_core::DreamingStore> = pg.clone();
     let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = pg.clone();
-    Ok((pg, dreaming, transcripts, rate_store))
+    let pages: Arc<dyn mem_core::PageStore> = pg.clone();
+    Ok((pg, dreaming, transcripts, pages, rate_store))
 }
 
 #[cfg(test)]
