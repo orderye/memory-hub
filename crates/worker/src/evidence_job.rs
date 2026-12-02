@@ -10,7 +10,7 @@
 use crate::lease::JobLease;
 use chrono::{DateTime, Utc};
 use common::Result;
-use mem_core::MemoryHubStore;
+use mem_core::{DreamTranscriptStore, MemoryHubStore};
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -19,6 +19,8 @@ pub struct EvidenceRetentionJob {
     store: Arc<dyn MemoryHubStore>,
     /// 作业执行者标识
     worker_agent: String,
+    /// Dreaming 回放缓冲（可选）：即使 Dreaming 关闭，也要按 TTL 清理历史缓冲
+    dream_transcripts: Option<Arc<dyn DreamTranscriptStore>>,
     /// 跨进程租约（None = 不做互斥）
     lease: Option<JobLease>,
 }
@@ -28,8 +30,15 @@ impl EvidenceRetentionJob {
         Self {
             store,
             worker_agent: worker_agent.into(),
+            dream_transcripts: None,
             lease: None,
         }
+    }
+
+    /// 注入 Dreaming 回放缓冲，使 TTL 清理与证据清理同一节奏。
+    pub fn with_dream_transcripts(mut self, store: Arc<dyn DreamTranscriptStore>) -> Self {
+        self.dream_transcripts = Some(store);
+        self
     }
 
     /// 注入跨进程租约：同一租约窗口内只有一个副本执行证据清理
@@ -63,6 +72,16 @@ impl EvidenceRetentionJob {
                 purged,
                 "已清理超过保留期限的证据"
             );
+        }
+        if let Some(transcripts) = &self.dream_transcripts {
+            let dream_purged = transcripts.purge_expired_dream_transcripts(now).await?;
+            if dream_purged > 0 {
+                info!(
+                    worker = %self.worker_agent,
+                    purged = dream_purged,
+                    "已清理超过 TTL 的 Dreaming 回放缓冲"
+                );
+            }
         }
         Ok(purged)
     }
@@ -123,5 +142,41 @@ mod tests {
 
         let left = store.all_evidence_in_namespace("ns").await.unwrap();
         assert_eq!(left.len(), 2, "未到期与永久保留的证据不应被删除");
+    }
+}
+
+#[cfg(test)]
+mod dream_tests {
+    use super::*;
+    use mem_core::{ChatRole, DreamTranscriptStore, NewDreamTranscript};
+    use store::InMemoryHubStore;
+
+    #[tokio::test]
+    async fn test_purges_expired_dream_transcripts_too() {
+        let store = Arc::new(InMemoryHubStore::new());
+        let now = Utc::now();
+        store
+            .append_dream_transcript(&NewDreamTranscript {
+                id: None,
+                namespace: "ns".into(),
+                session_id: "s".into(),
+                turn_index: 0,
+                role: ChatRole::User,
+                content: "短期缓冲".into(),
+                content_hash: "h".into(),
+                source_agent: "agent".into(),
+                occurred_at: now - chrono::Duration::days(2),
+                expires_at: now - chrono::Duration::days(1),
+            })
+            .await
+            .unwrap();
+        let job =
+            EvidenceRetentionJob::new(store.clone(), "test").with_dream_transcripts(store.clone());
+        job.run_once(now).await.unwrap();
+        assert!(store
+            .list_dream_transcripts("ns", "s")
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

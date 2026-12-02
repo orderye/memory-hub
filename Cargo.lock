@@ -3012,6 +3012,7 @@ dependencies = [
  "common",
  "consolidation",
  "embed",
+ "llm",
  "mem-core",
  "serde",
  "serde_json",

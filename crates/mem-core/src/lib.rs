@@ -15,6 +15,7 @@
 //! - [`access`]：命名空间 ACL 与访问判定
 //! - [`algorithm`]：打分、余弦与 MMR 等纯函数
 //! - [`redaction`]：证据持久化前的凭证脱敏与最小化
+//! - [`dreaming_service`]：Dreaming 回放（会话缓冲 → 模型候选 → 待审提案）
 
 pub mod access;
 pub mod account_scope;
@@ -26,6 +27,7 @@ pub mod coding_memory_service;
 pub mod collection_service;
 pub mod credential;
 pub mod domain;
+pub mod dreaming_service;
 pub mod fingerprint;
 pub mod infra;
 pub mod integration_service;
@@ -65,23 +67,26 @@ pub use domain::{
     ChatCognitiveInput, ChatMessage, ChatRole, CodeChangeKind, CodingRevision, CodingThread,
     CognitiveCandidate, CognitiveGovernanceMode, CognitiveLayer, CognitivePolicy,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, CollectionFilter,
-    EvidenceSourceKind, ExperienceCandidate, ExperienceChangeKind, ExperienceStatus,
-    ExperienceTransition, ExperienceVersion, IntegrationKind, IntegrationProposal,
-    MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind,
-    MemoryPatch, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStats, MemoryStatus,
-    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion,
-    NewMemory, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page, ProposalStatus,
+    DreamRun, DreamRunStatus, DreamSessionSummary, DreamTranscript, EvidenceSourceKind,
+    ExperienceCandidate, ExperienceChangeKind, ExperienceStatus, ExperienceTransition,
+    ExperienceVersion, IntegrationKind, IntegrationProposal, MemoryCollection, MemoryEntry,
+    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPatch, MemoryRelation,
+    MemoryRelationKind, MemoryScene, MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience,
+    MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision,
+    NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemory,
+    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page, ProposalStatus,
     ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot, Scored, TaskStatus,
     UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
 };
+pub use dreaming_service::DreamingService;
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
 pub use infra::{
     AccessChecker, AccountRecord, AccountStore, AgentRecord, AgentRegistration, AgentStore,
     BackupStore, ChatCognitiveExtractor, Clock, CodingStore, CognitiveProposalStore,
-    CollectionStore, CreateProposalOutcome, Embedder, EvidenceStore, ExperienceStore, GrantStore,
-    IntegrationStore, MemoryHubStore, MemoryStore, RelationStore, Retriever, SessionRecord,
-    SystemClock, TaskStore, TokenIntrospector,
+    CollectionStore, CreateProposalOutcome, DreamRunStore, DreamTranscriptStore, DreamingStore,
+    Embedder, EvidenceStore, ExperienceStore, GrantStore, IntegrationStore, MemoryHubStore,
+    MemoryStore, RelationStore, Retriever, SessionRecord, SystemClock, TaskStore,
+    TokenIntrospector,
 };
 pub use integration_service::{
     IntegrationService, ResolveAction, ResolveRequest, ScanReport, ScanRequest,
@@ -94,7 +99,10 @@ pub use redaction::{
     redact, sanitize_evidence_excerpt, RedactionFinding, RedactionKind, RedactionReport,
     EVIDENCE_EXCERPT_MAX_CHARS,
 };
-pub use testing::{CountingEmbedder, FixedClock, SemanticTestEmbedder, TestEmbedder, TestHubStore};
+pub use testing::{
+    CountingEmbedder, FixedClock, MockChatCognitiveExtractor, SemanticTestEmbedder, TestEmbedder,
+    TestHubStore,
+};
 pub use working_memory_service::{
     ExperienceSearchOptions, ExperienceSearchResult, WorkingMemoryService,
 };

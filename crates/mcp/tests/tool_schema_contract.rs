@@ -1,6 +1,6 @@
 //! MCP 工具契约黄金快照测试
 //!
-//! 目的：把"升级前 38 个工具的名称、参数、必填项、scope、只读/破坏性/幂等标记"
+//! 目的：把"升级前 40 个工具的名称、参数、必填项、scope、只读/破坏性/幂等标记"
 //! 固化成快照文件，任何改动都必须显式刷新——这样"轻量化不得破坏旧客户端"
 //! 就从一个口头承诺变成一条会在 CI 里失败的断言。
 //!
@@ -98,8 +98,8 @@ fn test_snapshot_covers_all_tools_and_keeps_base_tools() {
     let current = snapshot();
     assert_eq!(
         current["tool_count"],
-        json!(38),
-        "工具总数应为 18 个基础 + 20 个认知/治理工具"
+        json!(40),
+        "工具总数应为 18 个基础 + 20 个认知/治理 + 2 个 Dreaming 工具"
     );
 
     let names: Vec<&str> = current["tools"]

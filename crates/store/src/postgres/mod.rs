@@ -15,15 +15,17 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use common::{AccountId, AgentId, HubError, Result};
 use mem_core::{
-    AccountRecord, BackupRecord, CodeChangeKind, CodingRevision, CodingStore, CodingThread,
-    CognitiveLayer, CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding,
-    CollectionStore, EvidenceSourceKind, EvidenceStore, ExperienceChangeKind, ExperienceStatus,
-    ExperienceStore, ExperienceVersion, IntegrationKind, IntegrationProposal, MemoryCollection,
-    MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryRelation,
-    MemoryRelationKind, MemoryScene, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion,
-    Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread,
-    NewEvidence, NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask,
-    ProposalStatus, RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
+    AccountRecord, BackupRecord, ChatRole, CodeChangeKind, CodingRevision, CodingStore,
+    CodingThread, CognitiveLayer, CognitiveProposalRecord, CognitiveProposalStatus,
+    CollectionBinding, CollectionStore, DreamRun, DreamRunStatus, DreamRunStore,
+    DreamSessionSummary, DreamTranscript, DreamTranscriptStore, EvidenceSourceKind, EvidenceStore,
+    ExperienceChangeKind, ExperienceStatus, ExperienceStore, ExperienceVersion, IntegrationKind,
+    IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
+    MemoryFilter, MemoryKind, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStatus,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, ProposalStatus,
+    RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
 };
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection as _, Row};
@@ -233,6 +235,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261028000018_proposal_open_uniqueness",
         include_str!("../../migrations/20261028000018_proposal_open_uniqueness.sql"),
+    ),
+    (
+        "20261202000019_dream_transcripts",
+        include_str!("../../migrations/20261202000019_dream_transcripts.sql"),
+    ),
+    (
+        "20261202000020_dream_runs",
+        include_str!("../../migrations/20261202000020_dream_runs.sql"),
     ),
 ];
 
@@ -1224,6 +1234,7 @@ mod access;
 mod backup;
 mod coding;
 mod collections;
+mod dreaming;
 mod integration;
 mod memory;
 mod working;

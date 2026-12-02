@@ -1880,3 +1880,153 @@ fn test_tool_handlers_use_shared_invalid_args_helper() {
     }
     check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools"));
 }
+
+/// P1 Dreaming：回放缓冲 → 模型抽取 → 待审提案；同一会话不重复产出。
+#[tokio::test]
+async fn test_dreaming_replay_creates_proposals_and_is_idempotent() {
+    use mem_core::testing::MockChatCognitiveExtractor;
+    use mem_core::{ChatRole, DreamRunStore, DreamTranscriptStore, NewDreamTranscript};
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let extractor = Arc::new(MockChatCognitiveExtractor::new().with_candidates(vec![
+        mem_core::CognitiveCandidate {
+            content: "用户偏好通俗、少用大词的中文表达".into(),
+            scene: mem_core::MemoryScene::Chat,
+            layer: mem_core::CognitiveLayer::Identity,
+            confidence: 0.95,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+            tags: vec!["写作偏好".into()],
+            metadata: serde_json::json!({}),
+            relation_kind: None,
+            target_memory_id: None,
+        },
+    ]));
+    let service = mem_core::DreamingService::new(store.clone(), extractor, "propose", 10, 10, 90);
+    let now = chrono::Utc::now();
+    for (idx, (role, content)) in [
+        (ChatRole::User, "以后我的文章不要用大词，尽量通俗。"),
+        (ChatRole::Assistant, "明白。"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .append_dream_transcript(&NewDreamTranscript {
+                id: None,
+                namespace: "acct/ns".into(),
+                session_id: "s-1".into(),
+                turn_index: idx as i32,
+                role,
+                content: content.into(),
+                content_hash: format!("h{idx}"),
+                source_agent: "agent-a".into(),
+                occurred_at: now + chrono::Duration::seconds(idx as i64),
+                expires_at: now + chrono::Duration::days(1),
+            })
+            .await
+            .unwrap();
+    }
+
+    // dry-run 不调用模型、不写提案、不落运行记录
+    let dry = service.run_namespace("acct/ns", now, true).await.unwrap();
+    assert_eq!(dry.sessions_scanned, 1);
+    assert_eq!(dry.proposals_created, 0);
+    assert!(store.last_dream_run("acct/ns").await.unwrap().is_none());
+
+    let run = service.run_namespace("acct/ns", now, false).await.unwrap();
+    assert_eq!(run.proposals_created, 1, "{run:?}");
+    assert_eq!(run.sessions_scanned, 1);
+    assert!(run.cursor_after.is_some());
+
+    let proposals = store
+        .list_cognitive_proposals(
+            "acct/ns",
+            Some(mem_core::CognitiveProposalStatus::PendingReview),
+        )
+        .await
+        .unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(
+        proposals[0].candidate.content,
+        "用户偏好通俗、少用大词的中文表达"
+    );
+
+    // 游标推进后同一会话不再重复回放
+    let run2 = service.run_namespace("acct/ns", now, false).await.unwrap();
+    assert_eq!(run2.proposals_created, 0);
+    assert_eq!(run2.sessions_scanned, 0);
+    assert_eq!(
+        store
+            .list_cognitive_proposals(
+                "acct/ns",
+                Some(mem_core::CognitiveProposalStatus::PendingReview)
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(store
+        .list_dream_runs("acct/ns", 10)
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.id == run2.id));
+}
+
+/// P1：开启 transcript buffer 后，cognitive_chat_propose 写入脱敏后的完整轮次。
+#[tokio::test]
+async fn test_chat_cognitive_writes_transcript_buffer_when_enabled() {
+    use mem_core::testing::MockChatCognitiveExtractor;
+    use mem_core::{
+        ChatCognitiveInput, ChatCognitiveService, ChatMessage, ChatRole, CognitivePolicy,
+        DreamTranscriptStore,
+    };
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let service = ChatCognitiveService::new(
+        store.clone(),
+        Arc::new(MockChatCognitiveExtractor::new()),
+        CognitivePolicy::default(),
+    )
+    .with_transcript_buffer(store.clone(), 7, 1024);
+    let auth = AuthCtx {
+        agent_id: "agent-a".into(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write],
+        acl: Default::default(),
+    };
+    let input = ChatCognitiveInput {
+        namespace: "ns".into(),
+        session_id: "s-buffer".into(),
+        messages: vec![
+            ChatMessage {
+                role: ChatRole::User,
+                content: "我的邮箱是 user@example.com，以后回答简短些".into(),
+                timestamp: Some(chrono::Utc::now()),
+            },
+            ChatMessage {
+                role: ChatRole::Assistant,
+                content: "好的".into(),
+                timestamp: Some(chrono::Utc::now()),
+            },
+        ],
+        occurred_at: None,
+    };
+    service.process_chat_session(&auth, input).await.unwrap();
+
+    let internal = format!("{}/ns", common::BOOTSTRAP_ACCOUNT_ID);
+    let rows = store
+        .list_dream_transcripts(&internal, "s-buffer")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        !rows[0].content.contains("user@example.com"),
+        "缓冲必须脱敏: {}",
+        rows[0].content
+    );
+    assert_eq!(rows[0].role, ChatRole::User);
+}

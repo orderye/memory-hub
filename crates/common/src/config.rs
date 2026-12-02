@@ -113,6 +113,22 @@ pub struct AppConfig {
     /// LLM 单次响应 token 上限
     pub llm_max_tokens: usize,
 
+    // ===== Dreaming（P1）=====
+    /// 是否启用 Dreaming 回放作业
+    pub dreaming_enabled: bool,
+    /// Dreaming cron（5 段；UTC）
+    pub dreaming_cron: String,
+    /// 治理模式：propose（P1 唯一支持；auto 留给后续）
+    pub dreaming_mode: String,
+    /// 是否保存完整会话缓冲：off | ephemeral
+    pub dreaming_transcripts: String,
+    /// 回放缓冲 TTL（天）
+    pub dreaming_transcript_ttl_days: u32,
+    /// 单轮最多回放会话数
+    pub dreaming_max_sessions_per_run: usize,
+    /// 单会话最多产出候选数
+    pub dreaming_max_notes_per_session: usize,
+
     // ===== 监听地址 =====
     pub mcp_bind: SocketAddr,
     pub auth_bind: SocketAddr,
@@ -342,6 +358,13 @@ impl Default for AppConfig {
             llm_api_key: None,
             llm_timeout_ms: 30_000,
             llm_max_tokens: 1024,
+            dreaming_enabled: false,
+            dreaming_cron: "0 4 * * *".to_string(),
+            dreaming_mode: "propose".to_string(),
+            dreaming_transcripts: "off".to_string(),
+            dreaming_transcript_ttl_days: 14,
+            dreaming_max_sessions_per_run: 50,
+            dreaming_max_notes_per_session: 10,
             mcp_bind: "0.0.0.0:3000".parse().unwrap(),
             auth_bind: "0.0.0.0:8080".parse().unwrap(),
             token_secret: "dev-only-insecure-secret".to_string(),
@@ -439,6 +462,23 @@ impl AppConfig {
         cfg.llm_api_key = var("HUB_LLM_API_KEY");
         cfg.llm_timeout_ms = parse_u64("HUB_LLM_TIMEOUT_MS", cfg.llm_timeout_ms)?;
         cfg.llm_max_tokens = parse_usize("HUB_LLM_MAX_TOKENS", cfg.llm_max_tokens)?;
+        cfg.dreaming_enabled = parse_bool("HUB_DREAMING_ENABLED", cfg.dreaming_enabled)?;
+        cfg.dreaming_cron = var_or("HUB_DREAMING_CRON", &cfg.dreaming_cron);
+        cfg.dreaming_mode = var_or("HUB_DREAMING_MODE", &cfg.dreaming_mode).to_lowercase();
+        cfg.dreaming_transcripts =
+            var_or("HUB_DREAMING_TRANSCRIPTS", &cfg.dreaming_transcripts).to_lowercase();
+        cfg.dreaming_transcript_ttl_days = parse_u32(
+            "HUB_DREAMING_TRANSCRIPT_TTL_DAYS",
+            cfg.dreaming_transcript_ttl_days,
+        )?;
+        cfg.dreaming_max_sessions_per_run = parse_usize(
+            "HUB_DREAMING_MAX_SESSIONS_PER_RUN",
+            cfg.dreaming_max_sessions_per_run,
+        )?;
+        cfg.dreaming_max_notes_per_session = parse_usize(
+            "HUB_DREAMING_MAX_NOTES_PER_SESSION",
+            cfg.dreaming_max_notes_per_session,
+        )?;
 
         cfg.mcp_bind = parse_addr("HUB_MCP_BIND", "0.0.0.0:3000")?;
         cfg.auth_bind = parse_addr("AUTH_BIND", "0.0.0.0:8080")?;
@@ -715,6 +755,33 @@ impl AppConfig {
             if !(1..=8_192).contains(&self.llm_max_tokens) {
                 anyhow::bail!("HUB_LLM_MAX_TOKENS 必须在 1..=8192 之间");
             }
+        }
+
+        if self.dreaming_enabled
+            && cognitive_mode == crate::cognitive::CognitiveExtractorMode::Disabled
+        {
+            anyhow::bail!(
+                "HUB_DREAMING_ENABLED=true 需要 HUB_COGNITIVE_EXTRACTOR=llm|mock，否则没有模型可回放"
+            );
+        }
+        crate::cron::CronSchedule::parse(&self.dreaming_cron)
+            .map_err(|e| anyhow::anyhow!("HUB_DREAMING_CRON 不合法: {}", e))?;
+        if self.dreaming_mode != "propose" {
+            anyhow::bail!("P1 只支持 HUB_DREAMING_MODE=propose（auto 留给后续版本）");
+        }
+        if self.dreaming_transcripts != "off" && self.dreaming_transcripts != "ephemeral" {
+            anyhow::bail!("HUB_DREAMING_TRANSCRIPTS 只支持 off | ephemeral");
+        }
+        if self.dreaming_transcripts == "ephemeral"
+            && !(1..=30).contains(&self.dreaming_transcript_ttl_days)
+        {
+            anyhow::bail!("HUB_DREAMING_TRANSCRIPT_TTL_DAYS 必须在 1..=30 之间");
+        }
+        if !(1..=500).contains(&self.dreaming_max_sessions_per_run) {
+            anyhow::bail!("HUB_DREAMING_MAX_SESSIONS_PER_RUN 必须在 1..=500 之间");
+        }
+        if !(1..=50).contains(&self.dreaming_max_notes_per_session) {
+            anyhow::bail!("HUB_DREAMING_MAX_NOTES_PER_SESSION 必须在 1..=50 之间");
         }
         if self.consolidation_embed_top_k == 0 || self.consolidation_embed_top_k > 200 {
             anyhow::bail!("HUB_CONSOLIDATION_EMBED_TOP_K 必须落在 [1,200]");
@@ -1094,6 +1161,60 @@ mod tests {
                 assert_eq!(cfg.llm_model.as_deref(), Some("test-model"));
                 assert_eq!(cfg.llm_timeout_ms, 5000);
                 assert_eq!(cfg.llm_max_tokens, 512);
+            },
+        );
+    }
+
+    #[test]
+    fn test_dreaming_config_validation() {
+        with_env(
+            &[
+                ("HUB_DREAMING_ENABLED", Some("true")),
+                ("HUB_COGNITIVE_EXTRACTOR", Some("disabled")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || assert!(AppConfig::from_env().is_err(), "Dreaming 需要抽取器"),
+        );
+
+        with_env(
+            &[
+                ("HUB_DREAMING_ENABLED", Some("true")),
+                ("HUB_COGNITIVE_EXTRACTOR", Some("mock")),
+                ("HUB_DREAMING_MODE", Some("auto")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || assert!(AppConfig::from_env().is_err(), "P1 只允许 propose"),
+        );
+
+        with_env(
+            &[
+                ("HUB_DREAMING_ENABLED", Some("true")),
+                ("HUB_COGNITIVE_EXTRACTOR", Some("mock")),
+                ("HUB_DREAMING_MODE", Some("propose")),
+                ("HUB_DREAMING_TRANSCRIPTS", Some("ephemeral")),
+                ("HUB_DREAMING_TRANSCRIPT_TTL_DAYS", Some("0")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || assert!(AppConfig::from_env().is_err(), "ephemeral 必须有 TTL"),
+        );
+
+        with_env(
+            &[
+                ("HUB_DREAMING_ENABLED", Some("true")),
+                ("HUB_COGNITIVE_EXTRACTOR", Some("mock")),
+                ("HUB_DREAMING_MODE", Some("propose")),
+                ("HUB_DREAMING_TRANSCRIPTS", Some("ephemeral")),
+                ("HUB_DREAMING_TRANSCRIPT_TTL_DAYS", Some("7")),
+                ("HUB_DREAMING_MAX_SESSIONS_PER_RUN", Some("20")),
+                ("HUB_DREAMING_MAX_NOTES_PER_SESSION", Some("5")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || {
+                let cfg = AppConfig::from_env().unwrap();
+                assert!(cfg.dreaming_enabled);
+                assert_eq!(cfg.dreaming_transcripts, "ephemeral");
+                assert_eq!(cfg.dreaming_transcript_ttl_days, 7);
+                assert_eq!(cfg.dreaming_max_sessions_per_run, 20);
             },
         );
     }

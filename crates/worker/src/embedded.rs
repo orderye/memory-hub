@@ -4,8 +4,8 @@
 //! mcp-server 的内嵌模式（`HUB_EMBEDDED_WORKER=1`）无法复用。本模块把
 //! "什么时候跑什么"收口到库层：
 //!
-//! - [`EmbeddedJobs::new`]：按 `AppConfig` 装配三类作业（备份 / 过期+证据 / 整合扫描）；
-//! - [`EmbeddedJobs::run_once_cycle`]：单次手动轮次（过期 → 证据 → 扫描 → 备份），
+//! - [`EmbeddedJobs::new`]：按 `AppConfig` 装配作业（备份 / 过期+证据 / 整合扫描 / Dreaming）；
+//! - [`EmbeddedJobs::run_once_cycle`]：单次手动轮次（过期 → 证据 → 扫描 → Dreaming → 备份），
 //!   供 `backup-worker --once` 使用，**不占用周期租约**；
 //! - [`EmbeddedJobs::run_periodic_loop`]：常驻周期调度（cron + 30 秒 tick），
 //!   供 `backup-worker` 无参与 mcp-server 内嵌模式共用；
@@ -15,10 +15,12 @@
 //! 租约跳过不推进游标，单作业失败只记录不退出。
 
 use crate::lease::JobLease;
-use crate::{BackupJob, EvidenceRetentionJob, IntegrationScanJob};
+use crate::{BackupJob, DreamJob, EvidenceRetentionJob, IntegrationScanJob};
 use common::cron::CronSchedule;
 use common::{AppConfig, HubError, RateLimitStore, Result};
-use mem_core::MemoryHubStore;
+use mem_core::{
+    ChatCognitiveExtractor, DreamTranscriptStore, DreamingService, DreamingStore, MemoryHubStore,
+};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{error, info, warn};
@@ -32,12 +34,14 @@ const WORKER_ID: &str = "backup-worker";
 /// 常驻模式主循环 tick 间隔（秒）
 const TICK_SECS: u64 = 30;
 
-/// 后台作业编排：持有装配好的三类作业与调度计划
+/// 后台作业编排：持有装配好的作业与调度计划
 pub struct EmbeddedJobs {
     backup_job: BackupJob,
     integration_job: IntegrationScanJob,
     evidence_job: EvidenceRetentionJob,
+    dream_job: Option<DreamJob>,
     schedule: CronSchedule,
+    dream_schedule: Option<CronSchedule>,
     expiry_interval: Option<Duration>,
     scan_max_entries: usize,
     profile_label: String,
@@ -47,7 +51,12 @@ impl EmbeddedJobs {
     /// 按配置装配作业（不附加租约；多副本部署请再调 [`Self::with_lease_from`]）
     ///
     /// 只接受 PostgreSQL：内存存储没有备份意义，装配期即拒绝（fail-fast）。
-    pub fn new(store: Arc<dyn MemoryHubStore>, cfg: &AppConfig) -> Result<Self> {
+    pub fn new(
+        store: Arc<dyn MemoryHubStore>,
+        dreaming_store: Option<Arc<dyn DreamingStore>>,
+        transcript_store: Option<Arc<dyn DreamTranscriptStore>>,
+        cfg: &AppConfig,
+    ) -> Result<Self> {
         if !cfg.is_postgres() {
             return Err(HubError::InvalidArgument(
                 "后台作业需要 PostgreSQL（HUB_DB_URL 未配置 postgres 连接串）；\
@@ -100,6 +109,44 @@ impl EmbeddedJobs {
         }
         let schedule = CronSchedule::parse(&cfg.backup_cron)
             .map_err(|e| HubError::InvalidArgument(format!("BACKUP_CRON 不合法: {}", e)))?;
+        let (dream_job, dream_schedule) = if cfg.dreaming_enabled {
+            let store = dreaming_store.ok_or_else(|| {
+                HubError::InvalidArgument(
+                    "HUB_DREAMING_ENABLED=true 但当前存储/装配没有提供 DreamingStore".into(),
+                )
+            })?;
+            let extractor: Arc<dyn ChatCognitiveExtractor> =
+                match common::CognitiveExtractorMode::parse(&cfg.cognitive_extractor).map_err(
+                    |e| HubError::InvalidArgument(format!("HUB_COGNITIVE_EXTRACTOR 非法: {}", e)),
+                )? {
+                    common::CognitiveExtractorMode::Llm => {
+                        Arc::new(llm::LlmCognitiveExtractor::from_config(cfg)?)
+                    }
+                    common::CognitiveExtractorMode::Mock => {
+                        Arc::new(mem_core::testing::MockChatCognitiveExtractor::new())
+                    }
+                    common::CognitiveExtractorMode::Disabled => {
+                        return Err(HubError::InvalidArgument(
+                            "HUB_DREAMING_ENABLED=true 需要 HUB_COGNITIVE_EXTRACTOR=llm|mock"
+                                .into(),
+                        ))
+                    }
+                };
+            let service = Arc::new(DreamingService::new(
+                store,
+                extractor,
+                cfg.dreaming_mode.clone(),
+                cfg.dreaming_max_sessions_per_run,
+                cfg.dreaming_max_notes_per_session,
+                cfg.evidence_retention_days,
+            ));
+            let cron = CronSchedule::parse(&cfg.dreaming_cron).map_err(|e| {
+                HubError::InvalidArgument(format!("HUB_DREAMING_CRON 不合法: {}", e))
+            })?;
+            (Some(DreamJob::new(service)), Some(cron))
+        } else {
+            (None, None)
+        };
         let expiry_interval = if cfg.expiry_sweep_interval_h == 0 {
             None
         } else {
@@ -115,8 +162,16 @@ impl EmbeddedJobs {
                 WORKER_ID,
             ),
             integration_job,
-            evidence_job: EvidenceRetentionJob::new(store, WORKER_ID),
+            evidence_job: {
+                let job = EvidenceRetentionJob::new(store, WORKER_ID);
+                match transcript_store {
+                    Some(ts) => job.with_dream_transcripts(ts),
+                    None => job,
+                }
+            },
+            dream_job,
             schedule,
+            dream_schedule,
             expiry_interval,
             scan_max_entries: cfg.integration_scan_max_entries,
             profile_label: cfg.deployment_profile.as_str().to_string(),
@@ -131,13 +186,16 @@ impl EmbeddedJobs {
         if let Some(lease) = JobLease::from_hours(rate_store, window_h) {
             self.backup_job = self.backup_job.with_lease(lease.clone());
             self.integration_job = self.integration_job.with_lease(lease.clone());
-            self.evidence_job = self.evidence_job.with_lease(lease);
+            self.evidence_job = self.evidence_job.with_lease(lease.clone());
+            if let Some(dream) = self.dream_job.take() {
+                self.dream_job = Some(dream.with_lease(lease));
+            }
             info!(window_h, "多副本作业租约已启用");
         }
         self
     }
 
-    /// 单次手动轮次：过期清理 → 证据清理 → 整合扫描 → 备份，返回 JSON 摘要
+    /// 单次手动轮次：过期清理 → 证据清理 → 整合扫描 → Dreaming → 备份，返回 JSON 摘要
     pub async fn run_once_cycle(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -145,6 +203,10 @@ impl EmbeddedJobs {
         let archived = self.integration_job.expire_stale(now).await?;
         let purged = self.evidence_job.run_once(now).await?;
         let scan = self.integration_job.run_once(now).await?;
+        let dream = match &self.dream_job {
+            Some(job) => Some(job.run_once(now).await?),
+            None => None,
+        };
         let backup = self.backup_job.run_once(now).await?;
         Ok(serde_json::json!({
             "mode": "once",
@@ -159,6 +221,11 @@ impl EmbeddedJobs {
                 "truncated": scan.truncated_namespaces,
                 "failed": scan.failed_namespaces,
             },
+            "dreaming": dream.map(|d| serde_json::json!({
+                "runs": d.runs.len(),
+                "proposals": d.runs.iter().map(|r| r.proposals_created).sum::<usize>(),
+                "skipped_leased": d.skipped_leased,
+            })),
             "backup": {
                 "created": backup.created.len(),
                 "pruned": backup.pruned.len(),
@@ -175,7 +242,9 @@ impl EmbeddedJobs {
             backup_job,
             integration_job,
             evidence_job,
+            dream_job,
             schedule,
+            dream_schedule,
             expiry_interval,
             scan_max_entries,
             ..
@@ -191,6 +260,7 @@ impl EmbeddedJobs {
         let mut last_expiry = chrono::Utc::now() - chrono::Duration::days(365);
         let mut last_scan = chrono::Utc::now() - chrono::Duration::days(365);
         let mut last_evidence = chrono::Utc::now() - chrono::Duration::days(365);
+        let mut last_dream = chrono::Utc::now() - chrono::Duration::days(365);
 
         let mut ticker = tokio::time::interval(Duration::from_secs(TICK_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -290,6 +360,27 @@ impl EmbeddedJobs {
                     Err(e) => error!(error = %e, "整合扫描失败（下个 tick 重试）"),
                 }
             }
+
+            // 5. Dreaming 回放（独立 cron；失败只记录，不推进游标）
+            if let (Some(job), Some(schedule)) = (&dream_job, &dream_schedule) {
+                if let Some(next) = schedule.next_after(last_dream) {
+                    if next <= now {
+                        match job.run_once(now).await {
+                            Ok(report) => {
+                                if report.skipped_leased {
+                                    info!("Dreaming 被租约跳过（其它副本已执行），下个 tick 重试");
+                                } else {
+                                    let proposals: usize =
+                                        report.runs.iter().map(|r| r.proposals_created).sum();
+                                    info!(runs = report.runs.len(), proposals, "Dreaming 完成");
+                                    last_dream = now;
+                                }
+                            }
+                            Err(e) => error!(error = %e, "Dreaming 失败（下个 tick 重试）"),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -300,10 +391,13 @@ impl EmbeddedJobs {
 /// error 日志（与 backup-worker 的"失败只记录不退出"纪律一致，不影响 API 服务）。
 pub fn spawn_embedded(
     store: Arc<dyn MemoryHubStore>,
+    dreaming_store: Option<Arc<dyn DreamingStore>>,
+    transcript_store: Option<Arc<dyn DreamTranscriptStore>>,
     rate_store: Arc<dyn RateLimitStore>,
     cfg: &AppConfig,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let jobs = EmbeddedJobs::new(store, cfg)?.with_lease_from(rate_store, cfg.job_lease_h);
+    let jobs = EmbeddedJobs::new(store, dreaming_store, transcript_store, cfg)?
+        .with_lease_from(rate_store, cfg.job_lease_h);
     info!(cron = %cfg.backup_cron, "内嵌后台作业调度已启动（HUB_EMBEDDED_WORKER=1）");
     Ok(tokio::spawn(async move {
         if let Err(e) = jobs.run_periodic_loop().await {
@@ -338,7 +432,7 @@ mod tests {
 
     /// EmbeddedJobs 未实现 Debug，unwrap_err() 不可用；手动解构取 Err
     fn expect_new_error(store: Arc<dyn MemoryHubStore>, cfg: &AppConfig) -> String {
-        match EmbeddedJobs::new(store, cfg) {
+        match EmbeddedJobs::new(store, None, None, cfg) {
             Ok(_) => panic!("预期装配失败，实际成功"),
             Err(e) => e.to_string(),
         }
@@ -402,7 +496,8 @@ mod tests {
     async fn spawn_embedded_returns_live_handle_for_pg_config() {
         let cfg = pg_cfg();
         let rate_store: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
-        let handle = spawn_embedded(memory_store(), rate_store, &cfg).expect("PG 配置必须可装配");
+        let handle = spawn_embedded(memory_store(), None, None, rate_store, &cfg)
+            .expect("PG 配置必须可装配");
         // 立即中止：测试只验证装配与 spawn 成功，不真跑 30 秒 tick
         handle.abort();
     }

@@ -8,7 +8,7 @@
 [![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
-[![MCP](https://img.shields.io/badge/MCP-38%20tools-purple.svg)](https://modelcontextprotocol.io/)
+[![MCP](https://img.shields.io/badge/MCP-40%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
@@ -32,7 +32,7 @@ On the inside it takes care of four things — **storage, backup, consolidation,
 - [4. How memories are organized](#4-how-memories-are-organized)
 - [5. How retrieval works](#5-how-retrieval-works)
 - [6. Security and reliability](#6-security-and-reliability)
-- [7. The MCP tool surface (38 tools)](#7-the-mcp-tool-surface-38-tools)
+- [7. The MCP tool surface (40 tools)](#7-the-mcp-tool-surface-40-tools)
 - [8. Project layout](#8-project-layout)
 - [9. Development, testing and quality gates](#9-development-testing-and-quality-gates)
 - [10. Known limitations and what's next](#10-known-limitations-and-whats-next)
@@ -64,7 +64,7 @@ Not "yet another agent framework" — only **infrastructure**: a memory foundati
 
 | Process | External form | What it owns (by analogy) |
 | :--- | :--- | :--- |
-| **`mcp-server`** | HTTP `:3000` (`/mcp` Streamable HTTP, `/sse` legacy SSE), stdio also supported | The library front desk: takes memory read/write and retrieval requests, exposes 38 MCP tools |
+| **`mcp-server`** | HTTP `:3000` (`/mcp` Streamable HTTP, `/sse` legacy SSE), stdio also supported | The library front desk: takes memory read/write and retrieval requests, exposes 40 MCP tools |
 | **`auth-server`** | HTTP `:8080`, with a web console | The gatekeeper and the licensing office: registers accounts and agents, issues tokens (OAuth 2.1) |
 | **`backup-worker`** | Long-running background process with cron jobs | The night-shift admin: scheduled backup snapshots, expiry cleanup, offline duplicate and conflict scans |
 | **PostgreSQL 15 + pgvector** | Data files | The warehouse itself (local development can swap in pure in-memory mode — it forgets on restart, debug use only) |
@@ -90,7 +90,7 @@ flowchart TD
 
     subgraph Hub["mcp-server :3000"]
         Guard["Auth and account isolation checks"]
-        Tools["38 tool routes"]
+        Tools["40 tool routes"]
         Engines["Cognitive engines<br/>chat / working / coding / consolidation"]
         Search["Hybrid retrieval engine"]
         Guard --> Tools --> Engines
@@ -273,7 +273,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" \
 
 ### Connecting MCP clients: three transports (Stdio / Streamable HTTP / SSE)
 
-MCP clients (Cherry Studio, Claude Desktop, Cursor, Cline, ZCode, ...) all ask you to pick a transport when adding a server. All three are supported here, running the same 38 tools — only the way JSON-RPC frames travel differs:
+MCP clients (Cherry Studio, Claude Desktop, Cursor, Cline, ZCode, ...) all ask you to pick a transport when adding a server. All three are supported here, running the same 40 tools — only the way JSON-RPC frames travel differs:
 
 | Client option | Address / how it starts | When to use it |
 | :--- | :--- | :--- |
@@ -592,9 +592,9 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 
 ---
 
-## 7. The MCP tool surface (38 tools)
+## 7. The MCP tool surface (40 tools)
 
-18 `memory_*` tools are the base; 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance.
+20 `memory_*` tools are the base (including 2 Dreaming tools); 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance.
 
 ### 1. Basic storage (4)
 
@@ -639,7 +639,7 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 | `memory_grant` | `memory:admin` | Grant one of your namespaces to another agent |
 | `memory_revoke` | `memory:admin` | Revoke a grant, effective immediately |
 
-### 6. Cognitive layer and governance (20)
+### 6. Cognitive layer and governance (22)
 
 | Tool | Scope | What it does |
 | :--- | :--- | :--- |
@@ -663,6 +663,8 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 | `memory_collection_delete` | `memory:admin` | Delete a collection (bindings cascade; memories are untouched) |
 | `memory_collection_bind` | `memory:admin` | Bind a collection to an agent in the same account |
 | `memory_collection_unbind` | `memory:admin` | Unbind (effective immediately; memories are untouched) |
+| `memory_dream_run` | `memory:admin` | Manually run Dreaming over the transcript buffer; produces pending proposals; `dry_run=true` by default |
+| `memory_dream_status` | `memory:read` | Inspect recent Dreaming runs, counts, model, tokens and errors |
 
 ---
 
@@ -695,7 +697,7 @@ A standard Rust workspace, layered by responsibility:
     ├── authz/                  # Authorization: HS256 verification, audience checks, protected-resource metadata
     ├── auth-core/              # OAuth primitives: PKCE S256, token-family rotation, Argon2
     ├── auth-web/               # Authorization server: DCR, OAuth endpoints, account console
-    ├── mcp/                    # MCP protocol layer: schemas for 38 tools (tools/, split by domain), HTTP / SSE / stdio transport (transport/), ecosystem adapter interceptor layer (adapter/)
+    ├── mcp/                    # MCP protocol layer: schemas for 40 tools (tools/, split by domain), HTTP / SSE / stdio transport (transport/), ecosystem adapter interceptor layer (adapter/)
     ├── worker/                 # Background jobs: scheduled snapshots, expiry cleanup, offline scans; embedded scheduling (embedded, shared with the two-process shape)
     └── bins/                   # Three independently deployable binaries
         ├── mcp-server/

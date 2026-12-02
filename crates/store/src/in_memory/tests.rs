@@ -1,7 +1,8 @@
 use super::*;
 use mem_core::{
-    AccountStore, BackupStore, CognitiveProposalStore, EvidenceStore, GrantStore, IntegrationStore,
-    MemoryHubStore, MemoryKind, MemoryScene, MemoryStore, RelationStore,
+    AccountStore, BackupStore, ChatRole, CognitiveProposalStore, DreamRun, DreamRunStatus,
+    DreamRunStore, DreamTranscriptStore, EvidenceStore, GrantStore, IntegrationStore,
+    MemoryHubStore, MemoryKind, MemoryScene, MemoryStore, NewDreamTranscript, RelationStore,
 };
 
 fn entry(ns: &str, content: &str, key: Option<&str>) -> MemoryEntry {
@@ -832,4 +833,94 @@ async fn test_similar_uses_true_cosine_for_unnormalized_vectors() {
         "同向但未归一化的向量余弦应为 1.0（点积会得到 0.25），实际 {}",
         hits[0].score
     );
+}
+
+#[tokio::test]
+async fn test_dream_transcript_buffer_and_runs() {
+    let store = InMemoryHubStore::new();
+    let now = Utc::now();
+    let ns = "acct/ns";
+    for (idx, text) in [(0, "第一条"), (1, "第二条")] {
+        store
+            .append_dream_transcript(&NewDreamTranscript {
+                id: None,
+                namespace: ns.to_string(),
+                session_id: "s-1".to_string(),
+                turn_index: idx,
+                role: if idx == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                content: text.to_string(),
+                content_hash: format!("h{idx}"),
+                source_agent: "agent-a".to_string(),
+                occurred_at: now + chrono::Duration::seconds(i64::from(idx)),
+                expires_at: now + chrono::Duration::days(1),
+            })
+            .await
+            .unwrap();
+    }
+    // 同 turn + 同 hash 幂等
+    store
+        .append_dream_transcript(&NewDreamTranscript {
+            id: None,
+            namespace: ns.to_string(),
+            session_id: "s-1".to_string(),
+            turn_index: 0,
+            role: ChatRole::User,
+            content: "第一条".to_string(),
+            content_hash: "h0".to_string(),
+            source_agent: "agent-a".to_string(),
+            occurred_at: now,
+            expires_at: now + chrono::Duration::days(1),
+        })
+        .await
+        .unwrap();
+
+    let rows = store.list_dream_transcripts(ns, "s-1").await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        store.list_dream_namespaces().await.unwrap(),
+        vec![ns.to_string()]
+    );
+
+    let sessions = store.list_dream_sessions(ns, None, 10).await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].turn_count, 2);
+    assert!(store
+        .list_dream_sessions(ns, Some(sessions[0].last_turn_at), 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let run = DreamRun {
+        id: Uuid::new_v4(),
+        namespace: ns.to_string(),
+        mode: "propose".to_string(),
+        model: None,
+        cursor_before: None,
+        cursor_after: Some(sessions[0].last_turn_at.to_rfc3339()),
+        sessions_scanned: 1,
+        notes_created: 1,
+        notes_updated: 0,
+        notes_uncertain: 0,
+        pages_built: 0,
+        proposals_created: 1,
+        tokens_in: None,
+        tokens_out: None,
+        status: DreamRunStatus::Succeeded,
+        error: None,
+        started_at: now,
+        finished_at: Some(now),
+    };
+    store.save_dream_run(&run).await.unwrap();
+    assert_eq!(store.last_dream_run(ns).await.unwrap().unwrap().id, run.id);
+    assert_eq!(store.list_dream_runs(ns, 5).await.unwrap().len(), 1);
+
+    let purged = store
+        .purge_expired_dream_transcripts(now + chrono::Duration::days(2))
+        .await
+        .unwrap();
+    assert_eq!(purged, 2);
 }

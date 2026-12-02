@@ -5,11 +5,12 @@
 
 use crate::domain::{
     BackupRecord, ChatCognitiveInput, CodingRevision, CodingThread, CognitiveCandidate,
-    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, EvidenceSourceKind,
-    ExperienceStatus, ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryRelation, MemoryRelationKind, MemoryTask,
-    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
-    NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion, NewMemoryExperience,
+    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
+    DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
+    IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
+    MemoryFilter, MemoryRelation, MemoryRelationKind, MemoryTask, MemoryTaskExperience,
+    MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision,
+    NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemoryExperience,
     NewMemoryRelation, NewMemoryTask, ProposalStatus, Scored, TaskStatus,
 };
 use async_trait::async_trait;
@@ -422,6 +423,64 @@ pub trait CognitiveProposalStore: Send + Sync {
         resulting_memory_id: Option<uuid::Uuid>,
         resolved_by: Option<&str>,
     ) -> Result<CognitiveProposalRecord>;
+}
+
+/// Dreaming 回放缓冲（短期、opt-in）。
+///
+/// 与 `MemoryHubStore` 分开：普通服务不需要这个能力，测试替身也不必实现；
+/// 只有 `PostgresHubStore` / `InMemoryHubStore` 与 Dreaming 相关装配使用。
+#[async_trait]
+pub trait DreamTranscriptStore: Send + Sync {
+    /// 幂等追加一条会话消息（同 namespace/session/turn/hash 只保留一份）。
+    async fn append_dream_transcript(&self, t: &NewDreamTranscript) -> Result<DreamTranscript>;
+
+    /// 按会话读取全部消息（按 turn_index 升序）。
+    async fn list_dream_transcripts(
+        &self,
+        namespace: &str,
+        session_id: &str,
+    ) -> Result<Vec<DreamTranscript>>;
+
+    /// 列出命名空间内可回放的会话摘要（按最后一条消息时间升序）。
+    ///
+    /// `after` 为游标：只返回 `last_turn_at > after` 的会话；None 表示从头。
+    async fn list_dream_sessions(
+        &self,
+        namespace: &str,
+        after: Option<DateTime<Utc>>,
+        limit: usize,
+    ) -> Result<Vec<DreamSessionSummary>>;
+
+    /// 物理删除到期缓冲，返回删除条数。
+    async fn purge_expired_dream_transcripts(&self, now: DateTime<Utc>) -> Result<usize>;
+
+    /// 所有含回放缓冲的命名空间（内部键）。
+    async fn list_dream_namespaces(&self) -> Result<Vec<Namespace>>;
+}
+
+/// Dreaming 运行审计存储。
+#[async_trait]
+pub trait DreamRunStore: Send + Sync {
+    /// 保存/更新一轮运行记录。
+    async fn save_dream_run(&self, run: &DreamRun) -> Result<()>;
+
+    /// 最近 N 轮运行（started_at 降序）。
+    async fn list_dream_runs(&self, namespace: &str, limit: usize) -> Result<Vec<DreamRun>>;
+
+    /// 最近一轮运行（用于游标）。
+    async fn last_dream_run(&self, namespace: &str) -> Result<Option<DreamRun>>;
+}
+
+/// Dreaming 所需的存储能力组合。
+///
+/// 除回放缓冲/运行审计外，还需要读现有记忆做查重、写证据与认知提案。
+pub trait DreamingStore:
+    DreamTranscriptStore + DreamRunStore + MemoryStore + EvidenceStore + CognitiveProposalStore
+{
+}
+impl<T> DreamingStore for T where
+    T: DreamTranscriptStore + DreamRunStore + MemoryStore + EvidenceStore + CognitiveProposalStore
+{
 }
 
 /// 命名空间与授权存储（auth-server 与 mcp-server 共享同一份真实数据）

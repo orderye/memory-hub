@@ -11,6 +11,7 @@ mem-core = { workspace = true }
 consolidation = { workspace = true }
 store = { workspace = true }
 embed = { workspace = true }
+llm = { workspace = true }
 async-trait.workspace = true
 chrono.workspace = true
 uuid.workspace = true

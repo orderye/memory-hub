@@ -223,3 +223,31 @@
 - **回滚**：`HUB_COGNITIVE_EXTRACTOR=disabled` 即回到今天的行为。
 - **机器把关**：`llm` crate 的 wiremock 测试（正常/空/围栏 JSON/非法输出/500/截断）、
   `common` 的 llm 配置必填校验、`.env.example` 清单测试、`cargo test --workspace`。
+
+
+## ADR-014 P1：Dreaming 回放缓冲、运行审计与手动/后台回放
+
+- **日期**：2026-12-02
+- **批次**：Dreaming 方案 P1
+- **背景**：P0 已能让模型抽取候选，但没有完整会话可回放，也没有运行审计/游标。
+- **决策**：
+  1. 迁移 019 `dream_transcripts`：脱敏后的完整会话轮次，默认 `off`；
+     只有 `HUB_DREAMING_TRANSCRIPTS=ephemeral` 才写，TTL 1–30 天，到期硬删，**不进备份**；
+  2. 迁移 020 `dream_runs`：每轮回放的输入/输出游标、计数、模型、tokens、状态与错误；
+     失败不推进游标；
+  3. `DreamingService` 复用 `ChatCognitiveExtractor`，产出 `cognitive_proposals(PendingReview)`，
+     **不直接写 memories**；
+  4. `memory_dream_run` 默认 `dry_run=true`（不调用模型、不写证据/提案）；
+     `memory_dream_status` 只读；后台 `DreamJob` 走 `HUB_DREAMING_CRON` + 现有租约；
+  5. 存储能力用独立 `DreamTranscriptStore` / `DreamRunStore` / `DreamingStore`，
+     不把 Dreaming 强塞进所有 `MemoryHubStore` 测试替身。
+- **影响（可见）**：
+  - 迁移数 18 → 20；MCP 工具数 38 → 40（新增 2 个）；黄金快照/README 已同步；
+  - `cognitive_chat_propose` 在开启 transcript buffer 时额外写入脱敏轮次；
+  - 默认关闭，现有部署无行为变化。
+- **安全/隐私**：缓冲写入前脱敏，TTL 清理，不进入 v6 备份；MCP 输出使用用户可见命名空间，
+  不泄露内部账户前缀；回放失败不推进游标。
+- **回滚**：关闭 `HUB_DREAMING_ENABLED` / `HUB_DREAMING_TRANSCRIPTS=off`；
+  如需删表：`drop table dream_runs; drop table dream_transcripts;`（迁移账本需按项目流程处理）。
+- **机器把关**：store 内存测试、PG ignored roundtrip、`DreamingService` 幂等测试、
+  `DreamJob` 测试、MCP schema/README/黄金快照测试。

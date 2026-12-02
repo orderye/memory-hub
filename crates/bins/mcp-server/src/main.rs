@@ -49,7 +49,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ===== 存储 =====
-    let (store, shared_rate_store) = build_store(&cfg).await?;
+    let (store, dreaming_store, transcript_store, shared_rate_store) = build_store(&cfg).await?;
     info!(mode = %store::storage_mode_label(cfg_is_pg(&cfg)), "存储已就绪");
 
     // ===== 内嵌后台作业（可选，HUB_EMBEDDED_WORKER=1）=====
@@ -60,7 +60,13 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         let rate_store = shared_rate_store.clone().ok_or_else(|| {
             anyhow!("内嵌作业需要 PostgreSQL 租约存储；内存模式不支持 HUB_EMBEDDED_WORKER=1")
         })?;
-        let _jobs_handle = worker::embedded::spawn_embedded(store.clone(), rate_store, &cfg)?;
+        let _jobs_handle = worker::embedded::spawn_embedded(
+            store.clone(),
+            Some(dreaming_store.clone()),
+            Some(transcript_store.clone()),
+            rate_store,
+            &cfg,
+        )?;
     }
 
     // ===== 嵌入器 =====
@@ -228,20 +234,38 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(Arc::new(llm::LlmCognitiveExtractor::from_config(&cfg)?))
             }
         };
-    let chat_cognitive: Option<Arc<ChatCognitiveService>> = extractor.map(|extractor| {
-        Arc::new(
-            ChatCognitiveService::new(
-                store.clone(),
-                extractor,
-                CognitivePolicy {
-                    mode: CognitiveGovernanceMode::Manual,
-                    evidence_retention_days: cfg.evidence_retention_days,
-                    ..Default::default()
-                },
-            )
-            .with_access(access.clone()),
+    let transcript_sink = (cfg.dreaming_enabled && cfg.dreaming_transcripts == "ephemeral")
+        .then(|| transcript_store.clone());
+    let chat_cognitive: Option<Arc<ChatCognitiveService>> = extractor.clone().map(|extractor| {
+        let mut service = ChatCognitiveService::new(
+            store.clone(),
+            extractor,
+            CognitivePolicy {
+                mode: CognitiveGovernanceMode::Manual,
+                evidence_retention_days: cfg.evidence_retention_days,
+                ..Default::default()
+            },
         )
+        .with_access(access.clone());
+        if let Some(ts) = transcript_sink {
+            service = service.with_transcript_buffer(ts, cfg.dreaming_transcript_ttl_days, 8_000);
+        }
+        Arc::new(service)
     });
+    let dreaming_service: Option<Arc<mem_core::DreamingService>> = if cfg.dreaming_enabled {
+        extractor.map(|extractor| {
+            Arc::new(mem_core::DreamingService::new(
+                dreaming_store,
+                extractor,
+                cfg.dreaming_mode.clone(),
+                cfg.dreaming_max_sessions_per_run,
+                cfg.dreaming_max_notes_per_session,
+                cfg.evidence_retention_days,
+            ))
+        })
+    } else {
+        None
+    };
 
     let mut dispatcher = ToolDispatcher::new(
         memory_service,
@@ -265,6 +289,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     .with_working_memory(working_memory)
     .with_coding_memory(coding_memory)
     .with_experience_governance(cfg.experience_verify_min_sources);
+    if let Some(service) = dreaming_service {
+        dispatcher = dispatcher.with_dreaming(service);
+    }
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }
@@ -374,6 +401,8 @@ async fn build_store(
     cfg: &AppConfig,
 ) -> Result<(
     Arc<dyn MemoryHubStore>,
+    Arc<dyn mem_core::DreamingStore>,
+    Arc<dyn mem_core::DreamTranscriptStore>,
     Option<Arc<dyn common::RateLimitStore>>,
 )> {
     if cfg_is_pg(cfg) {
@@ -388,7 +417,10 @@ async fn build_store(
                 let shared: Arc<dyn common::RateLimitStore> =
                     Arc::new(store::PostgresRateLimitStore::from_pool(pg.pool()));
                 info!("PostgreSQL 存储连接成功（含迁移执行）；限流桶使用共享库存储");
-                return Ok((Arc::new(pg), Some(shared)));
+                let pg = Arc::new(pg);
+                let dreaming: Arc<dyn mem_core::DreamingStore> = pg.clone();
+                let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = pg.clone();
+                return Ok((pg, dreaming, transcripts, Some(shared)));
             }
             Err(e) => {
                 let allow_fallback = std::env::var("HUB_STORE_FALLBACK_MEMORY")
@@ -409,7 +441,10 @@ async fn build_store(
         }
     }
     info!("使用内存存储（开发/测试模式；重启即失忆）");
-    Ok((Arc::new(InMemoryHubStore::new()), None))
+    let memory = Arc::new(InMemoryHubStore::new());
+    let dreaming: Arc<dyn mem_core::DreamingStore> = memory.clone();
+    let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = memory.clone();
+    Ok((memory, dreaming, transcripts, None))
 }
 
 /// Bearer 令牌 → AuthCtx 的内省器（离线验签，无需回调授权服务器）

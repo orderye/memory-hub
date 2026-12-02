@@ -172,3 +172,31 @@
 - `cargo test -p common --test env_example_contract`：配置清单通过。
 - `cargo check -p mcp-server` 通过；`cargo build --release --workspace` 通过。
 - 默认 `HUB_COGNITIVE_EXTRACTOR=disabled` 时行为不变；未改 DB/MCP 契约。
+
+
+## Dreaming 方案 P1 — 回放缓冲 + DreamJob（✅）
+
+**改了什么**
+- 迁移 019 `dream_transcripts`、020 `dream_runs`；`MIGRATIONS` 登记。
+- `crates/mem-core/src/domain.rs` / `infra.rs`：DreamTranscript / DreamRun 类型与
+  `DreamTranscriptStore` / `DreamRunStore` / `DreamingStore` 能力 trait。
+- `crates/store/src/{postgres,in_memory}/dreaming.rs`：两套后端实现 + 内存/PG 测试。
+- `crates/mem-core/src/dreaming_service.rs`：回放 → 模型抽取 → 证据 → 待审提案；
+  失败不推进游标；默认 dry-run；单会话候选上限。
+- `crates/mem-core/src/chat_cognitive_service.rs`：可选 transcript buffer（脱敏 + TTL），
+  写入失败不阻塞主流程。
+- `crates/worker/src/dream_job.rs` + `embedded.rs`：`HUB_DREAMING_CRON` + 租约；
+  `--once` 摘要包含 dreaming。
+- `crates/mcp`：新增 `memory_dream_run` / `memory_dream_status`；工具数 38 → 40；
+  schema/README/黄金快照同步。
+- `crates/common/src/config.rs`：`HUB_DREAMING_*` 配置与校验；默认关闭。
+- `crates/bins/{mcp-server,backup-worker}`：存储同时暴露 `DreamingStore`，作业装配。
+
+**验证**
+- `cargo test -p store`（含内存 buffer/run 测试）；PG roundtrip 用例 `#[ignore]`，由 CI 的
+  `--ignored` job 执行。
+- `cargo test -p mcp`（Dreaming 回放幂等、transcript 脱敏写入、工具契约）。
+- `cargo test -p worker`（DreamJob 回放产出提案）。
+- `cargo test -p common`（Dreaming 配置校验）。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo test --workspace`、`cargo build --release --workspace` 全部通过。

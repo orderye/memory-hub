@@ -8,7 +8,7 @@
 [![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
-[![MCP](https://img.shields.io/badge/MCP-38%20tools-purple.svg)](https://modelcontextprotocol.io/)
+[![MCP](https://img.shields.io/badge/MCP-40%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![M8ven Score](https://m8ven.ai/badge/mcp/orderye/memory-hub)](https://m8ven.ai/mcp/orderye/memory-hub?s=readme)
@@ -33,7 +33,7 @@
 - [四、记忆是怎么组织的](#四记忆是怎么组织的)
 - [五、检索是怎么工作的](#五检索是怎么工作的)
 - [六、安全与可靠性](#六安全与可靠性)
-- [七、MCP 工具清单（38 个）](#七mcp-工具清单38-个)
+- [七、MCP 工具清单（40 个）](#七mcp-工具清单40-个)
 - [八、项目结构](#八项目结构)
 - [九、开发、测试与质量门禁](#九开发测试与质量门禁)
 - [十、已知限制与下一步](#十已知限制与下一步)
@@ -65,7 +65,7 @@
 
 | 进程 | 对外形态 | 它管什么（打个比方） |
 | :--- | :--- | :--- |
-| **`mcp-server`** | HTTP `:3000`（`/mcp` Streamable HTTP、`/sse` 旧版 SSE），也支持 stdio | 图书馆前台：接收记忆读写与检索请求，对外提供 38 个 MCP 工具 |
+| **`mcp-server`** | HTTP `:3000`（`/mcp` Streamable HTTP、`/sse` 旧版 SSE），也支持 stdio | 图书馆前台：接收记忆读写与检索请求，对外提供 40 个 MCP 工具 |
 | **`auth-server`** | HTTP `:8080`，带网页控制台 | 门卫 + 办证处：注册账户、登记 Agent、发令牌（OAuth 2.1） |
 | **`backup-worker`** | 后台常驻 + 定时任务 | 夜班管理员：定时做备份快照、清理过期记忆、离线扫描重复与冲突 |
 | **PostgreSQL 15 + pgvector** | 数据文件 | 仓库本体（本地开发可以换成纯内存模式，重启即失忆，仅用于调试） |
@@ -89,7 +89,7 @@ flowchart TD
 
     subgraph Hub["mcp-server :3000"]
         Guard["鉴权与账户隔离检查"]
-        Tools["38 个工具路由"]
+        Tools["40 个工具路由"]
         Engines["认知引擎组<br/>对话 / 经验 / 代码 / 整合"]
         Search["混合检索引擎"]
         Guard --> Tools --> Engines
@@ -270,7 +270,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" \
 
 ### 接入 MCP 客户端：三种传输方式（Stdio / Streamable HTTP / SSE）
 
-MCP 客户端（Cherry Studio、Claude Desktop、Cursor、Cline、ZCode 等）添加服务器时都要选一种传输方式，本服务三种都支持，跑的是同一套 38 个工具，区别只在"JSON-RPC 帧怎么走"：
+MCP 客户端（Cherry Studio、Claude Desktop、Cursor、Cline、ZCode 等）添加服务器时都要选一种传输方式，本服务三种都支持，跑的是同一套 40 个工具，区别只在"JSON-RPC 帧怎么走"：
 
 | 客户端里的选项 | 地址 / 启动方式 | 什么时候用 |
 | :--- | :--- | :--- |
@@ -596,9 +596,9 @@ HUB_EMBED_MODEL=bge-m3
 
 ---
 
-## 七、MCP 工具清单（38 个）
+## 七、MCP 工具清单（40 个）
 
-`memory_*` 18 个是基础盘，`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理。
+`memory_*` 20 个是基础盘（含 2 个 Dreaming 工具），`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理。
 
 ### 1. 基础存取（4 个）
 
@@ -643,7 +643,7 @@ HUB_EMBED_MODEL=bge-m3
 | `memory_grant` | `memory:admin` | 把自己的命名空间授权给别的 Agent |
 | `memory_revoke` | `memory:admin` | 撤销授权，立即生效 |
 
-### 6. 认知增强与治理（20 个）
+### 6. 认知增强与治理（22 个）
 
 | 工具 | 权限 | 干什么 |
 | :--- | :--- | :--- |
@@ -667,6 +667,8 @@ HUB_EMBED_MODEL=bge-m3
 | `memory_collection_delete` | `memory:admin` | 删除集合（级联删除绑定，不删记忆） |
 | `memory_collection_bind` | `memory:admin` | 绑定集合到账户内 Agent |
 | `memory_collection_unbind` | `memory:admin` | 解绑（立即生效，不删记忆） |
+| `memory_dream_run` | `memory:admin` | 手动触发 Dreaming：回放会话缓冲产出待审提案；默认 `dry_run=true` |
+| `memory_dream_status` | `memory:read` | 查询最近 Dreaming 运行、计数、模型、tokens 与错误 |
 
 ---
 
@@ -699,7 +701,7 @@ HUB_EMBED_MODEL=bge-m3
     ├── authz/                  # 鉴权：HS256 验签、受众校验、受保护资源元数据
     ├── auth-core/              # OAuth 原语：PKCE S256、令牌家族轮换、Argon2
     ├── auth-web/               # 授权服务：DCR、OAuth 端点、账户控制台
-    ├── mcp/                    # MCP 协议层：38 个工具 Schema（tools/ 按域拆分）、HTTP / SSE / stdio 传输（transport/）、生态适配拦截层（adapter/）
+    ├── mcp/                    # MCP 协议层：40 个工具 Schema（tools/ 按域拆分）、HTTP / SSE / stdio 传输（transport/）、生态适配拦截层（adapter/）
     ├── worker/                 # 后台任务：定时快照、过期清理、离线扫描；embedded 内嵌调度（两进程部署复用同一份作业）
     └── bins/                   # 三个可独立部署的二进制
         ├── mcp-server/
@@ -796,17 +798,21 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
    `E_METHOD_NOT_FOUND`，不写证据、不产出提案；显式设 `mock`（仅限开发）或 `llm`
    （需 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，会话正文会发往该端点）才会装配抽取器。
    状态矩阵见 [`docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md`](docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md)。
-8. **定时快照与手工备份统一为 v6 载荷**：`backup-worker` 的周期快照与 `memory_backup_create` 使用同一格式
+8. **Dreaming 回放默认关闭（P1）**：`HUB_DREAMING_ENABLED=false`；
+   开启后需要配置抽取器，`HUB_DREAMING_TRANSCRIPTS=off|ephemeral` 决定是否短期保存
+   脱敏后的完整会话（默认 off，TTL 1–30 天，不进备份）。`memory_dream_run` 默认
+   `dry_run=true`，回放只产出待审提案，不直接写 memories。
+9. **定时快照与手工备份统一为 v6 载荷**：`backup-worker` 的周期快照与 `memory_backup_create` 使用同一格式
    （条目、**记忆版本历史**、证据、关系、任务、经验、经验版本历史、代码线程）；恢复路径支持 v1–v6，
    但**回滚后的旧二进制不能恢复 v6 备份**——降级前请保留新二进制或先完成恢复。
-9. **多副本只保证"不同副本重复执行"被租约挡住**（`HUB_JOB_LEASE_H`，默认 24 小时窗口），
+10. **多副本只保证"不同副本重复执行"被租约挡住**（`HUB_JOB_LEASE_H`，默认 24 小时窗口），
    不保证单副本内部的扫描进度可续传；大命名空间请用 `HUB_INTEGRATION_SCAN_MAX_ENTRIES` 分批。
    ⚠️ **窗口内重启实例，第一次定时备份会被跳过**（租约键仍被上一次运行占用，日志会写"其它副本"）；
    单副本部署若希望每次 cron 都执行，把 `HUB_JOB_LEASE_H` 设为 `0`。详见
    [`docs/upgrade/RUNTIME_OBSERVATION_2026-10-30.md`](docs/upgrade/RUNTIME_OBSERVATION_2026-10-30.md)。
-10. **迁移 015 的向量索引重建适合空表 / 小表**：`create index`（非 `CONCURRENTLY`）在启动迁移事务内执行，
+11. **迁移 015 的向量索引重建适合空表 / 小表**：`create index`（非 `CONCURRENTLY`）在启动迁移事务内执行，
     大表升级请在维护窗口按 [`docs/pg-maintenance-runbook.md`](docs/pg-maintenance-runbook.md) 手动重建。
-11. **经验提炼与反馈的语义已变更**：`working_experience_distill` 只产出 `candidate`；`working_experience_feedback`
+12. **经验提炼与反馈的语义已变更**：`working_experience_distill` 只产出 `candidate`；`working_experience_feedback`
     只调反馈分、不再接受 `status` 参数。需要"立即可复用"的调用方应显式调用
     `working_experience_transition(action="verify")`，并满足来源与验证门槛。
 

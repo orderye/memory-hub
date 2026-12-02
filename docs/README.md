@@ -9,7 +9,7 @@
 欢迎查阅 **记忆中枢 (Memory Hub)** 的技术文档库。本目录收录了系统的总体设计规范、认知记忆升级方案、各专业子系统技术协议、基线审计与评测报告。
 
 > **最近一次文档整理（2026-10，治理升级）**：新增经验资产生命周期与版本、Agent 记忆集合、认知服务命名空间 ACL；
-> MCP 工具从 28 个扩展到 38 个，迁移从 15 个增加到 18 个，备份负载升级到 v6。
+> MCP 工具从 28 个扩展到 40 个，迁移从 15 个增加到 20 个，备份负载升级到 v6。
 > 入口：[`ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md) ·
 > [`DEPLOYMENT_MODES.md`](./upgrade/DEPLOYMENT_MODES.md) ·
 > [`GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) ·
@@ -23,7 +23,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **演进方案** | [`architecture/AGENT-MEMORY-DREAMING-PLAN.md`](./architecture/AGENT-MEMORY-DREAMING-PLAN.md) | 基于 Anthropic Agent Memory 四层模型（Transcripts / Notes / Representations / Injected Context）与 Dreaming 的 Memory Hub 升级方案 | 架构师 / 产品 / Agent 执行者 | **方案 (Proposal)** |
 | **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
-| **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 38 个，见根目录 README 的工具清单 |
+| **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 40 个，见根目录 README 的工具清单 |
 | **认知升级总纲** | [`Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](./Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) | 认知升级任务总纲：不可变证据链、时间有效性、Chat/Working/Coding 三大子系统、场景自适应检索实施规范 | 架构师 / Agent 执行者 | **现行规范 (Active)** |
 | **治理审计** | [`upgrade/GOVERNANCE_AUDIT.md`](./upgrade/GOVERNANCE_AUDIT.md) | 知识资产治理升级 P0 基线：工程拓扑、迁移清单、能力三分类（已有/缺失/不确定）、必须保持的契约 | 架构师 / 审计者 | **现行规范 (Active)** |
 | **资产治理** | [`upgrade/ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md) | 经验资产（Skill）生命周期：字段映射、状态机与验证门槛、版本历史、检索权重、Agent 记忆集合与 ACL 语义 | Agent 开发者 / 审计者 | **现行规范 (Active)** |
@@ -54,14 +54,15 @@
 
 | 项目 | 历史文档写法 | **当前口径** | 依据 |
 | :--- | :--- | :--- | :--- |
-| MCP 工具数量 | 18 个（`设计-多智能体长期记忆服务.md`） | **38 个** | 根目录 README「MCP 工具清单」 |
+| MCP 工具数量 | 18 个（`设计-多智能体长期记忆服务.md`） | **40 个** | 根目录 README「MCP 工具清单」 |
 | 经验状态 | candidate / active / deprecated / archived | **candidate / active / deprecated / rejected / archived**；提炼只产出 candidate，`active` 必须显式 `working_experience_transition(verify)` 且满足来源门槛 | `docs/upgrade/ASSET_GOVERNANCE.md` |
 | 经验版本 | 无版本历史 | **每次状态/内容变更写 `memory_experience_versions`（每个 version 一行）**；`working_experience_history` 可查 | 迁移 `20261028000016` |
 | Agent 记忆集合 | 仅有命名空间 grant | **`memory_collections` + 绑定**：只收窄候选范围、不授予权限；未绑定 fail closed；解绑即时生效；删除集合不删记忆 | 迁移 `20261028000017` + `docs/upgrade/ASSET_GOVERNANCE.md` |
+| Dreaming 回放 | 无 | **P1：`dream_transcripts` 默认不存（off/ephemeral + TTL 1–30 天）；`memory_dream_run` 默认 dry-run；回放只产待审提案，不直接写 memories**；后台 `DreamJob` 走 `HUB_DREAMING_CRON` + 租约 | `crates/mem-core/src/dreaming_service.rs` + `crates/worker/src/dream_job.rs` |
 | 认知抽取器 | 只有 mock，生产默认 disabled | **disabled 默认；mock 仅开发；llm 需显式 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，配置即同意会话正文发往该端点** | `crates/llm/src/lib.rs` + `crates/common/src/cognitive.rs` |
 | 认知工具权限 | 只校验 token scope | **Working / Coding / Chat 全部校验命名空间 ACL**；显式单命名空间无权限返回错误（不静默为空） | `crates/mem-core/src/{working,coding,chat}_*.rs` |
 | 备份负载 | v4（无经验版本历史） | **v6**：含条目/**记忆版本历史**/证据/关系/任务/经验/经验版本/代码线程；恢复支持 v1–v6，但旧二进制不能恢复 v6 | `crates/mem-core/src/backup_service.rs` |
-| 迁移数量 | 15 个 | **18 个**（新增 016/017/018） | `crates/store/migrations/` |
+| 迁移数量 | 15 个 | **20 个**（新增 019/020 Dreaming） | `crates/store/migrations/` |
 | 评测指标 | MRR@5、6 大测试集（`upgrade/EVALUATION.md` 旧版） | **Recall@1/5/10、MRR@10、nDCG@10**、硬负例违规率、首位误取率、域外误召回率、p50/p95 延迟 | `crates/retrieval/tests/eval_bench.rs` |
 | 评测规模 | 6 大测试集 | **Bench v2：480 文档 / 600 查询**，指纹 `9f5b3b075a558371` | 同上 |
 | 检索最小分 | 无默认 `min_score` | **默认拒绝阈值 0.65**（`HUB_RETRIEVAL_MIN_SCORE`），无可靠匹配时返回 `no_reliable_match: true` | `crates/common/src/config.rs` |

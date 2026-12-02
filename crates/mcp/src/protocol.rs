@@ -45,7 +45,7 @@ pub struct ToolsCapability {
 pub const SERVER_INSTRUCTIONS: &str = "多智能体长期记忆服务。所有记忆按命名空间（namespace）隔离，\
 首次写入某命名空间的 Agent 自动成为其 owner。调用流程：写入用 memory_put（同 namespace+key 为 upsert）；\
 读取用 memory_get / memory_search / memory_list；修订用 memory_update；停止使用用 memory_delete（归档）。\
-管理操作（memory_backup_create / memory_restore / memory_grant / memory_revoke）需要 memory:admin 作用域。\
+管理操作（memory_backup_create / memory_restore / memory_grant / memory_revoke / memory_dream_run）需要 memory:admin 作用域。\
 多 Agent 并发写入产生的重复与冲突由 memory_integrate_scan 识别、memory_integration_resolve 裁决。";
 
 /// 处理 `server/discover` 或 `initialize`
@@ -111,8 +111,8 @@ mod tests {
         let list = tools["tools"].as_array().expect("tools 应为数组");
         assert_eq!(
             list.len(),
-            38,
-            "应暴露全部 38 个工具（18 基础 + 15 认知 + 5 集合治理）"
+            40,
+            "应暴露全部 40 个工具（18 基础 + 15 认知 + 5 集合治理 + 2 Dreaming）"
         );
         assert!(list.iter().any(|t| t["name"] == "memory_put"));
         assert!(list.iter().any(|t| t["name"] == "memory_search"));
@@ -121,6 +121,8 @@ mod tests {
         assert!(list.iter().any(|t| t["name"] == "cognitive_chat_propose"));
         assert!(list.iter().any(|t| t["name"] == "working_task_start"));
         assert!(list.iter().any(|t| t["name"] == "coding_thread_create"));
+        assert!(list.iter().any(|t| t["name"] == "memory_dream_run"));
+        assert!(list.iter().any(|t| t["name"] == "memory_dream_status"));
     }
 
     #[test]

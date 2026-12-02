@@ -126,3 +126,11 @@ memory_restore        { "backup_id": "<uuid>", "mode": "replace" }
 
 <!-- kimi-badge -->
 [![powered by KimiCode](../.github/assets/kimi-badge.svg)](https://www.kimi.com/code)
+
+
+## Dreaming 缓冲与备份边界（P1）
+
+`dream_transcripts`（完整会话回放缓冲）与 `dream_runs`（运行审计）**不进入 v6 备份**：
+- 缓冲是短期的（默认 14 天 TTL），恢复旧备份不应带回已过期的会话；
+- 主题页 / 上下文缓存（P2/P3）同样是派生数据，默认不进备份；
+- 事实来源仍是 `memories` + `memory_evidence`，恢复后 Dreaming 从新会话重新积累。

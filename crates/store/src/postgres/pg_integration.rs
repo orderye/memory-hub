@@ -1,6 +1,9 @@
 use super::*;
 use common::AgentId;
-use mem_core::{AgentStore, BackupStore, GrantStore, MemoryKind, MemoryStore};
+use mem_core::{
+    AgentStore, BackupStore, ChatRole, DreamRun, DreamRunStatus, DreamRunStore,
+    DreamTranscriptStore, GrantStore, MemoryKind, MemoryStore, NewDreamTranscript,
+};
 
 async fn store() -> PostgresHubStore {
     let url = std::env::var("DATABASE_URL").expect("需设置 DATABASE_URL");
@@ -1014,4 +1017,98 @@ async fn pg_migration_015_interruption_leaves_no_partial_index_and_retries() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+/// Dreaming P1：回放缓冲与运行审计的 PostgreSQL 往返。
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_dream_transcripts_and_runs_roundtrip() {
+    let store = store().await;
+    let ns = "it-ns-dream";
+    store
+        .ensure_namespace(ns, &AgentId::from("it-agent"))
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let session = format!("it-session-{}", Uuid::new_v4());
+    for idx in 0..2 {
+        store
+            .append_dream_transcript(&NewDreamTranscript {
+                id: None,
+                namespace: ns.to_string(),
+                session_id: session.clone(),
+                turn_index: idx,
+                role: if idx == 0 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                content: format!("turn-{idx}"),
+                content_hash: format!("h{idx}"),
+                source_agent: "it-agent".into(),
+                occurred_at: now + chrono::Duration::seconds(idx as i64),
+                expires_at: now + chrono::Duration::days(1),
+            })
+            .await
+            .unwrap();
+    }
+    // 幂等重放
+    store
+        .append_dream_transcript(&NewDreamTranscript {
+            id: None,
+            namespace: ns.to_string(),
+            session_id: session.clone(),
+            turn_index: 0,
+            role: ChatRole::User,
+            content: "turn-0".into(),
+            content_hash: "h0".into(),
+            source_agent: "it-agent".into(),
+            occurred_at: now,
+            expires_at: now + chrono::Duration::days(1),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .list_dream_transcripts(ns, &session)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let sessions = store.list_dream_sessions(ns, None, 10).await.unwrap();
+    assert!(sessions
+        .iter()
+        .any(|s| s.session_id == session && s.turn_count == 2));
+
+    let run = DreamRun {
+        id: Uuid::new_v4(),
+        namespace: ns.to_string(),
+        mode: "propose".into(),
+        model: Some("test-model".into()),
+        cursor_before: None,
+        cursor_after: Some(now.to_rfc3339()),
+        sessions_scanned: 1,
+        notes_created: 1,
+        notes_updated: 0,
+        notes_uncertain: 0,
+        pages_built: 0,
+        proposals_created: 1,
+        tokens_in: Some(10),
+        tokens_out: Some(5),
+        status: DreamRunStatus::Succeeded,
+        error: None,
+        started_at: now,
+        finished_at: Some(now),
+    };
+    store.save_dream_run(&run).await.unwrap();
+    assert_eq!(store.last_dream_run(ns).await.unwrap().unwrap().id, run.id);
+    assert!(!store.list_dream_runs(ns, 5).await.unwrap().is_empty());
+
+    let purged = store
+        .purge_expired_dream_transcripts(now + chrono::Duration::days(2))
+        .await
+        .unwrap();
+    assert!(purged >= 2);
 }

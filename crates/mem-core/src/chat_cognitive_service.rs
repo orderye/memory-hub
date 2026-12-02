@@ -8,15 +8,15 @@
 //! 5. 治理纪律：Manual 模式绝不自动入库，通过候选提案状态机管理审查；
 //! 6. 幂等执行：同一会话及内容重试不重复生成条目与版本。
 
-use crate::account_scope::AccountScopedStore;
+use crate::account_scope::{scope_name, AccountScopedStore};
 use crate::domain::{
     indicates_fact_evolution, is_intention_active, validate_cognitive_candidate,
     ChatCognitiveInput, CognitiveCandidate, CognitiveGovernanceMode, CognitiveLayer,
     CognitivePolicy, CognitiveProposalRecord, CognitiveProposalStatus, EvidenceSourceKind,
     MemoryEntry, MemoryFilter, MemoryKind, MemoryRelationKind, MemoryScene, MemoryStatus,
-    NewEvidence, NewMemoryRelation, VersionChange,
+    NewDreamTranscript, NewEvidence, NewMemoryRelation, VersionChange,
 };
-use crate::infra::{AccessChecker, ChatCognitiveExtractor, MemoryHubStore};
+use crate::infra::{AccessChecker, ChatCognitiveExtractor, DreamTranscriptStore, MemoryHubStore};
 use chrono::{DateTime, Utc};
 use common::{AccountId, AgentId, AuthCtx, HubError, Result, Scope};
 use sha2::{Digest, Sha256};
@@ -57,6 +57,12 @@ pub struct ChatCognitiveService {
     policy: CognitivePolicy,
     /// 命名空间级访问控制（生产必须注入；None 仅用于单测/纯库嵌入）
     access: Option<Arc<dyn AccessChecker>>,
+    /// Dreaming 回放缓冲（None = 不保存完整会话，只保留 500 字证据摘要）
+    transcripts: Option<Arc<dyn DreamTranscriptStore>>,
+    /// 回放缓冲 TTL（天）；0 = 不写
+    transcript_ttl_days: u32,
+    /// 单条消息最大字符数（防止单条超长消息占满缓冲）
+    transcript_max_chars: usize,
 }
 
 impl ChatCognitiveService {
@@ -70,7 +76,25 @@ impl ChatCognitiveService {
             extractor,
             policy,
             access: None,
+            transcripts: None,
+            transcript_ttl_days: 14,
+            transcript_max_chars: 8_000,
         }
+    }
+
+    /// 注入 Dreaming 回放缓冲。只有显式开启时才写入；默认不保存完整会话。
+    pub fn with_transcript_buffer(
+        mut self,
+        store: Arc<dyn DreamTranscriptStore>,
+        ttl_days: u32,
+        max_chars_per_turn: usize,
+    ) -> Self {
+        if ttl_days > 0 {
+            self.transcripts = Some(store);
+            self.transcript_ttl_days = ttl_days;
+            self.transcript_max_chars = max_chars_per_turn.max(1);
+        }
+        self
     }
 
     /// 注入命名空间 ACL 检查器（生产必须调用）
@@ -94,6 +118,9 @@ impl ChatCognitiveService {
             extractor: self.extractor.clone(),
             policy: self.policy.clone(),
             access: self.access.clone(),
+            transcripts: self.transcripts.clone(),
+            transcript_ttl_days: self.transcript_ttl_days,
+            transcript_max_chars: self.transcript_max_chars,
         }
     }
 
@@ -152,6 +179,46 @@ impl ChatCognitiveService {
         Some(now + chrono::Duration::days(self.policy.evidence_retention_days as i64))
     }
 
+    /// 把脱敏后的完整会话写入 Dreaming 缓冲（opt-in、短期）。
+    async fn persist_transcripts(
+        store: &dyn DreamTranscriptStore,
+        auth: &AuthCtx,
+        input: &ChatCognitiveInput,
+        ttl_days: u32,
+        max_chars_per_turn: usize,
+    ) -> Result<()> {
+        if ttl_days == 0 {
+            return Ok(());
+        }
+        let now = Utc::now();
+        let expires_at = now + chrono::Duration::days(i64::from(ttl_days));
+        let internal_ns = scope_name(&auth.account_id, &input.namespace);
+        for (idx, msg) in input.messages.iter().enumerate() {
+            let redacted = crate::redaction::redact(msg.content.trim());
+            let content: String = redacted.text.chars().take(max_chars_per_turn).collect();
+            let content = content.trim().to_string();
+            if content.is_empty() {
+                continue;
+            }
+            let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
+            store
+                .append_dream_transcript(&NewDreamTranscript {
+                    id: None,
+                    namespace: internal_ns.clone(),
+                    session_id: input.session_id.clone(),
+                    turn_index: idx as i32,
+                    role: msg.role,
+                    content,
+                    content_hash,
+                    source_agent: auth.agent_id.clone(),
+                    occurred_at: msg.timestamp.unwrap_or(now),
+                    expires_at,
+                })
+                .await?;
+        }
+        Ok(())
+    }
+
     /// 构造并持久化一条认知提案，返回落库后的记录。
     ///
     /// 提案是 Manual/SemiAuto 治理下人工审查的唯一凭据：不落库等于
@@ -189,6 +256,27 @@ impl ChatCognitiveService {
         input: ChatCognitiveInput,
     ) -> Result<ChatCognitiveResult> {
         self.ensure_write(auth, &input.namespace).await?;
+
+        // 先写可回放缓冲（opt-in）。缓冲失败不阻塞主流程：证据与提案仍可用，
+        // 只是 Dreaming 少了一段上下文；日志只记会话 ID，不记正文。
+        if let Some(store) = &self.transcripts {
+            if let Err(e) = Self::persist_transcripts(
+                store.as_ref(),
+                auth,
+                &input,
+                self.transcript_ttl_days,
+                self.transcript_max_chars,
+            )
+            .await
+            {
+                tracing::warn!(
+                    error = %e,
+                    namespace = %input.namespace,
+                    session_id = %input.session_id,
+                    "Dreaming 回放缓冲写入失败（不影响本次认知提炼）"
+                );
+            }
+        }
 
         let content_hash = Self::compute_messages_hash(&input);
         let now = Utc::now();

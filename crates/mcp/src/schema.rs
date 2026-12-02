@@ -1,6 +1,6 @@
 //! MCP 工具 JSON Schema 规范定义
 //!
-//! 38 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
+//! 40 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
 //! 与 Agent 记忆集合治理。
 //! 每个 schema 都关闭 `additionalProperties` 并给出边界约束——
 //! 这是与调用方 Agent 的契约：schema 之外的字段一律拒绝。
@@ -159,7 +159,7 @@ fn collection_filter_schema() -> Value {
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// 全局缓存：38 个 ToolDefinition 仅构建一次
+/// 全局缓存：40 个 ToolDefinition 仅构建一次
 static TOOL_DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
 
 /// 全局缓存：工具名 → 作用域的快速查找表
@@ -801,6 +801,52 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        // ===== Dreaming 回放（P1）=====
+        ToolDefinition {
+            name: "memory_dream_run",
+            description: "手动触发一次 Dreaming：回放指定命名空间的会话缓冲，产出待审认知提案。默认 dry_run=true，只返回将回放的会话数，不调用模型、不写证据/提案。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Admin,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "true=只预演（默认）；false=真实回放并写提案"
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "memory_dream_status",
+            description: "查询 Dreaming 最近运行：扫描会话数、产出提案数、模型、tokens、状态与错误。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "default": 5
+                    }
+                }
+            }),
+        },
         // ===== 认知增强：对话提炼与提案审核 =====
         ToolDefinition {
             name: "cognitive_chat_propose",
@@ -1388,8 +1434,8 @@ mod tests {
         let defs = get_tool_definitions();
         assert_eq!(
             defs.len(),
-            38,
-            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具"
+            40,
+            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming 工具"
         );
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
@@ -1437,6 +1483,8 @@ mod tests {
             "memory_collection_delete",
             "memory_collection_bind",
             "memory_collection_unbind",
+            "memory_dream_run",
+            "memory_dream_status",
         ] {
             assert!(names.contains(&expected), "认知增强工具缺少: {}", expected);
         }

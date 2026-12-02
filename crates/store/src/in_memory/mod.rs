@@ -9,13 +9,14 @@ use chrono::{DateTime, Utc};
 use common::{AccountId, AgentId, HubError, Result};
 use mem_core::{
     AccountRecord, BackupRecord, CodingRevision, CodingStore, CodingThread,
-    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, EvidenceSourceKind,
-    ExperienceStatus, ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryRelation, MemoryRelationKind,
-    MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace,
-    NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread, NewEvidence,
-    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, ProposalStatus,
-    Scored, SessionRecord, TaskStatus, VersionChange,
+    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
+    DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
+    IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
+    MemoryFilter, MemoryRelation, MemoryRelationKind, MemoryStats, MemoryStatus, MemoryTask,
+    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
+    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
+    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, ProposalStatus, Scored, SessionRecord,
+    TaskStatus, VersionChange,
 };
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -49,6 +50,10 @@ pub struct InMemoryHubStore {
     accounts: RwLock<BTreeMap<AccountId, StoredAccount>>,
     /// sha256(会话令牌) → 会话
     sessions: RwLock<BTreeMap<Vec<u8>, SessionRecord>>,
+    /// Dreaming 回放缓冲：(namespace, session_id, turn_index, content_hash) → 消息
+    dream_transcripts: RwLock<BTreeMap<(Namespace, String, i32, String), DreamTranscript>>,
+    /// Dreaming 运行审计（按 started_at 排序）
+    dream_runs: RwLock<Vec<DreamRun>>,
 }
 
 /// 内部账户记录（含口令散列）
@@ -213,6 +218,7 @@ mod access;
 mod backup;
 mod coding;
 mod collections;
+mod dreaming;
 mod integration;
 mod memory;
 mod working;

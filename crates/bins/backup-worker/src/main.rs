@@ -91,9 +91,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 备份作业必须落在持久化存储上（EmbeddedJobs::new 内部同样强制）
-    let (store, rate_store) = build_store(&cfg).await?;
+    let (store, dreaming_store, transcript_store, rate_store) = build_store(&cfg).await?;
 
-    let jobs = EmbeddedJobs::new(store, &cfg)?;
+    let jobs = EmbeddedJobs::new(store, Some(dreaming_store), Some(transcript_store), &cfg)?;
 
     // ===== 单次手动执行（--once 是人工显式触发，不占用周期租约）=====
     if run_mode == RunMode::Once {
@@ -114,7 +114,12 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 /// 备份作业只接受 PostgreSQL（内存存储没有备份意义）；租约存储复用同一个连接池。
 async fn build_store(
     cfg: &common::AppConfig,
-) -> Result<(Arc<dyn MemoryHubStore>, Arc<dyn common::RateLimitStore>)> {
+) -> Result<(
+    Arc<dyn MemoryHubStore>,
+    Arc<dyn mem_core::DreamingStore>,
+    Arc<dyn mem_core::DreamTranscriptStore>,
+    Arc<dyn common::RateLimitStore>,
+)> {
     if !cfg.is_postgres() {
         return Err(anyhow!(
             "backup-worker 需要 PostgreSQL（HUB_DB_URL 未配置 postgres 连接串）"
@@ -130,7 +135,10 @@ async fn build_store(
     info!("PostgreSQL 存储连接成功（含迁移执行）");
     let rate_store: Arc<dyn common::RateLimitStore> =
         Arc::new(store::PostgresRateLimitStore::from_pool(pg.pool()));
-    Ok((Arc::new(pg), rate_store))
+    let pg = Arc::new(pg);
+    let dreaming: Arc<dyn mem_core::DreamingStore> = pg.clone();
+    let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = pg.clone();
+    Ok((pg, dreaming, transcripts, rate_store))
 }
 
 #[cfg(test)]

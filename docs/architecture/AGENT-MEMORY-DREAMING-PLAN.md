@@ -402,7 +402,7 @@ sequenceDiagram
 - **实施记录**：`crates/llm` + `HUB_COGNITIVE_EXTRACTOR=llm` + `HUB_LLM_*` 配置；
   见 [`ADR-013`](../governance/ADR.md) 与 [`PROGRESS`](../governance/PROGRESS.md)。
 
-### P1 — 回放缓冲 + DreamJob（2 批）
+### P1 — 回放缓冲 + DreamJob（2 批）✅ 已实施
 
 **目标**：空闲时回放，产出 notes 提案；不做页面。
 
@@ -412,6 +412,8 @@ sequenceDiagram
 - MCP：`memory_dream_run`（dry-run 默认）、`memory_dream_status`。
 - 测试：TTL 清理、幂等、失败不推进游标、预算截断、跨 namespace 拒绝。
 - 验收：开启后一轮能产出 proposal；关闭后零行为变化。
+- **实施记录**：迁移 019/020、`dreaming_service`、`DreamJob`、`memory_dream_run/status`
+  已落地；工具数 38 → 40；见 [`ADR-014`](../governance/ADR.md)。
 
 ### P2 — 主题页（2 批）
 

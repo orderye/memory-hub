@@ -325,6 +325,16 @@ impl ChatRole {
             ChatRole::Tool => "tool",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "user" => Some(ChatRole::User),
+            "assistant" => Some(ChatRole::Assistant),
+            "system" => Some(ChatRole::System),
+            "tool" => Some(ChatRole::Tool),
+            _ => None,
+        }
+    }
 }
 
 /// 对话消息项
@@ -344,6 +354,104 @@ pub struct ChatCognitiveInput {
     pub messages: Vec<ChatMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurred_at: Option<DateTime<Utc>>,
+}
+
+/// Dreaming 回放缓冲中的单条会话消息（默认关闭，短期保留）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamTranscript {
+    pub id: Uuid,
+    /// 存储层内部命名空间键（`{account}/{namespace}`）
+    pub namespace: Namespace,
+    pub session_id: String,
+    pub turn_index: i32,
+    pub role: ChatRole,
+    pub content: String,
+    pub content_hash: String,
+    pub source_agent: AgentId,
+    pub occurred_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 新建回放缓冲消息
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewDreamTranscript {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
+    pub namespace: Namespace,
+    pub session_id: String,
+    pub turn_index: i32,
+    pub role: ChatRole,
+    pub content: String,
+    pub content_hash: String,
+    pub source_agent: AgentId,
+    pub occurred_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// 一个可回放的会话摘要（按 session 聚合）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DreamSessionSummary {
+    pub session_id: String,
+    pub first_turn_at: DateTime<Utc>,
+    pub last_turn_at: DateTime<Utc>,
+    pub turn_count: usize,
+}
+
+/// Dreaming 单轮运行状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DreamRunStatus {
+    Running,
+    Succeeded,
+    Partial,
+    Failed,
+}
+
+impl DreamRunStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DreamRunStatus::Running => "running",
+            DreamRunStatus::Succeeded => "succeeded",
+            DreamRunStatus::Partial => "partial",
+            DreamRunStatus::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "running" => Some(DreamRunStatus::Running),
+            "succeeded" => Some(DreamRunStatus::Succeeded),
+            "partial" => Some(DreamRunStatus::Partial),
+            "failed" => Some(DreamRunStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Dreaming 单轮运行审计记录
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DreamRun {
+    pub id: Uuid,
+    /// 存储层内部命名空间键
+    pub namespace: Namespace,
+    /// propose | auto（P1 只实现 propose）
+    pub mode: String,
+    pub model: Option<String>,
+    pub cursor_before: Option<String>,
+    pub cursor_after: Option<String>,
+    pub sessions_scanned: usize,
+    pub notes_created: usize,
+    pub notes_updated: usize,
+    pub notes_uncertain: usize,
+    pub pages_built: usize,
+    pub proposals_created: usize,
+    pub tokens_in: Option<i64>,
+    pub tokens_out: Option<i64>,
+    pub status: DreamRunStatus,
+    pub error: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
 }
 
 /// 从对话中提炼出的记忆候选

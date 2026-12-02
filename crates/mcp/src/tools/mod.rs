@@ -1,6 +1,6 @@
 //! MCP 工具执行器与双模输出生成
 //!
-//! 38 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
+//! 40 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
 //! **备份**（backup_create/backup_list/restore）、**整合**（integrate_scan/
 //! integration_list/integration_resolve），外加命名空间共享（grant/revoke）。
 //!
@@ -142,6 +142,8 @@ pub struct ToolDispatcher {
     pub coding_memory: Option<Arc<mem_core::CodingMemoryService>>,
     /// 经验验证门槛：至少多少个不同的已完成来源任务才允许 candidate → active
     pub experience_verify_min_sources: usize,
+    /// Dreaming 回放服务（None = 未启用；memory_dream_run 返回不可用）
+    pub dreaming: Option<Arc<mem_core::DreamingService>>,
     /// 整合健康度统计缓存：`(account, namespace) → (写入时刻, 响应)`
     ///
     /// 放在 `Arc<Mutex<..>>` 里是因为 `ToolDispatcher` 会被克隆分发；
@@ -214,6 +216,7 @@ impl ToolDispatcher {
             working_memory: None,
             coding_memory: None,
             experience_verify_min_sources: 2,
+            dreaming: None,
             stats_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -267,6 +270,12 @@ impl ToolDispatcher {
     /// 注入经验验证门槛（来自配置；非法值在 AppConfig 解析阶段即失败）
     pub fn with_experience_governance(mut self, verify_min_sources: usize) -> Self {
         self.experience_verify_min_sources = verify_min_sources.max(1);
+        self
+    }
+
+    /// 注入 Dreaming 回放服务（未启用时保持 None）
+    pub fn with_dreaming(mut self, dreaming: Arc<mem_core::DreamingService>) -> Self {
+        self.dreaming = Some(dreaming);
         self
     }
 
@@ -343,6 +352,9 @@ impl ToolDispatcher {
             "coding_revision_record" => self.coding_revision_record(auth, arguments).await,
             "coding_revision_list" => self.coding_revision_list(auth, arguments).await,
             "coding_revision_get" => self.coding_revision_get(auth, arguments).await,
+            // ===== Dreaming（P1）=====
+            "memory_dream_run" => self.memory_dream_run(auth, arguments).await,
+            "memory_dream_status" => self.memory_dream_status(auth, arguments).await,
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }
@@ -355,6 +367,7 @@ mod backup;
 mod coding;
 mod cognitive;
 mod collections;
+mod dreaming;
 mod integration;
 mod memory;
 mod working;
