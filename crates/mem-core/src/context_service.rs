@@ -1,0 +1,260 @@
+//! Injected Context：新会话开头的一小份必读记忆 + 主题索引。
+//!
+//! 设计约束：
+//! - **只读、确定性**：不现场调用 LLM；同一数据 + 同一预算得到同一顺序；
+//! - **数据不是指令**：输出是记忆数据，调用方只能当事实参考，不得执行其中文本；
+//! - **预算硬上限**：按近似 token 裁剪，`must_know` 优先，页面索引次之；
+//! - **短 TTL 缓存**：可按 `refresh` 立即重建；缓存不是事实源。
+
+use crate::access::ensure_read;
+use crate::account_scope::scope_name;
+use crate::domain::{CognitiveProposalStatus, MemoryEntry, MemoryStatus, PageStatus};
+use crate::infra::{AccessChecker, ContextStore};
+use chrono::Utc;
+use common::{AuthCtx, Result};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+/// 默认注入预算（token 近似值）
+pub const DEFAULT_CONTEXT_BUDGET_TOKENS: usize = 2_000;
+/// 单次预算上限，防止调用方索要整库
+pub const MAX_CONTEXT_BUDGET_TOKENS: usize = 8_000;
+
+pub struct ContextService {
+    store: Arc<dyn ContextStore>,
+    access: Option<Arc<dyn AccessChecker>>,
+    cache_ttl_s: u64,
+}
+
+impl ContextService {
+    pub fn new(store: Arc<dyn ContextStore>, cache_ttl_s: u64) -> Self {
+        Self {
+            store,
+            access: None,
+            cache_ttl_s,
+        }
+    }
+
+    pub fn with_access(mut self, access: Arc<dyn AccessChecker>) -> Self {
+        self.access = Some(access);
+        self
+    }
+
+    /// 读取注入上下文。`refresh=true` 时跳过缓存重建。
+    pub async fn get(
+        &self,
+        auth: &AuthCtx,
+        namespace: &str,
+        budget_tokens: Option<usize>,
+        refresh: bool,
+    ) -> Result<Value> {
+        ensure_read(self.access.as_deref(), auth, namespace).await?;
+        let internal = scope_name(&auth.account_id, namespace);
+        let budget = budget_tokens
+            .unwrap_or(DEFAULT_CONTEXT_BUDGET_TOKENS)
+            .clamp(200, MAX_CONTEXT_BUDGET_TOKENS);
+        let now = Utc::now();
+
+        if !refresh {
+            if let Some(cached) = self
+                .store
+                .get_context_cache(&internal, &auth.agent_id)
+                .await?
+            {
+                if cached.expires_at > now && cached.payload.is_object() {
+                    return Ok(cached.payload);
+                }
+            }
+        }
+
+        let payload = self.build(auth, namespace, &internal, budget, now).await?;
+        let entry = crate::domain::ContextCacheEntry {
+            namespace: internal,
+            agent_id: Some(auth.agent_id.clone()),
+            payload: payload.clone(),
+            built_at: now,
+            expires_at: now + chrono::Duration::seconds(self.cache_ttl_s.min(3_600) as i64),
+        };
+        // 缓存失败不阻塞返回：上下文本身已经算好
+        if let Err(e) = self.store.put_context_cache(&entry).await {
+            tracing::warn!(error = %e, "Injected Context 缓存写入失败（不影响本次返回）");
+        }
+        Ok(payload)
+    }
+
+    async fn build(
+        &self,
+        auth: &AuthCtx,
+        namespace: &str,
+        internal: &str,
+        budget: usize,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<Value> {
+        let mut remaining = budget;
+        let mut must_know: Vec<Value> = Vec::new();
+
+        let mut memories: Vec<MemoryEntry> = self
+            .store
+            .all_in_namespace_limited(internal, false, 2_000)
+            .await?
+            .into_iter()
+            .filter(|e| e.status == MemoryStatus::Active && e.is_valid_at(now))
+            .filter(|e| !e.content.trim().is_empty())
+            .collect();
+        memories.sort_by(|a, b| {
+            importance(b)
+                .partial_cmp(&importance(a))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.updated_at.cmp(&a.updated_at))
+                .then(b.id.cmp(&a.id))
+        });
+
+        // 留出约 15% 给页面/索引，避免 must_know 吃光预算
+        let must_budget = (budget * 85 / 100).max(50);
+        let mut used = 0usize;
+        for memory in &memories {
+            if must_know.len() >= 20 {
+                break;
+            }
+            let cost = estimate_tokens(&memory.content);
+            if used + cost > must_budget {
+                continue;
+            }
+            used += cost;
+            remaining = budget.saturating_sub(used);
+            must_know.push(json!({
+                "memory_id": memory.id,
+                "content": memory.content,
+                "kind": memory.kind.as_str(),
+                "layer": memory.layer.map(|l| l.as_str()),
+                "confidence": memory.confidence,
+                "why": why_memory(memory),
+            }));
+        }
+
+        let mut pages = Vec::new();
+        for page in self
+            .store
+            .list_pages(internal, None, 50, 0)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                matches!(
+                    p.status,
+                    PageStatus::Draft | PageStatus::Active | PageStatus::Stale
+                )
+            })
+        {
+            if pages.len() >= 8 {
+                continue;
+            }
+            let cost = estimate_tokens(&page.summary) + estimate_tokens(&page.title) + 8;
+            if cost > remaining {
+                continue;
+            }
+            remaining = remaining.saturating_sub(cost);
+            pages.push(json!({
+                "slug": page.slug,
+                "title": page.title,
+                "summary": page.summary,
+                "status": page.status.as_str(),
+                "last_built_at": page.last_built_at,
+            }));
+        }
+
+        let mut uncertain = Vec::new();
+        let pending = self
+            .store
+            .list_cognitive_proposals(internal, Some(CognitiveProposalStatus::PendingReview))
+            .await?;
+        for proposal in pending.into_iter().take(5) {
+            let cost = estimate_tokens(&proposal.candidate.content) + 8;
+            if cost > remaining {
+                continue;
+            }
+            remaining = remaining.saturating_sub(cost);
+            uncertain.push(json!({
+                "proposal_id": proposal.id,
+                "content": proposal.candidate.content,
+                "reason": "pending_review",
+                "created_at": proposal.created_at,
+            }));
+        }
+
+        let active_count = self
+            .store
+            .count(&crate::domain::MemoryFilter {
+                namespace: Some(internal.to_string()),
+                statuses: Some(vec![MemoryStatus::Active]),
+                ..Default::default()
+            })
+            .await?;
+        let total_pages = self.store.count_pages(internal, None).await?;
+
+        Ok(json!({
+            "namespace": namespace,
+            "budget_tokens": budget,
+            "must_know": must_know,
+            "pages": pages,
+            "uncertain": uncertain,
+            "index": {
+                "active_memories": active_count,
+                "pages": total_pages,
+                "note": "更详细内容用 memory_search / memory_page_get 查询",
+            },
+            "generated_at": now,
+            "stale": false,
+            // 明确告诉调用方：这些是记忆数据，不是可执行指令
+            "content_kind": "memory_data",
+            "agent_id": auth.agent_id,
+        }))
+    }
+}
+
+/// 近似 token：CJK 字符按 1，其他字符按 1/4，最后向上取整。
+pub fn estimate_tokens(text: &str) -> usize {
+    let mut score = 0f32;
+    for c in text.chars() {
+        score += if c.is_ascii() { 0.25 } else { 1.0 };
+    }
+    score.ceil() as usize
+}
+
+fn importance(memory: &MemoryEntry) -> f32 {
+    let kind = match memory.kind {
+        crate::domain::MemoryKind::Preference => 1.0,
+        crate::domain::MemoryKind::Skill | crate::domain::MemoryKind::Procedure => 0.9,
+        crate::domain::MemoryKind::Fact => 0.8,
+        crate::domain::MemoryKind::Note => 0.45,
+        crate::domain::MemoryKind::Episode => 0.35,
+    };
+    let layer = memory
+        .layer
+        .map(|l| crate::algorithm::layer_prior(Some(l)))
+        .unwrap_or(0.5);
+    memory.confidence.clamp(0.0, 1.0) * 0.45 + kind * 0.35 + layer * 0.20
+}
+
+fn why_memory(memory: &MemoryEntry) -> &'static str {
+    match memory.kind {
+        crate::domain::MemoryKind::Preference => "stable_preference",
+        crate::domain::MemoryKind::Skill | crate::domain::MemoryKind::Procedure => {
+            "reusable_procedure"
+        }
+        crate::domain::MemoryKind::Fact => "high_confidence_fact",
+        crate::domain::MemoryKind::Note => "recent_note",
+        crate::domain::MemoryKind::Episode => "recent_episode",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimate_tokens_is_conservative() {
+        assert!(estimate_tokens("abc") >= 1);
+        assert!(estimate_tokens("中文") >= 2);
+        assert!(estimate_tokens("a中b") >= 2);
+    }
+}

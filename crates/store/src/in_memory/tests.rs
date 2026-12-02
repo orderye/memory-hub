@@ -1,9 +1,9 @@
 use super::*;
 use mem_core::{
-    AccountStore, BackupStore, ChatRole, CognitiveProposalStore, DreamRun, DreamRunStatus,
-    DreamRunStore, DreamTranscriptStore, EvidenceStore, GrantStore, IntegrationStore,
-    MemoryHubStore, MemoryKind, MemoryPage, MemoryPageLink, MemoryPageStore, MemoryScene,
-    MemoryStore, NewDreamTranscript, PageStatus, RelationStore,
+    AccountStore, BackupStore, ChatRole, CognitiveProposalStore, ContextCacheStore, DreamRun,
+    DreamRunStatus, DreamRunStore, DreamTranscriptStore, EvidenceStore, GrantStore,
+    IntegrationStore, MemoryHubStore, MemoryKind, MemoryPage, MemoryPageLink, MemoryPageStore,
+    MemoryScene, MemoryStore, NewDreamTranscript, PageStatus, RelationStore,
 };
 
 fn entry(ns: &str, content: &str, key: Option<&str>) -> MemoryEntry {
@@ -998,4 +998,36 @@ async fn test_memory_pages_upsert_list_links_and_stale() {
 
     store.delete_page(ns, page.id).await.unwrap();
     assert!(store.get_page(ns, "writing-style").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn test_context_cache_roundtrip_and_expiry() {
+    let store = InMemoryHubStore::new();
+    let now = Utc::now();
+    let entry = mem_core::ContextCacheEntry {
+        namespace: "acct/ns".to_string(),
+        agent_id: Some("agent-a".to_string()),
+        payload: serde_json::json!({"must_know": []}),
+        built_at: now,
+        expires_at: now + chrono::Duration::seconds(60),
+    };
+    store.put_context_cache(&entry).await.unwrap();
+    let got = store
+        .get_context_cache("acct/ns", "agent-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.payload, entry.payload);
+    assert_eq!(
+        store
+            .purge_expired_context_cache(now + chrono::Duration::seconds(61))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(store
+        .get_context_cache("acct/ns", "agent-a")
+        .await
+        .unwrap()
+        .is_none());
 }

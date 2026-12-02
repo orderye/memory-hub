@@ -1,6 +1,6 @@
 //! MCP 工具执行器与双模输出生成
 //!
-//! 42 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
+//! 43 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
 //! **备份**（backup_create/backup_list/restore）、**整合**（integrate_scan/
 //! integration_list/integration_resolve），外加命名空间共享（grant/revoke）。
 //!
@@ -146,6 +146,8 @@ pub struct ToolDispatcher {
     pub dreaming: Option<Arc<mem_core::DreamingService>>,
     /// 主题页读服务（None = 未装配；memory_pages_* 返回不可用）
     pub pages: Option<Arc<mem_core::PageService>>,
+    /// Injected Context 服务（None = 未装配；memory_context_get 返回不可用）
+    pub context: Option<Arc<mem_core::ContextService>>,
     /// 整合健康度统计缓存：`(account, namespace) → (写入时刻, 响应)`
     ///
     /// 放在 `Arc<Mutex<..>>` 里是因为 `ToolDispatcher` 会被克隆分发；
@@ -220,6 +222,7 @@ impl ToolDispatcher {
             experience_verify_min_sources: 2,
             dreaming: None,
             pages: None,
+            context: None,
             stats_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -285,6 +288,12 @@ impl ToolDispatcher {
     /// 注入主题页读服务
     pub fn with_pages(mut self, pages: Arc<mem_core::PageService>) -> Self {
         self.pages = Some(pages);
+        self
+    }
+
+    /// 注入 Injected Context 服务
+    pub fn with_context(mut self, context: Arc<mem_core::ContextService>) -> Self {
+        self.context = Some(context);
         self
     }
 
@@ -367,6 +376,8 @@ impl ToolDispatcher {
             // ===== 主题页（P2）=====
             "memory_pages_list" => self.memory_pages_list(auth, arguments).await,
             "memory_page_get" => self.memory_page_get(auth, arguments).await,
+            // ===== Injected Context（P3）=====
+            "memory_context_get" => self.memory_context_get(auth, arguments).await,
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }
@@ -379,6 +390,7 @@ mod backup;
 mod coding;
 mod cognitive;
 mod collections;
+mod context;
 mod dreaming;
 mod integration;
 mod memory;

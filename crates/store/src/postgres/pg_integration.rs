@@ -1,8 +1,9 @@
 use super::*;
 use common::AgentId;
 use mem_core::{
-    AgentStore, BackupStore, ChatRole, DreamRun, DreamRunStatus, DreamRunStore,
-    DreamTranscriptStore, GrantStore, MemoryKind, MemoryStore, NewDreamTranscript,
+    AgentStore, BackupStore, ChatRole, ContextCacheEntry, ContextCacheStore, DreamRun,
+    DreamRunStatus, DreamRunStore, DreamTranscriptStore, GrantStore, MemoryKind, MemoryStore,
+    NewDreamTranscript,
 };
 
 async fn store() -> PostgresHubStore {
@@ -1175,4 +1176,46 @@ async fn pg_memory_pages_roundtrip() {
     assert!(store.list_page_links(page.id).await.unwrap().is_empty());
     store.delete_page(ns, page.id).await.unwrap();
     assert!(store.get_page(ns, "writing-style").await.unwrap().is_none());
+}
+
+/// P3：Injected Context 缓存的 PostgreSQL 往返与过期清理。
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_context_cache_roundtrip() {
+    let store = store().await;
+    let ns = "it-ns-context";
+    store
+        .ensure_namespace(ns, &AgentId::from("it-agent"))
+        .await
+        .unwrap();
+    let now = Utc::now();
+    let entry = ContextCacheEntry {
+        namespace: ns.to_string(),
+        agent_id: Some("it-agent".into()),
+        payload: serde_json::json!({"must_know": []}),
+        built_at: now,
+        expires_at: now + chrono::Duration::seconds(60),
+    };
+    store.put_context_cache(&entry).await.unwrap();
+    assert_eq!(
+        store
+            .get_context_cache(ns, "it-agent")
+            .await
+            .unwrap()
+            .unwrap()
+            .payload,
+        entry.payload
+    );
+    assert_eq!(
+        store
+            .purge_expired_context_cache(now + chrono::Duration::seconds(61))
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(store
+        .get_context_cache(ns, "it-agent")
+        .await
+        .unwrap()
+        .is_none());
 }

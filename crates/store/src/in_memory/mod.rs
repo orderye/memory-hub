@@ -9,14 +9,14 @@ use chrono::{DateTime, Utc};
 use common::{AccountId, AgentId, HubError, Result};
 use mem_core::{
     AccountRecord, BackupRecord, CodingRevision, CodingStore, CodingThread,
-    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
-    DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
-    IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
-    MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryStats,
-    MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
-    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
-    ProposalStatus, Scored, SessionRecord, TaskStatus, VersionChange,
+    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, ContextCacheEntry,
+    DreamRun, DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus,
+    ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence,
+    MemoryExperience, MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind,
+    MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace,
+    NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript,
+    NewEvidence, NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask,
+    PageStatus, ProposalStatus, Scored, SessionRecord, TaskStatus, VersionChange,
 };
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -58,6 +58,8 @@ pub struct InMemoryHubStore {
     pages: RwLock<BTreeMap<(Namespace, String), MemoryPage>>,
     /// 页面链接：(page_id, memory_id, section_key) → link
     page_links: RwLock<BTreeMap<(Uuid, Uuid, String), MemoryPageLink>>,
+    /// Injected Context 缓存：(namespace, agent_id) → entry
+    context_cache: RwLock<BTreeMap<(Namespace, String), ContextCacheEntry>>,
 }
 
 /// 内部账户记录（含口令散列）
@@ -222,6 +224,7 @@ mod access;
 mod backup;
 mod coding;
 mod collections;
+mod context_cache;
 mod dreaming;
 mod integration;
 mod memory;

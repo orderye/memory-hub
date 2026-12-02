@@ -111,8 +111,8 @@ mod tests {
         let list = tools["tools"].as_array().expect("tools 应为数组");
         assert_eq!(
             list.len(),
-            42,
-            "应暴露全部 42 个工具（18 基础 + 15 认知 + 5 集合治理 + 2 Dreaming + 2 主题页）"
+            43,
+            "应暴露全部 43 个工具（18 基础 + 15 认知 + 5 集合治理 + 2 Dreaming + 2 主题页 + 1 上下文）"
         );
         assert!(list.iter().any(|t| t["name"] == "memory_put"));
         assert!(list.iter().any(|t| t["name"] == "memory_search"));
@@ -125,6 +125,7 @@ mod tests {
         assert!(list.iter().any(|t| t["name"] == "memory_dream_status"));
         assert!(list.iter().any(|t| t["name"] == "memory_pages_list"));
         assert!(list.iter().any(|t| t["name"] == "memory_page_get"));
+        assert!(list.iter().any(|t| t["name"] == "memory_context_get"));
     }
 
     #[test]

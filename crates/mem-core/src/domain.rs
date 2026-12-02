@@ -502,6 +502,17 @@ pub struct MemoryPageLink {
     pub added_at: DateTime<Utc>,
 }
 
+/// Injected Context 缓存条目（派生数据，可随时重算）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextCacheEntry {
+    /// 存储层内部命名空间键
+    pub namespace: Namespace,
+    pub agent_id: Option<AgentId>,
+    pub payload: serde_json::Value,
+    pub built_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
 /// Dreaming 单轮运行审计记录
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DreamRun {

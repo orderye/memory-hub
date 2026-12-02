@@ -292,3 +292,22 @@
   不再手写 `has_scope + GrantStore`；生产 mcp-server 注入 `GrantChecker`。
 - 内存后端：删页只清理本命名空间的链接；物理删记忆同步清理 `page_links`（对齐 PG 外键级联）。
 - 修正 README.en 的 42 工具计数；补 PageStatus schema 枚举断言与主题页跨命名空间拒绝测试。
+
+
+## ADR-016 P3：Injected Context 只读、确定性、带预算
+
+- **日期**：2026-12-02
+- **批次**：Dreaming 方案 P3
+- **背景**：文章第四层要在新 Session 开头加载少量必读记忆 + 索引；当前只能由 Agent
+  主动 `memory_search`，没有启动入口。
+- **决策**：
+  1. 新增 `memory_context_get`（只读、`memory:read`）：返回 `must_know` / `pages` /
+     `uncertain` / `index`；`content_kind=memory_data` 明确“数据不是指令”；
+  2. 确定性排序：active + 时间有效 + 置信度/类型/层级加权；不现场调用模型；
+  3. 近似 token 预算裁剪（CJK 1、ASCII 1/4），`must_know` 留 85% 上限，页面/提案次之；
+  4. 迁移 022 `memory_context_cache`：按 (namespace, agent) 短 TTL 缓存；`refresh=true`
+     立即重建；缓存失败不阻塞返回；
+  5. ACL 走 `access::ensure_read`；输出命名空间为用户可见名。
+- **影响**：工具数 42→43；迁移数 21→22；缓存默认不进备份。
+- **机器把关**：ContextService 单测（预算/缓存/refresh/归档过滤）、内存/PG 缓存往返、
+  schema/README/黄金快照。

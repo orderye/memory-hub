@@ -2179,3 +2179,96 @@ async fn test_page_rebuild_and_read_service() {
         "无授权 Agent 不得读取主题页"
     );
 }
+
+/// P3：注入上下文只取稳定 active 记忆，缓存 TTL 生效，refresh 可重建。
+#[tokio::test]
+async fn test_context_service_builds_budgeted_context_and_cache() {
+    use mem_core::{ContextService, MemoryStore, PageService};
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let now = chrono::Utc::now();
+    let ns = format!("{}/ctx", common::BOOTSTRAP_ACCOUNT_ID);
+    store
+        .ensure_namespace(&ns, &"agent-a".to_string())
+        .await
+        .unwrap();
+    store
+        .grant(&mem_core::NamespaceGrantRecord {
+            namespace: ns.clone(),
+            agent_id: "agent-a".into(),
+            can_read: true,
+            can_write: true,
+            granted_by: "agent-a".into(),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let memory =
+        |id: uuid::Uuid, content: &str, status: mem_core::MemoryStatus| mem_core::MemoryEntry {
+            id,
+            namespace: ns.clone(),
+            key: None,
+            kind: mem_core::MemoryKind::Preference,
+            content: content.into(),
+            tags: vec!["preference".into()],
+            metadata: serde_json::json!({}),
+            embedding: None,
+            embedding_model: None,
+            source_agent: "agent-a".into(),
+            confidence: 0.99,
+            status,
+            version: 1,
+            expires_at: None,
+            merged_into: None,
+            created_at: now,
+            updated_at: now,
+            scene: Some(mem_core::MemoryScene::Chat),
+            layer: Some(mem_core::CognitiveLayer::Identity),
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+        };
+    let active = memory(
+        uuid::Uuid::new_v4(),
+        "用户偏好简短回答",
+        mem_core::MemoryStatus::Active,
+    );
+    let archived = memory(
+        uuid::Uuid::new_v4(),
+        "已被归档的偏好",
+        mem_core::MemoryStatus::Archived,
+    );
+    store.insert(&active).await.unwrap();
+    store.insert(&archived).await.unwrap();
+    PageService::rebuild_tag_pages(store.as_ref(), &ns, now, 10, 100)
+        .await
+        .unwrap();
+
+    let auth = AuthCtx {
+        agent_id: "agent-a".into(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read],
+        acl: Default::default(),
+    };
+    let svc = ContextService::new(store.clone(), 60)
+        .with_access(Arc::new(mem_core::GrantChecker::new(store.clone())));
+    let first = svc.get(&auth, "ctx", Some(500), false).await.unwrap();
+    let items = first["must_know"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["content"], "用户偏好简短回答");
+    assert_eq!(first["pages"].as_array().unwrap().len(), 1);
+    assert_eq!(first["index"]["active_memories"], 1);
+    assert_eq!(first["content_kind"], "memory_data");
+
+    // 缓存：新增记忆后 false 仍返回旧快照，refresh=true 立即重建
+    let added = memory(
+        uuid::Uuid::new_v4(),
+        "用户偏好先给结论",
+        mem_core::MemoryStatus::Active,
+    );
+    store.insert(&added).await.unwrap();
+    let cached = svc.get(&auth, "ctx", Some(500), false).await.unwrap();
+    assert_eq!(cached["must_know"].as_array().unwrap().len(), 1);
+    let fresh = svc.get(&auth, "ctx", Some(500), true).await.unwrap();
+    assert_eq!(fresh["must_know"].as_array().unwrap().len(), 2);
+}

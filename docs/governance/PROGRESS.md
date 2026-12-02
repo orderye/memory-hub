@@ -223,3 +223,21 @@
 - 独立审查修正：stale 页重建恢复、无主题页标 stale/清链接、读取时复核链接、
   PageService 改用 `access::ensure_read`、内存后端删页/删记忆链接对齐 PG；
   补 PageStatus 枚举与跨命名空间测试。
+
+
+## Dreaming 方案 P3 — Injected Context（✅）
+
+**改了什么**
+- 迁移 022 `memory_context_cache`；迁移计数 21→22。
+- `mem-core/src/context_service.rs`：确定性 `must_know` 排序 + 近似 token 预算 +
+  页面/待审提案索引 + 短 TTL 缓存；`content_kind=memory_data`。
+- `mem-core/src/infra.rs`：`ContextCacheStore` / `ContextStore`。
+- `store`：PG/内存缓存实现；内存测试 + PG roundtrip。
+- MCP：`memory_context_get`（只读）；工具数 42→43；schema/README/黄金快照。
+- `mcp-server`：装配 `ContextService`（注入 ACL）。
+- `docs`：README 当前口径、权威实现表、ADR-016、P3 方案回执。
+
+**验证**
+- `cargo test --workspace`（ContextService 预算/缓存/refresh/归档过滤；缓存往返）。
+- `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
+- PG 缓存 roundtrip 用例 `#[ignore]`，由 CI 的 `--ignored` job 执行。

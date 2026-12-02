@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 42,
+  "tool_count": 43,
   "tools": [
     {
       "destructive": false,
@@ -795,6 +795,44 @@
         "type": "object"
       },
       "name": "memory_consolidation_stats",
+      "open_world": false,
+      "read_only": true,
+      "required": [
+        "namespace"
+      ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "budget_tokens": {
+            "default": 2000,
+            "maximum": 8000,
+            "minimum": 200,
+            "type": "integer"
+          },
+          "namespace": {
+            "description": "记忆命名空间（小写字母/数字/-/_/./*）；首次写入方自动成为 owner",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._*-]+$",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "description": "true=跳过短 TTL 缓存，立即重建",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "type": "object"
+      },
+      "name": "memory_context_get",
       "open_world": false,
       "read_only": true,
       "required": [

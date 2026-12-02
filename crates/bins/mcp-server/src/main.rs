@@ -49,7 +49,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     // ===== 存储 =====
-    let (store, dreaming_store, transcript_store, page_store, shared_rate_store) =
+    let (store, dreaming_store, transcript_store, page_store, context_store, shared_rate_store) =
         build_store(&cfg).await?;
     info!(mode = %store::storage_mode_label(cfg_is_pg(&cfg)), "存储已就绪");
 
@@ -300,6 +300,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     dispatcher = dispatcher.with_pages(Arc::new(
         mem_core::PageService::new(page_store).with_access(access.clone()),
     ));
+    dispatcher = dispatcher.with_context(Arc::new(
+        mem_core::ContextService::new(context_store, cfg.context_cache_ttl_s)
+            .with_access(access.clone()),
+    ));
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }
@@ -412,6 +416,7 @@ async fn build_store(
     Arc<dyn mem_core::DreamingStore>,
     Arc<dyn mem_core::DreamTranscriptStore>,
     Arc<dyn mem_core::PageStore>,
+    Arc<dyn mem_core::ContextStore>,
     Option<Arc<dyn common::RateLimitStore>>,
 )> {
     if cfg_is_pg(cfg) {
@@ -430,7 +435,8 @@ async fn build_store(
                 let dreaming: Arc<dyn mem_core::DreamingStore> = pg.clone();
                 let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = pg.clone();
                 let pages: Arc<dyn mem_core::PageStore> = pg.clone();
-                return Ok((pg, dreaming, transcripts, pages, Some(shared)));
+                let context: Arc<dyn mem_core::ContextStore> = pg.clone();
+                return Ok((pg, dreaming, transcripts, pages, context, Some(shared)));
             }
             Err(e) => {
                 let allow_fallback = std::env::var("HUB_STORE_FALLBACK_MEMORY")
@@ -455,7 +461,8 @@ async fn build_store(
     let dreaming: Arc<dyn mem_core::DreamingStore> = memory.clone();
     let transcripts: Arc<dyn mem_core::DreamTranscriptStore> = memory.clone();
     let pages: Arc<dyn mem_core::PageStore> = memory.clone();
-    Ok((memory, dreaming, transcripts, pages, None))
+    let context: Arc<dyn mem_core::ContextStore> = memory.clone();
+    Ok((memory, dreaming, transcripts, pages, context, None))
 }
 
 /// Bearer 令牌 → AuthCtx 的内省器（离线验签，无需回调授权服务器）

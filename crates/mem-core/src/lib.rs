@@ -25,6 +25,7 @@ pub mod chat_cognitive_service;
 pub mod cjk;
 pub mod coding_memory_service;
 pub mod collection_service;
+pub mod context_service;
 pub mod credential;
 pub mod domain;
 pub mod dreaming_service;
@@ -62,32 +63,36 @@ pub use chat_cognitive_service::{
 };
 pub use coding_memory_service::CodingMemoryService;
 pub use collection_service::{validate_collection_name, CollectionService};
+pub use context_service::{
+    estimate_tokens, ContextService, DEFAULT_CONTEXT_BUDGET_TOKENS, MAX_CONTEXT_BUDGET_TOKENS,
+};
 pub use domain::{
     is_intention_active, is_speculative_intention, validate_coding_revision,
     validate_cognitive_candidate, validate_experience_candidate, BackupRecord, BackupSummary,
     ChatCognitiveInput, ChatMessage, ChatRole, CodeChangeKind, CodingRevision, CodingThread,
     CognitiveCandidate, CognitiveGovernanceMode, CognitiveLayer, CognitivePolicy,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, CollectionFilter,
-    DreamRun, DreamRunStatus, DreamSessionSummary, DreamTranscript, EvidenceSourceKind,
-    ExperienceCandidate, ExperienceChangeKind, ExperienceStatus, ExperienceTransition,
-    ExperienceVersion, IntegrationKind, IntegrationProposal, MemoryCollection, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage, MemoryPageLink,
-    MemoryPatch, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStats, MemoryStatus,
-    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
-    NewExperienceVersion, NewMemory, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page,
-    PageStatus, ProposalStatus, ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot,
-    Scored, TaskStatus, UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
+    ContextCacheEntry, DreamRun, DreamRunStatus, DreamSessionSummary, DreamTranscript,
+    EvidenceSourceKind, ExperienceCandidate, ExperienceChangeKind, ExperienceStatus,
+    ExperienceTransition, ExperienceVersion, IntegrationKind, IntegrationProposal,
+    MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind,
+    MemoryPage, MemoryPageLink, MemoryPatch, MemoryRelation, MemoryRelationKind, MemoryScene,
+    MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace,
+    NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript,
+    NewEvidence, NewExperienceVersion, NewMemory, NewMemoryExperience, NewMemoryRelation,
+    NewMemoryTask, Page, PageStatus, ProposalStatus, ResolvedCollection, RestoreMode,
+    RestoreReport, RestoreSnapshot, Scored, TaskStatus, UpsertCollectionRequest, VersionChange,
+    MAX_COLLECTION_NAMESPACES,
 };
 pub use dreaming_service::DreamingService;
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
 pub use infra::{
     AccessChecker, AccountRecord, AccountStore, AgentRecord, AgentRegistration, AgentStore,
     BackupStore, ChatCognitiveExtractor, Clock, CodingStore, CognitiveProposalStore,
-    CollectionStore, CreateProposalOutcome, DreamRunStore, DreamTranscriptStore, DreamingStore,
-    Embedder, EvidenceStore, ExperienceStore, GrantStore, IntegrationStore, MemoryHubStore,
-    MemoryPageStore, MemoryStore, PageStore, RelationStore, Retriever, SessionRecord, SystemClock,
-    TaskStore, TokenIntrospector,
+    CollectionStore, ContextCacheStore, ContextStore, CreateProposalOutcome, DreamRunStore,
+    DreamTranscriptStore, DreamingStore, Embedder, EvidenceStore, ExperienceStore, GrantStore,
+    IntegrationStore, MemoryHubStore, MemoryPageStore, MemoryStore, PageStore, RelationStore,
+    Retriever, SessionRecord, SystemClock, TaskStore, TokenIntrospector,
 };
 pub use integration_service::{
     IntegrationService, ResolveAction, ResolveRequest, ScanReport, ScanRequest,

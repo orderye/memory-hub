@@ -5,14 +5,14 @@
 
 use crate::domain::{
     BackupRecord, ChatCognitiveInput, CodingRevision, CodingThread, CognitiveCandidate,
-    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, DreamRun,
-    DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus, ExperienceVersion,
-    IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
-    MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryTask,
-    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
-    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus, ProposalStatus, Scored,
-    TaskStatus,
+    CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, ContextCacheEntry,
+    DreamRun, DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus,
+    ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence,
+    MemoryExperience, MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
+    ProposalStatus, Scored, TaskStatus,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -506,6 +506,24 @@ pub trait MemoryPageStore: Send + Sync {
         memory_id: uuid::Uuid,
     ) -> Result<usize>;
 }
+
+/// Injected Context 缓存存储。
+#[async_trait]
+pub trait ContextCacheStore: Send + Sync {
+    async fn get_context_cache(
+        &self,
+        namespace: &str,
+        agent_id: &str,
+    ) -> Result<Option<ContextCacheEntry>>;
+
+    async fn put_context_cache(&self, entry: &ContextCacheEntry) -> Result<()>;
+
+    async fn purge_expired_context_cache(&self, now: DateTime<Utc>) -> Result<usize>;
+}
+
+/// ContextService 所需的存储能力组合（页面/记忆/授权/提案/缓存）。
+pub trait ContextStore: PageStore + CognitiveProposalStore + ContextCacheStore {}
+impl<T: PageStore + CognitiveProposalStore + ContextCacheStore> ContextStore for T {}
 
 /// PageService 所需的存储能力组合。
 pub trait PageStore: MemoryPageStore + MemoryStore + GrantStore {}
