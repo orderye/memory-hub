@@ -1738,3 +1738,116 @@ async fn test_every_schema_tool_is_dispatchable_and_scoped() {
         }
     }
 }
+
+/// 检索范围语义：集合扇出时无权限命名空间降级为 skipped；
+/// 显式单命名空间请求必须 fail closed（不能静默变成空结果）。
+#[tokio::test]
+async fn test_search_scope_fanout_skips_denied_but_explicit_fails_closed() {
+    let (d, owner) = harness();
+    for id in ["agent-a", "agent-b"] {
+        d.store
+            .register_agent(&mem_core::AgentRegistration {
+                agent_id: id.to_string(),
+                name: id.to_string(),
+                kind: "assistant".to_string(),
+                owner_account_id: common::BOOTSTRAP_ACCOUNT_ID,
+                client_secret: None,
+                redirect_uris: vec![],
+                max_scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+            })
+            .await
+            .unwrap();
+    }
+
+    for (ns, content) in [
+        ("scope-allowed", "可见笔记"),
+        ("scope-denied", "不可见笔记"),
+    ] {
+        let put = d
+            .dispatch(
+                &owner,
+                "memory_put",
+                arg(json!({ "namespace": ns, "kind": "note", "content": content })),
+            )
+            .await;
+        assert!(!put.is_error, "准备数据失败: {put:?}");
+    }
+
+    // 只把 scope-allowed 的读权限授予 agent-b
+    let grant = d
+        .dispatch(
+            &owner,
+            "memory_grant",
+            arg(json!({
+                "namespace": "scope-allowed",
+                "agent_id": "agent-b",
+                "can_read": true,
+                "can_write": false,
+            })),
+        )
+        .await;
+    assert!(!grant.is_error, "授权失败: {grant:?}");
+
+    let collection = d
+        .dispatch(
+            &owner,
+            "memory_collection_upsert",
+            arg(json!({
+                "name": "scope-test",
+                "filter": {
+                    "namespaces": ["scope-allowed", "scope-denied"]
+                }
+            })),
+        )
+        .await;
+    assert!(!collection.is_error, "建集合失败: {collection:?}");
+    let collection_id = collection.structured_content.unwrap()["collection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let bind = d
+        .dispatch(
+            &owner,
+            "memory_collection_bind",
+            arg(json!({ "collection_id": collection_id, "agent_id": "agent-b" })),
+        )
+        .await;
+    assert!(!bind.is_error, "绑定失败: {bind:?}");
+
+    let b = AuthCtx {
+        agent_id: "agent-b".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write],
+        acl: Default::default(),
+    };
+
+    // 集合扇出：允许的命名空间返回结果，拒绝的进入 skipped
+    let fanout = d
+        .dispatch(
+            &b,
+            "memory_search",
+            arg(json!({ "collection": "scope-test", "query_text": "笔记" })),
+        )
+        .await;
+    assert!(
+        !fanout.is_error,
+        "集合检索不应因单个无权限命名空间失败: {fanout:?}"
+    );
+    let payload = fanout.structured_content.unwrap();
+    let results = payload["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "只应返回有权限的命名空间结果: {payload}");
+    assert_eq!(results[0]["memory"]["content"], "可见笔记");
+    let skipped = payload["scope"]["skipped_namespaces"].as_array().unwrap();
+    assert_eq!(skipped, &vec![json!("scope-denied")]);
+
+    // 显式单命名空间：无权限必须报错
+    let explicit = d
+        .dispatch(
+            &b,
+            "memory_search",
+            arg(json!({ "namespace": "scope-denied", "query_text": "笔记" })),
+        )
+        .await;
+    assert!(explicit.is_error, "显式无权限命名空间必须 fail closed");
+}

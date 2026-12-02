@@ -80,27 +80,11 @@ impl ChatCognitiveService {
     }
 
     async fn ensure_read(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Read) {
-            return Err(HubError::InsufficientScope);
-        }
-        if let Some(access) = &self.access {
-            if !access.can_read(auth, namespace).await? {
-                return Err(HubError::InsufficientScope);
-            }
-        }
-        Ok(())
+        crate::access::ensure_read(self.access.as_deref(), auth, namespace).await
     }
 
     async fn ensure_write(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Write) {
-            return Err(HubError::InsufficientScope);
-        }
-        if let Some(access) = &self.access {
-            if !access.can_write(auth, namespace).await? {
-                return Err(HubError::InsufficientScope);
-            }
-        }
-        Ok(())
+        crate::access::ensure_write(self.access.as_deref(), auth, namespace).await
     }
 
     /// 切换作用域底层存储（账户沙箱化）

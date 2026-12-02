@@ -2,7 +2,7 @@
 
 - 基线提交：`d5aae1e`
 - 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 3/7）
+- 预算：7 批（当前 4/7）
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -49,3 +49,21 @@
 **验证**
 - `cargo test -p mem-core -p store` 全绿（126 + 11 + 1 + 59）。
 - `cargo clippy -p mem-core -p store --all-targets -- -D warnings` 通过。
+
+
+## 批次 4 — ACL 闸门与检索范围解析收敛（✅）
+
+**改了什么**
+- `crates/mem-core/src/access.rs`：新增 `ensure_read` / `ensure_write`（scope + 命名空间 ACL），
+  并加 `gate_tests`。
+- `memory_service` / `backup_service` / `working_memory_service` / `chat_cognitive_service` /
+  `coding_memory_service`：删除各自的 scope + ACL 双检实现，统一委托。
+- `crates/mcp/src/tools/mod.rs`：新增 `SearchScope` 与 `resolve_search_scope`、
+  `scope_denial_is_skippable`。
+- `memory_search` / `working_experience_search`：共用范围解析与 fail-closed 判定。
+- `crates/mcp/src/tools/tests.rs`：新增集合扇出跳过 / 显式 fail-closed 的端到端测试。
+
+**验证**
+- `cargo test -p mem-core -p mcp` 全绿（128 lib + 11 + 1 + 95 mcp lib + 6 contract + 2 cjs）。
+- `cargo clippy -p mem-core --all-targets -- -D warnings`。
+- 检索范围回归测试：允许 + 拒绝两个命名空间的集合只返回允许项，显式访问拒绝项报错。

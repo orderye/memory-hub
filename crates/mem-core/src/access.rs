@@ -9,8 +9,47 @@
 use crate::account_scope::scope_name;
 use crate::infra::{AccessChecker, GrantStore};
 use async_trait::async_trait;
-use common::{AuthCtx, Result};
+use common::{AuthCtx, HubError, Result, Scope};
 use std::sync::Arc;
+
+/// 统一的读前置校验：token scope + 命名空间 ACL。
+///
+/// 四个业务服务（memory / working / chat / coding）都必须走这里，
+/// 不允许各自手写 `has_scope` + `can_read`——漏一个就是越权。
+/// `access = None` 只允许出现在未装配 ACL 的测试/本地模式；
+/// 生产装配由 `with_access` 注入。
+pub async fn ensure_read(
+    access: Option<&dyn AccessChecker>,
+    auth: &AuthCtx,
+    namespace: &str,
+) -> Result<()> {
+    if !auth.has_scope(&Scope::Read) {
+        return Err(HubError::InsufficientScope);
+    }
+    if let Some(access) = access {
+        if !access.can_read(auth, namespace).await? {
+            return Err(HubError::InsufficientScope);
+        }
+    }
+    Ok(())
+}
+
+/// 统一的写前置校验：token scope + 命名空间 ACL。
+pub async fn ensure_write(
+    access: Option<&dyn AccessChecker>,
+    auth: &AuthCtx,
+    namespace: &str,
+) -> Result<()> {
+    if !auth.has_scope(&Scope::Write) {
+        return Err(HubError::InsufficientScope);
+    }
+    if let Some(access) = access {
+        if !access.can_write(auth, namespace).await? {
+            return Err(HubError::InsufficientScope);
+        }
+    }
+    Ok(())
+}
 
 /// 基于 GrantStore 的访问判定（账户沙箱内）
 pub struct GrantChecker {
@@ -144,5 +183,67 @@ mod tests {
         assert!(validate_key("").is_err());
         assert!(validate_key("  ").is_err());
         assert!(validate_key(&"k".repeat(129)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use common::{AccountId, Acl};
+
+    struct DenyWrite;
+
+    #[async_trait]
+    impl AccessChecker for DenyWrite {
+        async fn can_read(&self, _auth: &AuthCtx, _namespace: &str) -> Result<bool> {
+            Ok(true)
+        }
+        async fn can_write(&self, _auth: &AuthCtx, _namespace: &str) -> Result<bool> {
+            Ok(false)
+        }
+        async fn is_owner(&self, _auth: &AuthCtx, _namespace: &str) -> Result<bool> {
+            Ok(false)
+        }
+        async fn ensure_namespace(&self, _auth: &AuthCtx, _namespace: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn auth(scopes: Vec<Scope>) -> AuthCtx {
+        AuthCtx {
+            agent_id: "agent-a".to_string(),
+            account_id: AccountId::from_u128(1),
+            scopes,
+            acl: Acl::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn gate_requires_scope_even_without_access_checker() {
+        let a = auth(vec![]);
+        assert!(matches!(
+            ensure_read(None, &a, "ns").await,
+            Err(HubError::InsufficientScope)
+        ));
+        assert!(matches!(
+            ensure_write(None, &a, "ns").await,
+            Err(HubError::InsufficientScope)
+        ));
+
+        let rw = auth(vec![Scope::Read, Scope::Write]);
+        assert!(ensure_read(None, &rw, "ns").await.is_ok());
+        assert!(ensure_write(None, &rw, "ns").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn gate_applies_namespace_acl_verdict() {
+        let checker = DenyWrite;
+        let rw = auth(vec![Scope::Read, Scope::Write]);
+        assert!(ensure_read(Some(&checker), &rw, "ns").await.is_ok());
+        assert!(matches!(
+            ensure_write(Some(&checker), &rw, "ns").await,
+            Err(HubError::InsufficientScope)
+        ));
     }
 }

@@ -140,7 +140,53 @@ pub struct ToolDispatcher {
         Arc<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>>,
 }
 
+/// 检索范围：显式命名空间或 Agent 记忆集合解析后的候选列表。
+///
+/// `fan_out` 决定无权限命名空间的处置：
+/// - `false`（显式单命名空间）：fail closed，直接返回错误；
+/// - `true`（集合扇出）：降级为 `skipped_namespaces`，不因一个未授权命名空间让整次检索失败。
+///
+/// `memory_search` 与 `working_experience_search` 必须共用这个解析，
+/// 否则两处对“namespace 与 collection 只能二选一”“未绑定集合怎么办”会逐渐分叉。
+pub(super) struct SearchScope {
+    pub namespaces: Vec<String>,
+    pub filter: Option<mem_core::CollectionFilter>,
+    pub fan_out: bool,
+}
+
 impl ToolDispatcher {
+    /// 解析检索范围：namespace 与 collection 必须且只能提供一个。
+    async fn resolve_search_scope(
+        &self,
+        auth: &AuthCtx,
+        namespace: Option<String>,
+        collection: Option<String>,
+    ) -> Result<SearchScope, HubError> {
+        match (namespace, collection) {
+            (Some(ns), None) => Ok(SearchScope {
+                namespaces: vec![ns],
+                filter: None,
+                fan_out: false,
+            }),
+            (None, Some(name)) => {
+                let resolved = self.collections().resolve(auth, &name).await?;
+                Ok(SearchScope {
+                    namespaces: resolved.resolved_namespaces,
+                    filter: Some(resolved.collection.filter),
+                    fan_out: true,
+                })
+            }
+            _ => Err(HubError::InvalidArgument(
+                "namespace 与 collection 必须且只能提供一个".into(),
+            )),
+        }
+    }
+
+    /// 集合扇出时，单个命名空间无权限可跳过；显式命名空间必须 fail closed。
+    fn scope_denial_is_skippable(err: &HubError, fan_out: bool) -> bool {
+        fan_out && matches!(err, HubError::InsufficientScope)
+    }
+
     pub fn new(
         memory: Arc<dyn MemoryService>,
         backup: Arc<dyn BackupService>,

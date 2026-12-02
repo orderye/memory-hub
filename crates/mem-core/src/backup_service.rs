@@ -111,26 +111,14 @@ impl DefaultBackupService {
         AccountScopedStore::new(self.store.clone(), auth.account_id)
     }
 
-    /// 读前置校验（含通配命名空间）
+    /// 读前置校验（含通配命名空间；统一闸门见 [`crate::access::ensure_read`]）
     async fn require_read(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Read) {
-            return Err(HubError::InsufficientScope);
-        }
-        if !self.access.can_read(auth, namespace).await? {
-            return Err(HubError::InsufficientScope);
-        }
-        Ok(())
+        crate::access::ensure_read(Some(self.access.as_ref()), auth, namespace).await
     }
 
-    /// 写前置校验
+    /// 写前置校验（统一闸门见 [`crate::access::ensure_write`]）
     async fn require_write(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Write) {
-            return Err(HubError::InsufficientScope);
-        }
-        if !self.access.can_write(auth, namespace).await? {
-            return Err(HubError::InsufficientScope);
-        }
-        Ok(())
+        crate::access::ensure_write(Some(self.access.as_ref()), auth, namespace).await
     }
 
     /// 管理前置校验（备份/恢复属管理操作）

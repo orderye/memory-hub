@@ -156,29 +156,22 @@ impl ToolDispatcher {
             }
         };
 
-        // 解析检索范围：namespace 与 collection 必须且只能提供一个
-        let (namespaces, filter) = match (req.namespace.clone(), req.collection.clone()) {
-            (Some(ns), None) => (vec![ns], None),
-            (None, Some(name)) => match self.collections().resolve(auth, &name).await {
-                Ok(resolved) => (
-                    resolved.resolved_namespaces,
-                    Some(resolved.collection.filter),
-                ),
-                Err(e) => return ToolCallResult::error(&e),
-            },
-            _ => {
-                return ToolCallResult::error(&HubError::InvalidArgument(
-                    "namespace 与 collection 必须且只能提供一个".into(),
-                ));
-            }
+        // 解析检索范围：namespace 与 collection 必须且只能提供一个。
+        // 集合扇出允许逐命名空间跳过无权限项；显式单命名空间必须 fail closed。
+        let search_scope = match self
+            .resolve_search_scope(auth, req.namespace.clone(), req.collection.clone())
+            .await
+        {
+            Ok(scope) => scope,
+            Err(e) => return ToolCallResult::error(&e),
         };
+        let namespaces = search_scope.namespaces;
+        let filter = search_scope.filter;
+        let fan_out = search_scope.fan_out;
 
         let mut skipped: Vec<String> = Vec::new();
         let mut merged: Vec<(f32, mem_core::MemoryEntry)> = Vec::new();
         let mut experiences: Vec<Value> = Vec::new();
-        // 只有集合扇出才把无权限命名空间降级为 skipped；
-        // 显式单命名空间请求必须 fail closed（返回错误），否则撤销授权后会静默变成空结果。
-        let fan_out = req.collection.is_some();
 
         for ns in &namespaces {
             let q = mem_core::SearchQuery {
@@ -220,7 +213,7 @@ impl ToolDispatcher {
                         merged.push((s.score, s.item));
                     }
                 }
-                Err(HubError::InsufficientScope) if fan_out => skipped.push(ns.clone()),
+                Err(e) if Self::scope_denial_is_skippable(&e, fan_out) => skipped.push(ns.clone()),
                 Err(e) => return ToolCallResult::error(&e),
             }
 
@@ -261,7 +254,7 @@ impl ToolDispatcher {
                                 "experience": r.experience,
                             })
                         })),
-                        Err(HubError::InsufficientScope) => {
+                        Err(e) if Self::scope_denial_is_skippable(&e, fan_out) => {
                             if !skipped.contains(ns) {
                                 skipped.push(ns.clone());
                             }

@@ -12,7 +12,7 @@ use crate::domain::{
     validate_coding_revision, CodingRevision, CodingThread, NewCodingRevision, NewCodingThread,
 };
 use crate::infra::{AccessChecker, MemoryHubStore};
-use common::{AccountId, AuthCtx, HubError, Result, Scope};
+use common::{AccountId, AuthCtx, HubError, Result};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -47,27 +47,11 @@ impl CodingMemoryService {
     }
 
     async fn ensure_read(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Read) {
-            return Err(HubError::InsufficientScope);
-        }
-        if let Some(access) = &self.access {
-            if !access.can_read(auth, namespace).await? {
-                return Err(HubError::InsufficientScope);
-            }
-        }
-        Ok(())
+        crate::access::ensure_read(self.access.as_deref(), auth, namespace).await
     }
 
     async fn ensure_write(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Write) {
-            return Err(HubError::InsufficientScope);
-        }
-        if let Some(access) = &self.access {
-            if !access.can_write(auth, namespace).await? {
-                return Err(HubError::InsufficientScope);
-            }
-        }
-        Ok(())
+        crate::access::ensure_write(self.access.as_deref(), auth, namespace).await
     }
 
     /// 创建代码演进逻辑线程
@@ -205,7 +189,7 @@ mod tests {
     use crate::domain::CodeChangeKind;
     use crate::testing::TestHubStore;
     use chrono::Utc;
-    use common::BOOTSTRAP_ACCOUNT_ID;
+    use common::{Scope, BOOTSTRAP_ACCOUNT_ID};
 
     fn test_auth(agent: &str) -> AuthCtx {
         AuthCtx {

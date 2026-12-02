@@ -70,3 +70,34 @@
   不跨 `await` 持锁。
 - **影响**：归档不再覆盖并发修订；返回值与实际归档条数一致。
 - **机器把关**：`test_archive_expired` 增加“重复清扫返回 0 且版本历史不重复”断言。
+
+## ADR-005 命名空间 ACL 前置校验收敛到 `access::ensure_read/write`
+
+- **日期**：2026-12-02
+- **批次**：4
+- **背景**：memory / backup / working / chat / coding 五个服务各自实现
+  “token scope + `AccessChecker.can_read/can_write`”。五份逻辑当前一致，但任何一份漏改
+  都是越权；新增服务还会再抄一份。
+- **决策**：在 `mem_core::access` 提供两个自由函数 `ensure_read` / `ensure_write`；
+  五个服务只保留同名薄封装（稳定内部调用点），实现全部委托。
+  `Option<&dyn AccessChecker>` 保留“未装配 ACL 的本地/测试模式”，生产仍由 `with_access` 注入。
+- **Deletion Test**：没有新增结构体/生命周期层；删掉重复逻辑后，复杂性回到一个函数，
+  调用方只多一次 `as_deref()`。保留结构体（如 `AuthGate`）只会把同一件事再包一层。
+- **影响**：行为不变；`InsufficientScope` 的返回时机与错误码不变。
+- **机器把关**：`access::gate_tests` 覆盖“无 checker 也必须校验 scope”与“checker 拒绝即拒绝”；
+  五个服务的越权回归测试继续跑。
+
+## ADR-006 检索范围解析收敛为 `SearchScope`
+
+- **日期**：2026-12-02
+- **批次**：4
+- **背景**：`memory_search` 与 `working_experience_search` 各写一份
+  “namespace XOR collection、集合未绑定 fail closed、扇出时无权限命名空间跳过”。
+  两份已经出现细节差异（经验检索还要取 collection 的 `experience_statuses`）。
+- **决策**：`ToolDispatcher::resolve_search_scope` 统一解析并返回
+  `SearchScope { namespaces, filter, fan_out }`；`scope_denial_is_skippable` 统一
+  “只有集合扇出才跳过 InsufficientScope”的判定。
+- **影响**：两个工具的输出字段不变；显式单命名空间仍然 fail closed。
+- **机器把关**：`test_search_scope_fanout_skips_denied_but_explicit_fails_closed`
+  用一个允许 + 一个拒绝的集合，断言扇出返回 1 条且 `skipped_namespaces` 命中，
+  同时显式访问被拒绝的命名空间必须报错。

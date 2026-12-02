@@ -389,22 +389,19 @@ impl ToolDispatcher {
             }
         }
 
-        let (namespaces, collection_statuses) =
-            match (req.namespace.clone(), req.collection.clone()) {
-                (Some(ns), None) => (vec![ns], Vec::new()),
-                (None, Some(name)) => match self.collections().resolve(auth, &name).await {
-                    Ok(resolved) => (
-                        resolved.resolved_namespaces,
-                        resolved.collection.filter.experience_statuses,
-                    ),
-                    Err(e) => return ToolCallResult::error(&e),
-                },
-                _ => {
-                    return ToolCallResult::error(&HubError::InvalidArgument(
-                        "namespace 与 collection 必须且只能提供一个".into(),
-                    ));
-                }
-            };
+        let search_scope = match self
+            .resolve_search_scope(auth, req.namespace.clone(), req.collection.clone())
+            .await
+        {
+            Ok(scope) => scope,
+            Err(e) => return ToolCallResult::error(&e),
+        };
+        let namespaces = search_scope.namespaces;
+        let fan_out = search_scope.fan_out;
+        let collection_statuses = search_scope
+            .filter
+            .map(|f| f.experience_statuses)
+            .unwrap_or_default();
 
         if statuses.is_empty() && !collection_statuses.is_empty() {
             statuses = collection_statuses;
@@ -423,8 +420,6 @@ impl ToolDispatcher {
 
         let mut skipped: Vec<String> = Vec::new();
         let mut all: Vec<(f32, Value)> = Vec::new();
-        // 单命名空间请求必须 fail closed；只有集合扇出才降级为 skipped
-        let fan_out = req.collection.is_some();
         for ns in &namespaces {
             match service
                 .search_experiences_governed(
@@ -454,7 +449,7 @@ impl ToolDispatcher {
                         ));
                     }
                 }
-                Err(HubError::InsufficientScope) if fan_out => skipped.push(ns.clone()),
+                Err(e) if Self::scope_denial_is_skippable(&e, fan_out) => skipped.push(ns.clone()),
                 Err(e) => return ToolCallResult::error(&e),
             }
         }
