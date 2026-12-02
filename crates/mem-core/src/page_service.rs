@@ -6,9 +6,10 @@
 //! - 删除页面不删除记忆；记忆物理删除由 `memory_page_links` 外键级联清理；
 //! - 记忆变更后页面可被标记 `stale`，由重建恢复。
 
+use crate::access::ensure_read;
 use crate::account_scope::scope_name;
 use crate::domain::{MemoryPage, MemoryPageLink, PageStatus};
-use crate::infra::PageStore;
+use crate::infra::{AccessChecker, PageStore};
 use chrono::{DateTime, Utc};
 use common::{AuthCtx, HubError, Result};
 use std::collections::BTreeMap;
@@ -18,11 +19,21 @@ use uuid::Uuid;
 /// 页面读服务（MCP `memory_pages_*`）
 pub struct PageService {
     store: Arc<dyn PageStore>,
+    /// 可与 memory/working/chat 共用同一 ACL 实现；None 仅用于测试/纯库嵌入
+    access: Option<Arc<dyn AccessChecker>>,
 }
 
 impl PageService {
     pub fn new(store: Arc<dyn PageStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            access: None,
+        }
+    }
+
+    pub fn with_access(mut self, access: Arc<dyn AccessChecker>) -> Self {
+        self.access = Some(access);
+        self
     }
 
     /// 列出命名空间内的页面（用户可见命名空间）。
@@ -61,19 +72,27 @@ impl PageService {
             .await?
             .ok_or(HubError::NotFound)?;
         let links = self.store.list_page_links(page.id).await?;
+        // 派生页的“新鲜度”在读取时复核：链接为空、或任一链接已归档/不存在，
+        // 都显式标 stale，避免把旧摘要当当前事实。
+        let mut stale = links.is_empty();
+        for link in &links {
+            match self.store.get(&internal, link.memory_id).await {
+                Ok(memory) if memory.status == crate::domain::MemoryStatus::Active => {}
+                _ => {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        if stale {
+            page.status = PageStatus::Stale;
+        }
         page.namespace = namespace.to_string();
         Ok((page, links))
     }
 
     async fn require_read(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&common::Scope::Read) {
-            return Err(HubError::InsufficientScope);
-        }
-        let internal = scope_name(&auth.account_id, namespace);
-        if !mem_core_grant_can_read(self.store.as_ref(), &internal, &auth.agent_id).await? {
-            return Err(HubError::InsufficientScope);
-        }
-        Ok(())
+        ensure_read(self.access.as_deref(), auth, namespace).await
     }
 
     /// 系统级重建：按标签分组生成/更新 draft 页面。返回页面数。
@@ -110,6 +129,7 @@ impl PageService {
         groups.truncate(max_pages.max(1));
 
         let mut built = 0usize;
+        let mut built_slugs = std::collections::HashSet::new();
         let mut used_slugs = std::collections::HashSet::new();
         for (tag, mut ids) in groups {
             ids.sort();
@@ -133,10 +153,12 @@ impl PageService {
             }
             let existing = store.get_page(namespace, &slug).await?;
             let id = existing.as_ref().map(|p| p.id).unwrap_or_else(Uuid::new_v4);
-            let status = existing
-                .as_ref()
-                .map(|p| p.status)
-                .unwrap_or(PageStatus::Draft);
+            let status = match existing.as_ref().map(|p| p.status) {
+                Some(PageStatus::Archived) => continue,
+                // 被标 stale 的页面由重建恢复为 draft；active 保留人工提升状态
+                Some(PageStatus::Stale) | None => PageStatus::Draft,
+                Some(other) => other,
+            };
             let version = existing.as_ref().map(|p| p.version + 1).unwrap_or(1);
             let page = MemoryPage {
                 id,
@@ -165,20 +187,27 @@ impl PageService {
                 })
                 .collect();
             store.upsert_page(&page, &links).await?;
+            built_slugs.insert(page.slug.clone());
             built += 1;
+        }
+
+        // 不再属于当前主题的派生页：标 stale 并清空链接，避免返回已失效的旧摘要。
+        // archived 页面保持原状（人工归档不自动复活）。
+        for page in store.list_pages(namespace, None, 10_000, 0).await? {
+            if built_slugs.contains(&page.slug) || page.status == PageStatus::Archived {
+                continue;
+            }
+            let stale = MemoryPage {
+                status: PageStatus::Stale,
+                summary: String::new(),
+                last_built_at: now,
+                updated_at: now,
+                ..page
+            };
+            store.upsert_page(&stale, &[]).await?;
         }
         Ok(built)
     }
-}
-
-/// 避免 PageService 直接依赖 GrantStore trait 的导入路径（仍调用同一实现）。
-async fn mem_core_grant_can_read(
-    store: &dyn PageStore,
-    namespace: &str,
-    agent_id: &str,
-) -> Result<bool> {
-    let agent_id = agent_id.to_string();
-    crate::infra::GrantStore::can_read(store, namespace, &agent_id).await
 }
 
 /// 标签 → 安全 slug：小写字母/数字保留，其余折叠为 `-`。

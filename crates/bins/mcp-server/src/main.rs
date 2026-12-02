@@ -297,7 +297,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(service) = dreaming_service {
         dispatcher = dispatcher.with_dreaming(service);
     }
-    dispatcher = dispatcher.with_pages(Arc::new(mem_core::PageService::new(page_store)));
+    dispatcher = dispatcher.with_pages(Arc::new(
+        mem_core::PageService::new(page_store).with_access(access.clone()),
+    ));
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }

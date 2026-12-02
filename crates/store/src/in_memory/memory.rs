@@ -130,6 +130,12 @@ impl mem_core::MemoryStore for InMemoryHubStore {
         w.remove(&(namespace.to_string(), id));
         let mut rels = self.relations.write().unwrap();
         rels.retain(|(from_id, to_id, _), _| *from_id != id && *to_id != id);
+        drop(rels);
+        // PG 由 memory_page_links.memory_id 外键级联；内存后端手工对齐
+        self.page_links
+            .write()
+            .unwrap()
+            .retain(|_, link| link.memory_id != id);
         Ok(())
     }
 

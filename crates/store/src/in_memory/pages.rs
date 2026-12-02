@@ -124,14 +124,18 @@ impl mem_core::MemoryPageStore for InMemoryHubStore {
             .iter()
             .find(|(_, p)| p.namespace == namespace && p.id == id)
             .map(|(k, _)| k.1.clone());
-        if let Some(slug) = slug {
-            pages.remove(&(namespace.to_string(), slug));
-        }
+        let removed = match slug {
+            Some(slug) => pages.remove(&(namespace.to_string(), slug)).is_some(),
+            None => false,
+        };
         drop(pages);
-        self.page_links
-            .write()
-            .unwrap()
-            .retain(|(page_id, _, _), _| *page_id != id);
+        // 只有确实删掉了本命名空间的页面，才清理其链接（与 PG 的 where namespace 对齐）
+        if removed {
+            self.page_links
+                .write()
+                .unwrap()
+                .retain(|(page_id, _, _), _| *page_id != id);
+        }
         Ok(())
     }
 

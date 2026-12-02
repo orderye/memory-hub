@@ -2138,6 +2138,20 @@ async fn test_page_rebuild_and_read_service() {
     assert_eq!(page.status, mem_core::PageStatus::Draft);
     assert_eq!(store.list_page_links(page.id).await.unwrap().len(), 2);
     let slug = page.slug.clone();
+    let linked_memory = store.list_page_links(page.id).await.unwrap()[0].memory_id;
+
+    // stale 页由下一次重建恢复为 draft
+    store
+        .mark_pages_stale_for_memory(&ns, linked_memory)
+        .await
+        .unwrap();
+    PageService::rebuild_tag_pages(store.as_ref(), &ns, now, 10, 100)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get_page(&ns, &slug).await.unwrap().unwrap().status,
+        mem_core::PageStatus::Draft
+    );
 
     let auth = AuthCtx {
         agent_id: "agent-a".into(),
@@ -2145,11 +2159,23 @@ async fn test_page_rebuild_and_read_service() {
         scopes: vec![Scope::Read],
         acl: Default::default(),
     };
-    let svc = PageService::new(store.clone());
+    let svc = PageService::new(store.clone())
+        .with_access(Arc::new(mem_core::GrantChecker::new(store.clone())));
     let pages = svc.list(&auth, "pages", None, 10, 0).await.unwrap();
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].namespace, "pages");
     let (page, links) = svc.get(&auth, "pages", &slug).await.unwrap();
     assert_eq!(page.slug, slug);
     assert_eq!(links.len(), 2);
+
+    let stranger = AuthCtx {
+        agent_id: "agent-b".into(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read],
+        acl: Default::default(),
+    };
+    assert!(
+        svc.list(&stranger, "pages", None, 10, 0).await.is_err(),
+        "无授权 Agent 不得读取主题页"
+    );
 }

@@ -260,6 +260,10 @@ fn test_schema_enums_are_generated_from_domain_enums() {
         )
     );
     assert_eq!(
+        enum_at("memory_pages_list", &["properties", "status", "enum"]),
+        strings(mem_core::PageStatus::all(), mem_core::PageStatus::as_str)
+    );
+    assert_eq!(
         enum_at(
             "coding_revision_record",
             &["properties", "change_kind", "enum"]

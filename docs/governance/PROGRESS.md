@@ -220,3 +220,6 @@
 - `cargo test --workspace`（含页面服务、页面存储、Dreaming+页面装配）。
 - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
 - PG 页面 roundtrip 用例 `#[ignore]`，由 CI 的 `--ignored` job 执行。
+- 独立审查修正：stale 页重建恢复、无主题页标 stale/清链接、读取时复核链接、
+  PageService 改用 `access::ensure_read`、内存后端删页/删记忆链接对齐 PG；
+  补 PageStatus 枚举与跨命名空间测试。

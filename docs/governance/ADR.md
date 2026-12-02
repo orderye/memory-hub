@@ -282,3 +282,13 @@
 - **影响**：工具数 40→42；迁移数 20→21；页面/链接默认不进备份（可重建）。
 - **机器把关**：内存页面 upsert/list/stale/delete 测试、PG roundtrip（ignored）、
   `test_page_rebuild_and_read_service`、schema/README/黄金快照。
+
+### ADR-015 审查修正（同日）
+
+- 重建遇到 `stale` 页恢复为 `draft`；`archived` 页保持原状，不自动复活。
+- 重建结束时把不再属于当前主题的派生页标 `stale` 并清空链接，避免返回旧摘要。
+- `PageService::get` 读取时复核链接：链接为空、或任一 memory 已归档/不存在，页面显式标 `stale`。
+- `PageService` 改用 `access::ensure_read`（与 memory/working/chat 共用 ACL 闸门），
+  不再手写 `has_scope + GrantStore`；生产 mcp-server 注入 `GrantChecker`。
+- 内存后端：删页只清理本命名空间的链接；物理删记忆同步清理 `page_links`（对齐 PG 外键级联）。
+- 修正 README.en 的 42 工具计数；补 PageStatus schema 枚举断言与主题页跨命名空间拒绝测试。
