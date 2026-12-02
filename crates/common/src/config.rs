@@ -101,6 +101,18 @@ pub struct AppConfig {
     pub embed_endpoint: Option<String>,
     pub embed_api_key: Option<String>,
 
+    /// LLM 抽取端点（OpenAI-compatible `/chat/completions`）；仅
+    /// `HUB_COGNITIVE_EXTRACTOR=llm` 时使用
+    pub llm_endpoint: Option<String>,
+    /// LLM 模型名
+    pub llm_model: Option<String>,
+    /// LLM API Key（只从环境读，不落日志）
+    pub llm_api_key: Option<String>,
+    /// LLM 请求超时（毫秒）
+    pub llm_timeout_ms: u64,
+    /// LLM 单次响应 token 上限
+    pub llm_max_tokens: usize,
+
     // ===== 监听地址 =====
     pub mcp_bind: SocketAddr,
     pub auth_bind: SocketAddr,
@@ -325,6 +337,11 @@ impl Default for AppConfig {
             embed_model: "bge-m3".to_string(),
             embed_endpoint: None,
             embed_api_key: None,
+            llm_endpoint: None,
+            llm_model: None,
+            llm_api_key: None,
+            llm_timeout_ms: 30_000,
+            llm_max_tokens: 1024,
             mcp_bind: "0.0.0.0:3000".parse().unwrap(),
             auth_bind: "0.0.0.0:8080".parse().unwrap(),
             token_secret: "dev-only-insecure-secret".to_string(),
@@ -417,6 +434,11 @@ impl AppConfig {
         cfg.embed_model = var_or("HUB_EMBED_MODEL", &cfg.embed_model);
         cfg.embed_endpoint = var("HUB_EMBED_ENDPOINT");
         cfg.embed_api_key = var("HUB_EMBED_API_KEY");
+        cfg.llm_endpoint = var("HUB_LLM_ENDPOINT");
+        cfg.llm_model = var("HUB_LLM_MODEL");
+        cfg.llm_api_key = var("HUB_LLM_API_KEY");
+        cfg.llm_timeout_ms = parse_u64("HUB_LLM_TIMEOUT_MS", cfg.llm_timeout_ms)?;
+        cfg.llm_max_tokens = parse_usize("HUB_LLM_MAX_TOKENS", cfg.llm_max_tokens)?;
 
         cfg.mcp_bind = parse_addr("HUB_MCP_BIND", "0.0.0.0:3000")?;
         cfg.auth_bind = parse_addr("AUTH_BIND", "0.0.0.0:8080")?;
@@ -663,10 +685,37 @@ impl AppConfig {
             .map_err(|e| anyhow::anyhow!("HUB_CONSOLIDATION_MODE 非法: {}", e))?;
         crate::consolidation::ConsolidationFallback::parse(&self.consolidation_fallback)
             .map_err(|e| anyhow::anyhow!("HUB_CONSOLIDATION_FALLBACK 非法: {}", e))?;
-        // 认知抽取器模式：未知值启动失败。默认 disabled——真实 LLM 抽取器未接入前，
-        // 装配占位抽取器会往证据与提案表写"看起来像认知记忆"的内容。
-        crate::cognitive::CognitiveExtractorMode::parse(&self.cognitive_extractor)
-            .map_err(|e| anyhow::anyhow!("HUB_COGNITIVE_EXTRACTOR 非法: {}", e))?;
+        // 认知抽取器模式：未知值启动失败。默认 disabled——装配占位/模型抽取器
+        // 会往证据与提案表写认知内容，必须由运维显式开启并承担数据出境/成本。
+        let cognitive_mode =
+            crate::cognitive::CognitiveExtractorMode::parse(&self.cognitive_extractor)
+                .map_err(|e| anyhow::anyhow!("HUB_COGNITIVE_EXTRACTOR 非法: {}", e))?;
+        if cognitive_mode == crate::cognitive::CognitiveExtractorMode::Llm {
+            if self
+                .llm_endpoint
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                anyhow::bail!("HUB_COGNITIVE_EXTRACTOR=llm 时必须提供 HUB_LLM_ENDPOINT");
+            }
+            if self
+                .llm_model
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                anyhow::bail!("HUB_COGNITIVE_EXTRACTOR=llm 时必须提供 HUB_LLM_MODEL");
+            }
+            if self.llm_timeout_ms < 1_000 {
+                anyhow::bail!("HUB_LLM_TIMEOUT_MS 不得小于 1000");
+            }
+            if !(1..=8_192).contains(&self.llm_max_tokens) {
+                anyhow::bail!("HUB_LLM_MAX_TOKENS 必须在 1..=8192 之间");
+            }
+        }
         if self.consolidation_embed_top_k == 0 || self.consolidation_embed_top_k > 200 {
             anyhow::bail!("HUB_CONSOLIDATION_EMBED_TOP_K 必须落在 [1,200]");
         }
@@ -998,6 +1047,53 @@ mod tests {
                 assert_eq!(cfg.soft_timeout_ms, 250);
                 assert_eq!(cfg.embed_dim, 768);
                 assert_eq!(cfg.backup_cron, "*/30 * * * *");
+            },
+        );
+    }
+
+    #[test]
+    fn test_llm_extractor_config_requires_endpoint_and_model() {
+        with_env(
+            &[
+                ("HUB_COGNITIVE_EXTRACTOR", Some("llm")),
+                ("HUB_LLM_ENDPOINT", None),
+                ("HUB_LLM_MODEL", Some("test-model")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || assert!(AppConfig::from_env().is_err(), "缺少端点必须 fail-fast"),
+        );
+
+        with_env(
+            &[
+                ("HUB_COGNITIVE_EXTRACTOR", Some("llm")),
+                (
+                    "HUB_LLM_ENDPOINT",
+                    Some("https://llm.example.com/v1/chat/completions"),
+                ),
+                ("HUB_LLM_MODEL", None),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || assert!(AppConfig::from_env().is_err(), "缺少模型名必须 fail-fast"),
+        );
+
+        with_env(
+            &[
+                ("HUB_COGNITIVE_EXTRACTOR", Some("llm")),
+                (
+                    "HUB_LLM_ENDPOINT",
+                    Some("https://llm.example.com/v1/chat/completions"),
+                ),
+                ("HUB_LLM_MODEL", Some("test-model")),
+                ("HUB_LLM_TIMEOUT_MS", Some("5000")),
+                ("HUB_LLM_MAX_TOKENS", Some("512")),
+                ("HUB_DB_URL", Some("memory://local")),
+            ],
+            || {
+                let cfg = AppConfig::from_env().unwrap();
+                assert_eq!(cfg.cognitive_extractor, "llm");
+                assert_eq!(cfg.llm_model.as_deref(), Some("test-model"));
+                assert_eq!(cfg.llm_timeout_ms, 5000);
+                assert_eq!(cfg.llm_max_tokens, 512);
             },
         );
     }

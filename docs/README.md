@@ -58,6 +58,7 @@
 | 经验状态 | candidate / active / deprecated / archived | **candidate / active / deprecated / rejected / archived**；提炼只产出 candidate，`active` 必须显式 `working_experience_transition(verify)` 且满足来源门槛 | `docs/upgrade/ASSET_GOVERNANCE.md` |
 | 经验版本 | 无版本历史 | **每次状态/内容变更写 `memory_experience_versions`（每个 version 一行）**；`working_experience_history` 可查 | 迁移 `20261028000016` |
 | Agent 记忆集合 | 仅有命名空间 grant | **`memory_collections` + 绑定**：只收窄候选范围、不授予权限；未绑定 fail closed；解绑即时生效；删除集合不删记忆 | 迁移 `20261028000017` + `docs/upgrade/ASSET_GOVERNANCE.md` |
+| 认知抽取器 | 只有 mock，生产默认 disabled | **disabled 默认；mock 仅开发；llm 需显式 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，配置即同意会话正文发往该端点** | `crates/llm/src/lib.rs` + `crates/common/src/cognitive.rs` |
 | 认知工具权限 | 只校验 token scope | **Working / Coding / Chat 全部校验命名空间 ACL**；显式单命名空间无权限返回错误（不静默为空） | `crates/mem-core/src/{working,coding,chat}_*.rs` |
 | 备份负载 | v4（无经验版本历史） | **v6**：含条目/**记忆版本历史**/证据/关系/任务/经验/经验版本/代码线程；恢复支持 v1–v6，但旧二进制不能恢复 v6 | `crates/mem-core/src/backup_service.rs` |
 | 迁移数量 | 15 个 | **18 个**（新增 016/017/018） | `crates/store/migrations/` |

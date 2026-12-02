@@ -4,11 +4,10 @@
 //! - `disabled`（默认）：不装配 `ChatCognitiveService`，`cognitive_chat_propose`
 //!   返回 `E_METHOD_NOT_FOUND` 并说明未启用，不写证据、不产出提案；
 //! - `mock`：装配 `MockChatCognitiveExtractor`（占位实现，**仅限开发/联调**），
-//!   它会照常写证据与认知提案，但不会理解对话内容。
-//!
-//! 真实 LLM 抽取器尚未接入；在它落地之前，默认关掉是唯一能保证
-//! "不把占位产物写进正式数据"的结构性做法（仅靠 mock 默认返回空列表不可靠：
-//! 那是实现细节，不是部署契约）。
+//!   它会照常写证据与认知提案，但不会理解对话内容；
+//! - `llm`：装配 `llm::LlmCognitiveExtractor`，调用显式配置的
+//!   OpenAI-compatible `/chat/completions` 端点。配置端点即表示同意把
+//!   会话正文发给该端点；默认仍为 `disabled`。
 
 /// 认知抽取器部署模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -18,6 +17,8 @@ pub enum CognitiveExtractorMode {
     Disabled,
     /// 装配测试用占位抽取器（开发/联调专用）
     Mock,
+    /// 装配真实 LLM 抽取器（OpenAI-compatible Chat Completions）
+    Llm,
 }
 
 impl CognitiveExtractorMode {
@@ -26,6 +27,7 @@ impl CognitiveExtractorMode {
         match self {
             CognitiveExtractorMode::Disabled => "disabled",
             CognitiveExtractorMode::Mock => "mock",
+            CognitiveExtractorMode::Llm => "llm",
         }
     }
 
@@ -34,8 +36,9 @@ impl CognitiveExtractorMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "disabled" | "off" | "" => Ok(CognitiveExtractorMode::Disabled),
             "mock" => Ok(CognitiveExtractorMode::Mock),
+            "llm" => Ok(CognitiveExtractorMode::Llm),
             other => Err(format!(
-                "认知抽取器只支持 disabled | mock，当前为 {}",
+                "认知抽取器只支持 disabled | mock | llm，当前为 {}",
                 other
             )),
         }
@@ -46,6 +49,7 @@ impl CognitiveExtractorMode {
         match self {
             CognitiveExtractorMode::Disabled => "未启用（不装配抽取器）",
             CognitiveExtractorMode::Mock => "占位抽取器（仅限开发）",
+            CognitiveExtractorMode::Llm => "LLM 抽取器（需显式配置端点）",
         }
     }
 }
@@ -80,7 +84,11 @@ mod tests {
 
     #[test]
     fn rejects_unknown_value() {
-        let err = CognitiveExtractorMode::parse("llm").unwrap_err();
-        assert!(err.contains("disabled | mock"), "{err}");
+        assert_eq!(
+            CognitiveExtractorMode::parse("llm").unwrap(),
+            CognitiveExtractorMode::Llm
+        );
+        let err = CognitiveExtractorMode::parse("bogus").unwrap_err();
+        assert!(err.contains("disabled | mock | llm"), "{err}");
     }
 }

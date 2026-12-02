@@ -180,6 +180,11 @@ pub trait ChatCognitiveExtractor: Send + Sync {
 }
 ```
 
+实现与部署模式：`MockChatCognitiveExtractor`（`mock`，仅开发）与
+`llm::LlmCognitiveExtractor`（`llm`，OpenAI-compatible `/chat/completions`）。
+`llm` 模式必须显式配置 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，默认 `disabled`；
+模型输出仍经过 `validate_cognitive_candidate`、凭证闸门与提案状态机。
+
 ### 7.2 核心服务契约 (`ChatCognitiveService`)
 ```rust
 pub struct ChatCognitiveService {

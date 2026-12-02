@@ -782,7 +782,7 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
    作用是把域外误召回率压到 0%（原来 100%），代价是 Top-3 硬负例占比偏高
    （19.63%，但**首位**误取率仅 0.56%）。换上真实嵌入模型后**必须重新标定**：
    跑 `HUB_EVAL_CALIBRATE=1` 拿新曲线再定值。
-3. **阈值仍需外部标注**：冲突/重复判定的阈值、以及 Chat 认知提炼的真实 LLM 抽取器，都还缺真实资源来校准。
+3. **阈值仍需外部标注**：冲突/重复判定的阈值、以及 Chat 认知提炼的 LLM 抽取器提示词/阈值，仍缺真实资源来校准。LLM 抽取器已接入（`HUB_COGNITIVE_EXTRACTOR=llm`，默认关闭）。
 4. **`temporal` / `paraphrase` / `env` 三类查询是当前短板**，需要真实嵌入模型介入后复测排序质量。
 5. **证据不可变 ≠ 写前不能脱敏**：凭证扫描、敏感片段掩码、最小化摘要与保留期限都在**写入前/到期清理**
    两道关卡上完成，详见 [`docs/upgrade/CHAT_MEMORY.md`](docs/upgrade/CHAT_MEMORY.md)。
@@ -791,11 +791,11 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
    `cargo test --test consolidation_eval` 才能验收，详见
    [`docs/upgrade/CONSOLIDATION_AB.md`](docs/upgrade/CONSOLIDATION_AB.md)。
 7. **认知异步作业尚未装配，认知抽取器默认关闭**：`ChatCognitiveJob`（会话提炼重试）与
-   `ExperienceDistillJob`（经验提炼）已实现并有测试，但**没有接进任何二进制的调度**——
-   真实 LLM 抽取器尚未接入。生产二进制默认 `HUB_COGNITIVE_EXTRACTOR=disabled`：
-   `cognitive_chat_propose` 明确返回 `E_METHOD_NOT_FOUND`，不写证据、不产出提案；
-   只有显式设 `mock`（仅限开发）才会装配占位抽取器。状态矩阵见
-   [`docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md`](docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md)。
+   `ExperienceDistillJob`（经验提炼）已实现并有测试，但**没有接进任何二进制的调度**。
+   生产二进制默认 `HUB_COGNITIVE_EXTRACTOR=disabled`：`cognitive_chat_propose` 明确返回
+   `E_METHOD_NOT_FOUND`，不写证据、不产出提案；显式设 `mock`（仅限开发）或 `llm`
+   （需 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，会话正文会发往该端点）才会装配抽取器。
+   状态矩阵见 [`docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md`](docs/upgrade/COGNITIVE_SCHEDULING_AUDIT.md)。
 8. **定时快照与手工备份统一为 v6 载荷**：`backup-worker` 的周期快照与 `memory_backup_create` 使用同一格式
    （条目、**记忆版本历史**、证据、关系、任务、经验、经验版本历史、代码线程）；恢复路径支持 v1–v6，
    但**回滚后的旧二进制不能恢复 v6 备份**——降级前请保留新二进制或先完成恢复。

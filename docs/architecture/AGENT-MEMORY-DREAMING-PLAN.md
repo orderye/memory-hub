@@ -389,7 +389,7 @@ sequenceDiagram
 
 > 每阶段独立可上线、可回滚；不一次性改 schema + 模型 + 注入。
 
-### P0 — 模型抽取器（1 批，无迁移）
+### P0 — 模型抽取器（1 批，无迁移）✅ 已实施
 
 **目标**：让“记什么”由模型判断，先服务现有 `cognitive_chat_propose`。
 
@@ -399,6 +399,8 @@ sequenceDiagram
 - **默认仍 disabled**；显式 `HUB_COGNITIVE_EXTRACTOR=llm` 才启用。
 - 测试：mock HTTP server；空输出/超时/非法 JSON/凭证/越权 target/幂等。
 - 验收：现有 chat 流程端到端提案可用；无模型时行为不变。
+- **实施记录**：`crates/llm` + `HUB_COGNITIVE_EXTRACTOR=llm` + `HUB_LLM_*` 配置；
+  见 [`ADR-013`](../governance/ADR.md) 与 [`PROGRESS`](../governance/PROGRESS.md)。
 
 ### P1 — 回放缓冲 + DreamJob（2 批）
 

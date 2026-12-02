@@ -19,6 +19,7 @@
 | 账户沙箱 / 命名空间前缀 | `mem-core/src/account_scope.rs`（`scope_name` / `AccountScopedStore`） | 不要手工拼 `{account}/{ns}` | `store/src/account_scope_tests.rs` |
 | 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`） | 不要在服务里手写 `has_scope + can_read` | `access::gate_tests` + 各服务跨命名空间测试 |
 | 命名空间/键名校验 | `mem-core/src/access.rs`（`validate_namespace` / `validate_key`） | 不要在各工具重复正则 | `access::tests::test_validate_*` |
+| Chat 会话的模型抽取 | `crates/llm/src/lib.rs`（`LlmCognitiveExtractor`） | 不要在 mcp/service 里手写 HTTP/prompt | `llm` wiremock 测试 + `common` 配置测试 |
 | Chat 候选校验（事实/意图/凭证） | `mem-core/src/domain.rs`（`validate_cognitive_candidate`） | 不要在 chat 服务里散落规则 | `domain::tests::test_validate_cognitive_candidate*` |
 | 经验候选校验 | `mem-core/src/domain.rs`（`validate_experience_candidate`） | 不要只靠工具层 schema | `domain` + `working_memory_service` 测试 |
 | 经验状态机 / 验证门槛 | `mem-core/src/working_memory_service.rs`（`transition` / `verify_min_sources`） | 不要在 MCP 层直接改 `status` | `working_memory_service` 生命周期测试 |

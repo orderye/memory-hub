@@ -16,6 +16,7 @@ common = { workspace = true }
 mem-core = { workspace = true }
 store = { workspace = true }
 embed = { workspace = true }
+llm = { workspace = true }
 retrieval = { workspace = true }
 auth-core = { workspace = true }
 authz = { workspace = true }

@@ -194,38 +194,54 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(WorkingMemoryService::new(store.clone()).with_access(access.clone()));
     let coding_memory =
         Arc::new(CodingMemoryService::new(store.clone()).with_access(access.clone()));
-    // 认知抽取器默认**不装配**：真实 LLM 抽取器尚未接入，占位实现只会产出
-    // "看起来像认知记忆"的证据/提案。需要开发联调时显式设 HUB_COGNITIVE_EXTRACTOR=mock。
+    // 认知抽取器默认**不装配**。三种模式：
+    // - disabled：不构造 ChatCognitiveService，cognitive_chat_propose 明确不可用；
+    // - mock：占位实现，仅限开发；
+    // - llm：真实模型抽取，必须显式配置 HUB_LLM_ENDPOINT / HUB_LLM_MODEL。
     let cognitive_extractor_mode = common::CognitiveExtractorMode::parse(&cfg.cognitive_extractor)
         .map_err(|e| anyhow::anyhow!("HUB_COGNITIVE_EXTRACTOR 非法: {}", e))?;
-    let chat_cognitive: Option<Arc<ChatCognitiveService>> = match cognitive_extractor_mode {
-        common::CognitiveExtractorMode::Disabled => {
-            info!(
+    let extractor: Option<Arc<dyn mem_core::ChatCognitiveExtractor>> =
+        match cognitive_extractor_mode {
+            common::CognitiveExtractorMode::Disabled => {
+                info!(
                 mode = cognitive_extractor_mode.as_str(),
                 "认知抽取器未启用：cognitive_chat_propose 将返回 E_METHOD_NOT_FOUND，不写证据/提案"
             );
-            None
-        }
-        common::CognitiveExtractorMode::Mock => {
-            warn!(
-                mode = cognitive_extractor_mode.as_str(),
-                "认知抽取器使用 MockChatCognitiveExtractor（占位实现，仅限开发）：\
+                None
+            }
+            common::CognitiveExtractorMode::Mock => {
+                warn!(
+                    mode = cognitive_extractor_mode.as_str(),
+                    "认知抽取器使用 MockChatCognitiveExtractor（占位实现，仅限开发）：\
                  它会写入证据与认知提案，但不理解对话内容"
-            );
-            Some(Arc::new(
-                ChatCognitiveService::new(
-                    store.clone(),
-                    Arc::new(mem_core::testing::MockChatCognitiveExtractor::new()),
-                    CognitivePolicy {
-                        mode: CognitiveGovernanceMode::Manual,
-                        evidence_retention_days: cfg.evidence_retention_days,
-                        ..Default::default()
-                    },
-                )
-                .with_access(access.clone()),
-            ))
-        }
-    };
+                );
+                Some(Arc::new(
+                    mem_core::testing::MockChatCognitiveExtractor::new(),
+                ))
+            }
+            common::CognitiveExtractorMode::Llm => {
+                warn!(
+                    mode = cognitive_extractor_mode.as_str(),
+                    endpoint = cfg.llm_endpoint.as_deref().unwrap_or(""),
+                    "认知抽取器使用真实 LLM：会话正文将发往配置的端点"
+                );
+                Some(Arc::new(llm::LlmCognitiveExtractor::from_config(&cfg)?))
+            }
+        };
+    let chat_cognitive: Option<Arc<ChatCognitiveService>> = extractor.map(|extractor| {
+        Arc::new(
+            ChatCognitiveService::new(
+                store.clone(),
+                extractor,
+                CognitivePolicy {
+                    mode: CognitiveGovernanceMode::Manual,
+                    evidence_retention_days: cfg.evidence_retention_days,
+                    ..Default::default()
+                },
+            )
+            .with_access(access.clone()),
+        )
+    });
 
     let mut dispatcher = ToolDispatcher::new(
         memory_service,

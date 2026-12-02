@@ -153,3 +153,22 @@
 - **保留意见**：CJS 首次未初始化命名空间现在返回 `E_INSUFFICIENT_SCOPE`，这是
   fail-closed 的有意行为；若产品希望“首次返回空”，需要区分“未初始化”与“无权限”，
   属后续需求。
+
+
+## Dreaming 方案 P0 — 真实 LLM 抽取器（✅）
+
+**改了什么**
+- 新增 `crates/llm`：`LlmCognitiveExtractor`，OpenAI-compatible Chat Completions；
+  JSON 输出解析、候选上限、输入截断、错误不回显正文、API Key `SecretString`。
+- `crates/common/src/cognitive.rs`：`CognitiveExtractorMode` 增加 `llm`。
+- `crates/common/src/config.rs`：新增 LLM 配置字段与必填/范围校验；默认 `disabled`。
+- `crates/bins/mcp-server/src/main.rs`：`llm` 模式装配真实抽取器；三种模式统一构造。
+- `.env.example`：补 `HUB_LLM_*` 注释示例。
+- `README.md`、`docs/upgrade/CHAT_MEMORY.md`、权威实现表：更新抽取器状态。
+
+**验证**
+- `cargo test -p llm`：5 passed（正常/空/围栏/非法/500/上限）。
+- `cargo test -p common test_llm_extractor_config`：必填与读取通过。
+- `cargo test -p common --test env_example_contract`：配置清单通过。
+- `cargo check -p mcp-server` 通过；`cargo build --release --workspace` 通过。
+- 默认 `HUB_COGNITIVE_EXTRACTOR=disabled` 时行为不变；未改 DB/MCP 契约。

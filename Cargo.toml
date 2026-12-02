@@ -4,6 +4,7 @@ members = [
     "crates/common",
     "crates/mem-core",
     "crates/embed",
+    "crates/llm",
     "crates/store",
     "crates/retrieval",
     "crates/authz",
@@ -36,6 +37,7 @@ authors = ["Memory Hub Team"]
 common = { path = "crates/common" }
 mem-core = { path = "crates/mem-core" }
 embed = { path = "crates/embed" }
+llm = { path = "crates/llm" }
 store = { path = "crates/store" }
 retrieval = { path = "crates/retrieval" }
 consolidation = { path = "crates/consolidation" }
