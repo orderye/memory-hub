@@ -824,22 +824,25 @@ This section exists so nobody steps on a landmine, not to brag:
 | If you want to know | Read this |
 | :--- | :--- |
 | Documentation entry point, evolution history, suggested reading paths | [`docs/README.md`](docs/README.md) |
-| Overall system design specification and tool contracts | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
+| Overall system design (Historical v2.1; current tool contracts are in this README) | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
+| Axiomatic design analysis: FR/DP matrix, decoupling and constraints C1–C3 | [`docs/architecture/AXIOMATIC-DESIGN-FR-DM.md`](docs/architecture/AXIOMATIC-DESIGN-FR-DM.md) |
 | Cognitive upgrade master plan (P0–P5 requirements) | [`docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) |
 | The four-layer conversation memory model | [`docs/upgrade/CHAT_MEMORY.md`](docs/upgrade/CHAT_MEMORY.md) |
 | Experience memory and environment boundaries (lifecycle is governed by the asset doc) | [`docs/upgrade/WORKING_MEMORY.md`](docs/upgrade/WORKING_MEMORY.md) |
 | Experience-asset lifecycle, version history, agent collections and ACL semantics | [`docs/upgrade/ASSET_GOVERNANCE.md`](docs/upgrade/ASSET_GOVERNANCE.md) |
 | Personal Lite / Production Full deployment and mode switching | [`docs/upgrade/DEPLOYMENT_MODES.md`](docs/upgrade/DEPLOYMENT_MODES.md) |
-| Source audit and security baseline for the governance upgrade | [`docs/upgrade/GOVERNANCE_AUDIT.md`](docs/upgrade/GOVERNANCE_AUDIT.md) |
-| Governance release notes, migrations and rollback | [`docs/upgrade/GOVERNANCE_RELEASE.md`](docs/upgrade/GOVERNANCE_RELEASE.md) |
-| Taskbook and per-section completion report (Chinese) | [`docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) |
+| Source audit for the governance upgrade (Historical, baseline `92a809d`) | [`docs/upgrade/GOVERNANCE_AUDIT.md`](docs/upgrade/GOVERNANCE_AUDIT.md) |
+| Governance release notes, migrations and rollback (Historical) | [`docs/upgrade/GOVERNANCE_RELEASE.md`](docs/upgrade/GOVERNANCE_RELEASE.md) |
+| Taskbook and per-section completion report (Historical, Chinese) | [`docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) |
 | Code evolution chains and real diffs | [`docs/upgrade/CODING_MEMORY.md`](docs/upgrade/CODING_MEMORY.md) |
-| Retrieval evaluation, baselines and ablations | [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md) |
+| Retrieval evaluation methods and historical metrics (current gate: `eval_bench`) | [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md) |
 | Consolidation A/B modes (candidate discovery, merge gates, evaluation) | [`docs/upgrade/CONSOLIDATION_AB.md`](docs/upgrade/CONSOLIDATION_AB.md) |
 | PostgreSQL / pgvector maintenance (halfvec index, ef_search, observability and rebuilds) | [`docs/pg-maintenance-runbook.md`](docs/pg-maintenance-runbook.md) |
 | Dual-platform push flow (GitHub + CNB identity isolation and replay) | [`docs/upgrade/PUSH_PROCESS.md`](docs/upgrade/PUSH_PROCESS.md) |
-| Quality and security baselines | [`docs/upgrade/BASELINE.md`](docs/upgrade/BASELINE.md) |
-| Repository and build environment audit | [`docs/upgrade/REPOSITORY_AUDIT.md`](docs/upgrade/REPOSITORY_AUDIT.md) |
+| P0 quality and security baseline (Reference) | [`docs/upgrade/BASELINE.md`](docs/upgrade/BASELINE.md) |
+| Repository and build environment audit (Reference) | [`docs/upgrade/REPOSITORY_AUDIT.md`](docs/upgrade/REPOSITORY_AUDIT.md) |
+| Governance progress, ADRs, task pool and bug ledger | [`docs/governance/PROGRESS.md`](docs/governance/PROGRESS.md) · [`ADR.md`](docs/governance/ADR.md) · [`TASK_POOL.md`](docs/governance/TASK_POOL.md) |
+| Archived 2026-10 reliability reports (summary) | [`docs/archive/2026-10-reliability.md`](docs/archive/2026-10-reliability.md) |
 | Zero-intrusion integration plan for business systems | [`docs/创界山智能接入层实施方案.md`](docs/创界山智能接入层实施方案.md) |
 
 > **Document languages**: the documents under `docs/` are currently **Chinese-only**. This README is the one that ships in both

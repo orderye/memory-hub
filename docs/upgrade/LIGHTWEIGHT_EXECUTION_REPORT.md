@@ -12,7 +12,7 @@
 >   - 「本轮 0 迁移」→ 后续已新增 016/017/018 三个迁移。
 > - 当前有效文档：[`README.md`](../../README.md) · [`../backup-restore.md`](../backup-restore.md) · [`../pg-maintenance-runbook.md`](../pg-maintenance-runbook.md) · [`RELIABILITY_BASELINE_2026-10-29.md`](./RELIABILITY_BASELINE_2026-10-29.md)
 
-**任务书：** [`docs/ Memory Hub 轻量化升级完整执行任务书.md`](../../docs/%20Memory%20Hub%20轻量化升级完整执行任务书.md)
+**任务书：** [`Memory-Hub-轻量化升级完整执行任务书.md`](../Memory-Hub-轻量化升级完整执行任务书.md)
 **基线提交：** `3048efc`（`main`）→ 实施分支 `feat/lightweight-deployment`
 **实施方式：** 原地升级、分阶段提交、先审计后改码；**不推远端**（推 CNB 会触发生产部署，属发布决定）
 

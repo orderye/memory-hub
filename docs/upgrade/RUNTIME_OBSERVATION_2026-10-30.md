@@ -1,5 +1,7 @@
 # Lite / Production 运行态观察（2026-10-30）
 
+> **状态：历史证据 (Reference)** —— 2026-10-30 的运行态观察，定基于 `541a9d4` 构建产物。
+
 **机器**：阿里云 2 vCPU / 1 GB（原 2C/2GB 已注销，2C/1G 是本仓当前测试基线），Debian 12，
 PostgreSQL 15.19 + pgvector 0.8.7。
 **二进制**：CI Release 构建产物（commit `541a9d4` 起的 `memory-hub-binaries-*`，

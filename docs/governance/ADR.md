@@ -1,5 +1,7 @@
 # 架构熵治理 · 决策记录（ADR）
 
+> **状态：现行记录 (Active)** —— 决策按编号追加，不删除历史条目。
+
 > 每条只记录“为什么这样收敛”，以及可见影响、兼容与回滚。
 > 任务拆分见 [`TASK_POOL.md`](./TASK_POOL.md)，验证证据见 [`PROGRESS.md`](./PROGRESS.md)。
 
@@ -340,3 +342,23 @@
   4. `crates/llm/tests/real_model_eval.rs` 提供真实端点冒烟（`#[ignore]`，需显式 env）。
 - **影响**：工具数 43→45；迁移数 22→24；成本/反馈数据默认不进备份。
 - **机器把关**：上下文反馈/成本单测、PG roundtrip、缓存失效测试、真实模型 ignored 冒烟。
+
+## ADR-018 恢复校验按载荷版本分派；整合提案不进入快照
+
+- **日期**：2026-12-02
+- **批次**：公理设计分析落地
+- **背景**：`restore_inner` 把 v1–v6 的校验和全部重算再 OR，版本与算法可以脱钩：
+  测试里一个 v4 载荷写着 `version=6` 也能通过，说明“声明版本”没有被用来约束校验。
+  同时 `integration_proposals` 不在 `RestoreSnapshot` 内，但备份边界文档没写明这是有意还是遗漏。
+- **决策**：
+  1. 新增 `PayloadVersion`（V1–V6），`from_raw` 只接受 `1..=6`，`checksum_matches`
+     只按声明版本调用对应 `checksum_vN`；版本与算法不一致直接 fail closed；
+  2. 明确 `integration_proposals` 是瞬时派生态，不进入 v6 快照：`scan` 幂等可重建，
+     `dismiss` 的语义本来就是“后续扫描仍可再次提案”，恢复旧提案不会带来更强抑制。
+- **影响**：手工构造或历史遗留的“版本号与校验和算法不一致”快照会被拒绝；
+  合法 v1–v6 样本、现有 `BACKUP_PAYLOAD_VERSION=6` 与公开 API 均不变。
+- **兼容/回滚**：不改表结构、不改工具契约；回滚只需还原 `backup_service.rs` 的校验分派。
+- **机器把关**：`payload_version_dispatch_uses_only_declared_version`、
+  `payload_version_from_raw_rejects_unknown_versions`、
+  `test_v1_to_v4_historical_sample_restore_and_checksum_verification`、
+  `test_restore_rejects_unsupported_payload_version`。

@@ -1,5 +1,7 @@
 # 经验资产治理与 Agent 记忆集合
 
+> **状态：现行规范 (Active)** —— 经验资产与 Agent 记忆集合的权威行为说明。
+
 [![powered by KimiCode](../../.github/assets/kimi-badge.svg)](https://www.kimi.com/code)
 
 > 适用版本：迁移 `20261028000016` / `20261028000017` 之后。

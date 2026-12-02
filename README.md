@@ -455,7 +455,8 @@ $$\text{Score} = w_{sim}\cdot\text{语义相似} + w_{kw}\cdot\text{关键词命
 （`HUB_SCENE_MIN_SCORE_PROFILES="chat=0.70;working=0.60"`），或由调用方显式传 `min_score` 覆盖。
 
 > 阈值是在**伪向量**（纯词法）模态下标定的，换上真实嵌入模型后必须重新标定。
-> 标定曲线怎么跑，见 [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md)。
+> 标定方法见 [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md)（Historical）；当前门禁以
+> `crates/retrieval/tests/eval_bench.rs` 为准。
 
 ### 语义能力是否就绪，健康检查里说了算
 
@@ -507,7 +508,8 @@ Recall@1 68.15% / Recall@5 95.37% / Recall@10 97.22% / MRR@10 0.7989 / nDCG@10 0
 > 换上真实模型后该维度自动恢复参与），所以这些数字只证明"管道和词法排序没有回归"，
 > **不能当作语义能力结论**。基线文件里 `semantic_ready: false` 就是这个标记。
 > 接入真实嵌入模型后需要用 `HUB_EVAL_EMBED_*` 重跑并重新冻结基线。
-> 完整的口径、分层指标与消融结果见 [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md)。
+> 完整的方法、分层指标与消融结果见 [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md)（Historical）；
+> 当前门禁与指标口径以 `crates/retrieval/tests/eval_bench.rs` 为准。
 
 ### 门禁分三层：相对门禁不够用
 
@@ -838,23 +840,26 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
 | 文档总入口、演进史、阅读路径 | [`docs/README.md`](docs/README.md) |
 | **接需求先看**：同一业务概念的权威实现、机器检查与新增动作 | [`docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) |
 | Agent 工作规则（先查权威表、契约/推送/验证命令） | [`AGENTS.md`](AGENTS.md) |
-| 系统总体设计规格与工具契约 | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
+| 系统总体设计（Historical v2.1；当前工具合同见本 README 工具清单） | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
+| FR/DP 公理设计分析（下三角矩阵、约束 C1–C3） | [`docs/architecture/AXIOMATIC-DESIGN-FR-DM.md`](docs/architecture/AXIOMATIC-DESIGN-FR-DM.md) |
 | 认知升级总纲（P0–P5 实施要求） | [`docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) |
 | 对话记忆四层模型 | [`docs/upgrade/CHAT_MEMORY.md`](docs/upgrade/CHAT_MEMORY.md) |
 | 经验记忆与环境边界（生命周期以资产治理文档为准） | [`docs/upgrade/WORKING_MEMORY.md`](docs/upgrade/WORKING_MEMORY.md) |
 | 经验资产生命周期、版本历史、Agent 记忆集合与 ACL 语义 | [`docs/upgrade/ASSET_GOVERNANCE.md`](docs/upgrade/ASSET_GOVERNANCE.md) |
 | 个人轻量版 / 完整生产版双部署与模式切换 | [`docs/upgrade/DEPLOYMENT_MODES.md`](docs/upgrade/DEPLOYMENT_MODES.md) |
-| 治理升级的源码审计与安全基线 | [`docs/upgrade/GOVERNANCE_AUDIT.md`](docs/upgrade/GOVERNANCE_AUDIT.md) |
-| 治理升级发布说明、迁移与回滚 | [`docs/upgrade/GOVERNANCE_RELEASE.md`](docs/upgrade/GOVERNANCE_RELEASE.md) |
-| 本轮任务书原文与逐章完成情况 | [`docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) |
+| 治理升级的源码审计（Historical，基线 `92a809d`） | [`docs/upgrade/GOVERNANCE_AUDIT.md`](docs/upgrade/GOVERNANCE_AUDIT.md) |
+| 治理升级发布说明、迁移与回滚（Historical） | [`docs/upgrade/GOVERNANCE_RELEASE.md`](docs/upgrade/GOVERNANCE_RELEASE.md) |
+| 治理升级任务书回执（Historical，追溯用） | [`docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](docs/Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) |
 | 代码演进链与真实 Diff | [`docs/upgrade/CODING_MEMORY.md`](docs/upgrade/CODING_MEMORY.md) |
-| 检索评测、基线与消融 | [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md) |
+| 检索评测方法与历史指标（当前门禁：`eval_bench`） | [`docs/upgrade/EVALUATION.md`](docs/upgrade/EVALUATION.md) |
 | 记忆整合 A/B 双模式（候选发现、合并门槛、评测） | [`docs/upgrade/CONSOLIDATION_AB.md`](docs/upgrade/CONSOLIDATION_AB.md) |
 | PostgreSQL / pgvector 维护（halfvec 索引、ef_search、观测与重建） | [`docs/pg-maintenance-runbook.md`](docs/pg-maintenance-runbook.md) |
 | 备份与恢复（v6 载荷、三种模式、自动回滚边界） | [`docs/backup-restore.md`](docs/backup-restore.md) |
 | 双平台推送流程（GitHub + CNB 身份隔离与重放） | [`docs/upgrade/PUSH_PROCESS.md`](docs/upgrade/PUSH_PROCESS.md) |
-| 质量与安全基线 | [`docs/upgrade/BASELINE.md`](docs/upgrade/BASELINE.md) |
-| 仓库与构建环境审计 | [`docs/upgrade/REPOSITORY_AUDIT.md`](docs/upgrade/REPOSITORY_AUDIT.md) |
+| P0 质量与安全基线（Reference） | [`docs/upgrade/BASELINE.md`](docs/upgrade/BASELINE.md) |
+| 仓库与构建环境审计（Reference） | [`docs/upgrade/REPOSITORY_AUDIT.md`](docs/upgrade/REPOSITORY_AUDIT.md) |
+| 治理进度、ADR、任务池与 bug 账本 | [`docs/governance/PROGRESS.md`](docs/governance/PROGRESS.md) · [`ADR.md`](docs/governance/ADR.md) · [`TASK_POOL.md`](docs/governance/TASK_POOL.md) |
+| 2026-10 可靠性过程报告归档摘要 | [`docs/archive/2026-10-reliability.md`](docs/archive/2026-10-reliability.md) |
 | 业务系统零侵入接入方案 | [`docs/创界山智能接入层实施方案.md`](docs/创界山智能接入层实施方案.md) |
 
 > **文档语言**：`docs/` 下的专题文档目前**仅提供中文版**；本 README 提供中英双版本

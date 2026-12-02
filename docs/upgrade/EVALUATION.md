@@ -1,5 +1,10 @@
 # Memory Hub 检索评测与认知优化报告 (EVALUATION)
 
+> **历史快照（Historical）**：本文的指标口径（MRR@5、6 大测试集）已被
+> `crates/retrieval/tests/eval_bench.rs` 的 Recall@1/5/10、MRR@10、nDCG@10 取代。
+> 保留本文只用于追溯评测方法与当时结论；当前门禁与阈值以代码和
+> [`../README.md`](../README.md)「当前口径速查」为准。
+
 **阶段：** P5 — 检索优化与完整评测  
 **执行日期：** 2026-10-19  
 **执行角色：** Antigravity Agent  

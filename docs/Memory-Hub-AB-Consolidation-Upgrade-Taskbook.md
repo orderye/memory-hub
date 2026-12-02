@@ -1,5 +1,9 @@
 # Memory Hub A/B 双模式记忆整合升级任务书
 
+> **归档任务书（Historical）**：本文是 A/B 整合升级的原始任务书，不是当前开发指令。
+> 实际实现、默认模式与安全门槛以 [`upgrade/CONSOLIDATION_AB.md`](./upgrade/CONSOLIDATION_AB.md)
+> 与源码为准。
+
 > **任务类型：** Rust 现有项目增量升级  
 > **目标仓库：** https://cnb.cool/<CNB 组织>/memory-hub  
 > **基线：** 以执行任务时仓库 `main` 的真实 HEAD 为准；本任务书编写时公开页面显示最新提交为 `f367c78d`（2026-10-20，安全扫描与凭证检测修复）。执行 Agent 必须重新核对 HEAD，不得将此提交号当作永远有效的基线。  

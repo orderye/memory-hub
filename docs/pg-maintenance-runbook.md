@@ -1,5 +1,7 @@
 # PostgreSQL / pgvector 维护 runbook
 
+> **状态：现行规范 (Active)** —— 当前 PostgreSQL / pgvector 运维基线。
+
 适用部署：**2C/1GB** 小内存 VPS（本仓 2026-10-30 起的测试与部署基线；原 2C/2GB 实例已注销），
 `pgvector/pgvector:pg15`（生产实测 pgvector 0.8.7）。
 本文的耗时/锁数字来自 2026-10-30 的实测演练，见

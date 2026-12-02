@@ -1,5 +1,9 @@
 # 治理升级发布与回滚指南
 
+> **历史快照（Historical）**：本文对应 `92a809d` 之后的治理升级变更集（当时未提交）；
+> 该变更集已进入 `main`。保留本文用于追溯迁移与回滚步骤；当前发布流程以
+> [`PUSH_PROCESS.md`](./PUSH_PROCESS.md) 与 `docs/README.md`「当前口径速查」为准。
+
 [![powered by KimiCode](../../.github/assets/kimi-badge.svg)](https://www.kimi.com/code)
 
 > 对应代码基线：`main` @ `92a809d` 之后的治理升级变更集（未提交）。

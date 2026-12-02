@@ -1,5 +1,7 @@
 # Memory Hub Cognitive Memory Upgrade — Agent Execution Brief
 
+> **状态：现行规范 (Active)** —— P0–P5 认知升级总纲；实现进度见 `governance/PROGRESS.md`。
+
 **版本：** 1.0  
 **基线日期：** 2026-10-18  
 **目标仓库：** https://cnb.cool/<CNB 组织>/memory-hub  

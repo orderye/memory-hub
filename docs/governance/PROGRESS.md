@@ -1,8 +1,10 @@
 # 架构熵治理 · 进度
 
+> **状态：现行记录 (Active)** —— 7 批治理 + 后续增量的验证证据。
+
 - 基线提交：`d5aae1e`
-- 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 7/7）
+- 工作分支：`governance/architecture-entropy`（已合入 `main`）
+- 预算：7 批（7/7 已完成）；7 批之后的增量单列在文末
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -263,3 +265,48 @@
 - `cargo test --workspace`（反馈/成本/缓存失效/上下文）。
 - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
 - 真实模型冒烟未在本机执行（无真实端点）；CI 默认跳过，需显式 env + `--ignored`。
+
+## 后续治理（2026-12-02，7 批预算之外）
+
+### 公理设计分析（FR/DP 重划）（✅）
+
+**改了什么**
+- 新增 `docs/architecture/AXIOMATIC-DESIGN-FR-DM.md`（v2）：
+  - 13 条 FR / 13 条 DP 的核心设计矩阵，按依赖拓扑序为**下三角**（70/169 非零）；
+  - FR6 改为“检索满足过滤器的资产”，`valid_at`/`scene` 作为 DP6.1 过滤器链；
+  - FR7/FR8 改为“已注册资产类型集合的快照/恢复”，DP7 用资产注册表单点；
+  - 隔离/审计/降级的**质量边界**登记为约束 C1–C3，不额外占 FR 行。
+- 结论：文档章节顺序会得到右上元素（鉴权写在服务之后）；P1–P5 通过“注册/装饰”接入，
+  不再把核心矩阵推向右上耦合。
+
+### 恢复校验版本分派（ADR-018）（✅）
+
+**改了什么**
+- `crates/mem-core/src/backup_service.rs`：新增 `PayloadVersion`（V1–V6），
+  `from_raw` 只接受 `1..=6`，`checksum_matches` 只按声明版本调用对应 `checksum_vN`；
+  删除 v1–v6 全部重算再 OR。
+- `crates/mem-core/src/backup_service/tests.rs`：新增版本分派/未知版本测试；
+  修正一处“v4 载荷写 `version=6`”的历史测试（旧 OR 逻辑下会被误放行）。
+- `docs/backup-restore.md`：校验说明改为“按声明版本单一算法”；写明
+  `integration_proposals` 是瞬时派生态、不进入快照。
+
+**验证**
+- `cargo test -p mem-core`：134 lib + 11 asset_governance + 1 credential guard 全绿。
+- `cargo test --workspace`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo fmt --all -- --check` 全部通过。
+
+### 文档整理（✅）
+
+**改了什么**
+- 7 份零引用、同主题的 2026-10-29 可靠性过程报告合并为
+  `docs/archive/2026-10-reliability.md`，原文删除（git 历史可追溯）。
+- `docs/README.md`：新增治理/归档文档行；`upgrade/EVALUATION.md` 标为 Historical；
+  阅读路径改为“现行契约优先”；补文档四态与合并/删除规则。
+- 历史设计/任务书/审计/性能快照补状态横幅，避免被当作当前接口。
+
+### 待定
+
+| 项 | 现状 | 下一步 |
+|---|---|---|
+| 运行时 `AssetRegistry` | 当前用 `RestoreSnapshot` + `load_assets` 做编译期登记 | 若需要动态资产类型，再评估 `trait AssetCodec` 注册表 |
+| 原始 `memory_put` 是否接凭证闸门 | 仅认知候选/经验/代码 diff 三条路径拦截 | 需产品确认（见 TASK_POOL §四） |

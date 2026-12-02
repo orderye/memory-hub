@@ -1,5 +1,7 @@
 # 架构熵治理 · 发现的 bug
 
+> **状态：现行记录 (Active)** —— bug 以行为为单位，按编号追加。
+
 > 每条写清：影响谁、怎么复现、根因、怎么修、防回归。
 > 与任务池编号对应，但 bug 以行为为单位，不按文件。
 
@@ -80,3 +82,17 @@
 - **防回归**：`test_dual_search_propagates_error_instead_of_fake_empty`；
   跨账户隔离测试改为断言明确失败且不泄露数据。
 - **兼容性**：CJS 客户端在未初始化命名空间上会看到 `E_INSUFFICIENT_SCOPE`，需先写入/授权。
+
+## BUG-007 恢复校验把 v1–v6 全部重算再 OR，版本与算法可脱钩
+
+- **状态**：已修（ADR-018，2026-12-02）
+- **影响谁**：恢复历史/手工构造备份的运维与审计；声明版本与实际校验算法不一致时，
+  旧逻辑仍可能放行，无法从版本号判断实际使用的算法。
+- **复现**（修复前）：构造 `payload.version = 6` 但 `checksum = checksum_v4(...)` 的备份，
+  恢复会因 v4 命中而通过；`test_restore_counts_partial_failures_and_continues` 正是这种形态。
+- **根因**：`restore_inner` 逐个重算 `actual_v1..actual_v6` 再 OR，声明版本只用于范围检查。
+- **修复**：新增 `PayloadVersion`（V1–V6）；`from_raw` 只接受 `1..=6`；
+  `checksum_matches` 只调用声明版本对应的 `checksum_vN`。
+- **防回归**：`payload_version_dispatch_uses_only_declared_version`、
+  `payload_version_from_raw_rejects_unknown_versions`、v1–v4 历史样本恢复测试。
+- **兼容性**：合法 v1–v6 载荷行为不变；版本与算法不一致的载荷改为 fail closed。

@@ -2264,7 +2264,9 @@ async fn test_restore_counts_partial_failures_and_continues() {
     );
     let backup = BackupRecord {
         payload: serde_json::json!({
-            "version": BACKUP_PAYLOAD_VERSION,
+            // 载荷缺 memory_versions/experience_versions，必须声明为 v4；
+            // 版本与校验和算法不一致会被恢复侧的分派校验拒绝。
+            "version": 4,
             "namespace": ns,
             "entries": [entry],
             "evidences": [],
@@ -2779,4 +2781,43 @@ fn test_validate_target_namespaces_rejects_scope_keys() {
 #[allow(dead_code)]
 fn assert_embedder_object() {
     let _: Arc<dyn Embedder> = Arc::new(TestEmbedder::default());
+}
+
+/// 恢复时必须只按载荷声明的版本校验，不能让旧校验和“恰好”匹配新算法。
+#[test]
+fn payload_version_dispatch_uses_only_declared_version() {
+    let assets = SnapshotAssets {
+        entries: &[],
+        memory_versions: &[],
+        evidences: &[],
+        relations: &[],
+        tasks: &[],
+        experiences: &[],
+        experience_versions: &[],
+        task_experiences: &[],
+        coding_threads: &[],
+        coding_revisions: &[],
+    };
+    let v1 = DefaultBackupService::checksum_v1(&[]);
+    let v6 = DefaultBackupService::checksum_v6(&[], &[], &[], &[], &[], &[], &[], &[], &[], &[]);
+    assert_ne!(v1, v6, "v1/v6 对同一空载荷应产生不同校验和");
+
+    assert!(PayloadVersion::V1.checksum_matches(&assets, &v1));
+    assert!(!PayloadVersion::V1.checksum_matches(&assets, &v6));
+    assert!(PayloadVersion::V6.checksum_matches(&assets, &v6));
+    assert!(!PayloadVersion::V6.checksum_matches(&assets, &v1));
+}
+
+/// 版本号只接受当前支持的 1..=6；未知版本必须 fail closed。
+#[test]
+fn payload_version_from_raw_rejects_unknown_versions() {
+    assert_eq!(PayloadVersion::from_raw(1), Some(PayloadVersion::V1));
+    assert_eq!(PayloadVersion::from_raw(2), Some(PayloadVersion::V2));
+    assert_eq!(PayloadVersion::from_raw(3), Some(PayloadVersion::V3));
+    assert_eq!(PayloadVersion::from_raw(4), Some(PayloadVersion::V4));
+    assert_eq!(PayloadVersion::from_raw(5), Some(PayloadVersion::V5));
+    assert_eq!(PayloadVersion::from_raw(6), Some(PayloadVersion::V6));
+    assert_eq!(PayloadVersion::from_raw(0), None);
+    assert_eq!(PayloadVersion::from_raw(7), None);
+    assert_eq!(PayloadVersion::from_raw(u64::MAX), None);
 }

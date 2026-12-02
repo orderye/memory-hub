@@ -1,5 +1,7 @@
 # Memory Hub 认知记忆系统：Chat 认知记忆流规范 (P2)
 
+> **状态：现行规范 (Active)** —— Chat 认知流；实现见 `crates/mem-core/src/chat_cognitive_service.rs`。
+
 ## 1. 概述与核心目标
 
 Chat 认知记忆流（Chat Cognitive Memory Pipeline）为 Memory Hub 提供面向对话与会话场景的认知提炼与生命周期管理机制。

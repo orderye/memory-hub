@@ -9,10 +9,11 @@
 use crate::access::GrantChecker;
 use crate::account_scope::AccountScopedStore;
 use crate::domain::{
-    BackupRecord, BackupSummary, CodingRevision, CodingThread, MemoryEntry, MemoryEvidence,
-    MemoryExperience, MemoryRelation, MemoryTask, MemoryTaskExperience, MemoryVersion,
-    NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion, NewMemoryExperience,
-    NewMemoryRelation, NewMemoryTask, RestoreMode, RestoreReport, RestoreSnapshot, VersionChange,
+    BackupRecord, BackupSummary, CodingRevision, CodingThread, ExperienceVersion, MemoryEntry,
+    MemoryEvidence, MemoryExperience, MemoryRelation, MemoryTask, MemoryTaskExperience,
+    MemoryVersion, NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion,
+    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, RestoreMode, RestoreReport,
+    RestoreSnapshot, VersionChange,
 };
 use crate::infra::{
     AccessChecker, BackupStore, Clock, CodingStore, EvidenceStore, ExperienceStore, MemoryHubStore,
@@ -25,7 +26,10 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// 备份负载格式版本（v6 纳入记忆版本历史）
+/// 备份负载格式版本（v6 纳入记忆版本历史）。
+///
+/// 升版本时必须同时新增 `PayloadVersion` 变体与对应 `checksum_vN`；
+/// 恢复侧只按载荷声明的版本分派单一校验器，不做跨版本 OR。
 pub const BACKUP_PAYLOAD_VERSION: u32 = 6;
 
 /// 全量快照的保留命名空间标记（不对应任何真实命名空间，也不是授权对象）
@@ -66,6 +70,102 @@ pub trait BackupService: Send + Sync {
     async fn restore(&self, auth: &AuthCtx, req: RestoreRequest) -> Result<RestoreReport>;
     /// 执行保留策略（worker 定期调用；返回被删除的快照 ID）
     async fn prune(&self, keep: usize, retention_days: u32) -> Result<PruneReport>;
+}
+
+/// 备份载荷版本。恢复时按载荷声明的版本分派**单一**校验器：
+/// 不再把 v1–v6 全部重算一遍再 OR，避免“旧字节恰好匹配新算法”的歧义，
+/// 也把恢复分支从 O(版本数) 收敛为一次 match。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PayloadVersion {
+    V1,
+    V2,
+    V3,
+    V4,
+    V5,
+    V6,
+}
+
+impl PayloadVersion {
+    fn from_raw(raw: u64) -> Option<Self> {
+        match raw {
+            1 => Some(Self::V1),
+            2 => Some(Self::V2),
+            3 => Some(Self::V3),
+            4 => Some(Self::V4),
+            5 => Some(Self::V5),
+            6 => Some(Self::V6),
+            _ => None,
+        }
+    }
+
+    /// 只按声明版本重算校验和；`expected` 为快照记录里的 checksum。
+    fn checksum_matches(self, assets: &SnapshotAssets<'_>, expected: &str) -> bool {
+        let actual = match self {
+            Self::V1 => DefaultBackupService::checksum_v1(assets.entries),
+            Self::V2 => DefaultBackupService::checksum_v2(
+                assets.entries,
+                assets.evidences,
+                assets.relations,
+            ),
+            Self::V3 => DefaultBackupService::checksum_v3(
+                assets.entries,
+                assets.evidences,
+                assets.relations,
+                assets.tasks,
+                assets.experiences,
+                assets.task_experiences,
+            ),
+            Self::V4 => DefaultBackupService::checksum_v4(
+                assets.entries,
+                assets.evidences,
+                assets.relations,
+                assets.tasks,
+                assets.experiences,
+                assets.task_experiences,
+                assets.coding_threads,
+                assets.coding_revisions,
+            ),
+            Self::V5 => DefaultBackupService::checksum_v5(
+                assets.entries,
+                assets.evidences,
+                assets.relations,
+                assets.tasks,
+                assets.experiences,
+                assets.experience_versions,
+                assets.task_experiences,
+                assets.coding_threads,
+                assets.coding_revisions,
+            ),
+            Self::V6 => DefaultBackupService::checksum_v6(
+                assets.entries,
+                assets.memory_versions,
+                assets.evidences,
+                assets.relations,
+                assets.tasks,
+                assets.experiences,
+                assets.experience_versions,
+                assets.task_experiences,
+                assets.coding_threads,
+                assets.coding_revisions,
+            ),
+        };
+        actual == expected
+    }
+}
+
+/// 恢复时按引用聚合各资产切片：避免把 10 个 Vec 再移动一次，
+/// 也让“哪些资产参与校验”只有一处事实来源（`RestoreSnapshot`）。
+struct SnapshotAssets<'a> {
+    entries: &'a [MemoryEntry],
+    memory_versions: &'a [MemoryVersion],
+    evidences: &'a [MemoryEvidence],
+    relations: &'a [MemoryRelation],
+    tasks: &'a [MemoryTask],
+    experiences: &'a [MemoryExperience],
+    experience_versions: &'a [ExperienceVersion],
+    task_experiences: &'a [MemoryTaskExperience],
+    coding_threads: &'a [CodingThread],
+    coding_revisions: &'a [CodingRevision],
 }
 
 /// Merge 恢复的补偿账本：记录本次动过的东西，供致命失败时回滚。
@@ -868,14 +968,11 @@ impl DefaultBackupService {
             .get("version")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| HubError::Internal(anyhow::anyhow!("备份负载缺少有效版本号")))?;
-        if !(1..=u64::from(BACKUP_PAYLOAD_VERSION)).contains(&payload_version) {
-            return Err(HubError::Internal(anyhow::anyhow!(
-                "不支持的备份负载版本: {}",
-                payload_version
-            )));
-        }
+        let payload_version = PayloadVersion::from_raw(payload_version).ok_or_else(|| {
+            HubError::Internal(anyhow::anyhow!("不支持的备份负载版本: {}", payload_version))
+        })?;
 
-        // 完整性校验：重建校验和与写入时比对（兼容 v1–v6）
+        // 完整性校验：只按声明版本重算一次，避免 v1–v6 全量重算再 OR 的歧义。
         let entries = Self::entries_of(&backup)?;
         let memory_versions = Self::memory_versions_of(&backup)?;
         let evidences = Self::evidences_of(&backup)?;
@@ -887,58 +984,19 @@ impl DefaultBackupService {
         let coding_threads = Self::coding_threads_of(&backup)?;
         let coding_revisions = Self::coding_revisions_of(&backup)?;
 
-        let actual_v6 = Self::checksum_v6(
-            &entries,
-            &memory_versions,
-            &evidences,
-            &relations,
-            &tasks,
-            &experiences,
-            &experience_versions,
-            &task_experiences,
-            &coding_threads,
-            &coding_revisions,
-        );
-        // 旧备份的 checksum 不匹配 v6，会自然落到 v5–v1
-        let actual_v5 = Self::checksum_v5(
-            &entries,
-            &evidences,
-            &relations,
-            &tasks,
-            &experiences,
-            &experience_versions,
-            &task_experiences,
-            &coding_threads,
-            &coding_revisions,
-        );
-        let actual_v4 = Self::checksum_v4(
-            &entries,
-            &evidences,
-            &relations,
-            &tasks,
-            &experiences,
-            &task_experiences,
-            &coding_threads,
-            &coding_revisions,
-        );
-        let actual_v3 = Self::checksum_v3(
-            &entries,
-            &evidences,
-            &relations,
-            &tasks,
-            &experiences,
-            &task_experiences,
-        );
-        let actual_v2 = Self::checksum_v2(&entries, &evidences, &relations);
-        let actual_v1 = Self::checksum_v1(&entries);
-
-        let valid = backup.checksum == actual_v6
-            || backup.checksum == actual_v5
-            || backup.checksum == actual_v4
-            || backup.checksum == actual_v3
-            || backup.checksum == actual_v2
-            || backup.checksum == actual_v1;
-        if !valid {
+        let assets = SnapshotAssets {
+            entries: &entries,
+            memory_versions: &memory_versions,
+            evidences: &evidences,
+            relations: &relations,
+            tasks: &tasks,
+            experiences: &experiences,
+            experience_versions: &experience_versions,
+            task_experiences: &task_experiences,
+            coding_threads: &coding_threads,
+            coding_revisions: &coding_revisions,
+        };
+        if !payload_version.checksum_matches(&assets, &backup.checksum) {
             return Err(HubError::Internal(anyhow::anyhow!(
                 "备份校验和不匹配（内容可能已损坏）"
             )));

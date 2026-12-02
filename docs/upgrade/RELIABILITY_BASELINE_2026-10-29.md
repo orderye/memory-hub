@@ -1,5 +1,8 @@
 # Memory Hub 可靠性升级基线审计
 
+> **状态：历史证据 (Reference)** —— 2026-10-29 只读基线，定基于 `d35f033`；
+> 摘要与后续证据见 [`../archive/2026-10-reliability.md`](../archive/2026-10-reliability.md)。
+
 **审计阶段：** Stage 0（只读基线）
 **审计时间：** 2026-10-29 10:16–10:30 +08:00
 **目标工作树：** `/tmp/memory-hub-reliability`，分支 `reliability/productionization`

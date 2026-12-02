@@ -1,5 +1,7 @@
 # 权威实现表：做什么用哪个
 
+> **状态：现行规范 (Active)** —— 接需求先查本表；新增标准实现时同一提交更新。
+
 > **先查这张表，再写代码。**
 > 同一业务概念如果已有实现，必须调用/扩展它；不要新建第二份。
 > 表里的“机器检查”是 CI 会跑的测试；改实现时如果检查变红，先判断是契约变更还是回归。
@@ -36,7 +38,7 @@
 | 代码修订安全校验 | `mem-core/src/domain.rs`（`validate_coding_revision` / `validate_safe_relative_path`） | 不要只信客户端 diff | `domain` 安全测试 + `coding_memory_service` 测试 |
 | Agent 记忆集合解析 | `mem-core/src/collection_service.rs`（`resolve` / `resolve_for_agent`） | 不要在检索工具里直接读集合表 | `mem-core/tests/asset_governance.rs` |
 | 备份载荷 / 校验和 | `mem-core/src/backup_service.rs`：`load_assets`、`payload_of`、`checksum_v6`、`BACKUP_PAYLOAD_VERSION` | 不要另写“简化快照” | `backup_service` 测试 + `worker/backup_job.rs` v6 测试 |
-| 恢复 / replace 安全备份 | `mem-core/src/backup_service.rs`（`restore` / `restore_inner` / `snapshots_for_replace`） | 不要绕过服务直接删表重建 | `backup_service/tests.rs` + PG 恢复矩阵 |
+| 恢复 / replace 安全备份 | `mem-core/src/backup_service.rs`（`restore` / `restore_inner` / `snapshots_for_replace` / `PayloadVersion`） | 不要绕过服务直接删表重建；不要再用 v1–v6 全量重算再 OR | `backup_service/tests.rs` + PG 恢复矩阵；`payload_version_*` 测试 |
 | 备份多命名空间合并 | `mem-core/src/domain.rs`（`RestoreSnapshot::append`） | 不要在 create 里抄 10 段循环 | 新增字段会编译失败 |
 | 全量快照的实体清单 | `backup_service::load_assets` | 不要在 `create` / `system_snapshot` 各列一份 | 编译期字段解构 + 备份测试 |
 | MCP 工具定义 / scope | `mcp/src/schema.rs`（`ToolDefinition.required_scope: common::Scope`） | 不要再写字符串 scope 或第二份工具清单 | `tool_schema_contract`（黄金快照 + schema↔dispatch↔scope） |

@@ -1,5 +1,7 @@
 # 双部署模式：个人轻量版与完整生产版
 
+> **状态：现行规范 (Active)** —— 两种部署形态的当前实现与默认值。
+
 [![powered by KimiCode](../../.github/assets/kimi-badge.svg)](https://www.kimi.com/code)
 
 > 本文描述**当前实现**的两种部署形态。默认值永远是 `production`：升级不改变既有实例行为，

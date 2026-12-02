@@ -1,8 +1,11 @@
 # Memory Hub 轻量化升级 · 性能基线（LIGHTWEIGHT_BASELINE）
 
+> **性能快照（Reference）**：定基于 `3048efc`，只代表当时的二进制与机器；
+> 当前性能以重新运行 `scripts/lightweight_probe.py` 为准。
+
 **阶段：** P0.4 性能基线 + P1/P2 优化前后对比
 **基线提交：** `3048efc`（分支 `main`），优化在分支 `feat/lightweight-deployment`
-**测量工具：** [`scripts/lightweight_probe.py`](../scripts/lightweight_probe.py)（可复现，见 §7）
+**测量工具：** [`scripts/lightweight_probe.py`](../../scripts/lightweight_probe.py)（可复现，见 §7）
 
 ---
 

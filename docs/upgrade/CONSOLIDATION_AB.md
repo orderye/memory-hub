@@ -1,5 +1,7 @@
 # 记忆整合 A/B 双模式升级（CONSOLIDATION AB）
 
+> **状态：现行规范 (Active)** —— 默认 `rules` 模式与自动合并门槛以此为准。
+
 > 任务书：`docs/Memory-Hub-AB-Consolidation-Upgrade-Taskbook.md`
 > 实施基线：`main` @ `9d7fae270ec000cb0f900bb7084553b97127ed19`
 > 说明：任务书编写时记录的 HEAD（`f367c78d`）已过期，本文档以实施时的真实 HEAD 为准。

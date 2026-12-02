@@ -1,13 +1,17 @@
 # 架构熵治理 · 任务池
 
-> 基线：`d5aae1e`（2026-12-02）· 工作分支：`governance/architecture-entropy`
-> 预算：最多 7 批 · 排序口径：热点程度 × 份数 × 各份走样程度 ÷ 风险
+> **状态：现行记录 (Active)** —— 7 批已完成；新增事项见 §六。
+
+> 基线：`d5aae1e`（2026-12-02）· 工作分支：`governance/architecture-entropy`（已合入 `main`）
+> 预算：最多 7 批（已完成 7/7）· 7 批之后的增量见 §六 · 排序口径：热点程度 × 份数 × 各份走样程度 ÷ 风险
 > 进度与验证证据见 [`PROGRESS.md`](./PROGRESS.md)，决策见 [`ADR.md`](./ADR.md)。
+> **口径提示**：§二 的“现有份数”是 7 批开工时的摸底；当前 workspace 15 个 crate、
+> 45 个 MCP 工具、24 个迁移。
 
 ## 一、摸底结论
 
 - **业务**：多 Agent 共享的长期记忆服务（存取、备份、整合、Chat/Working/Coding 认知记忆）。
-- **技术栈**：Rust workspace（14 个 crate）+ PostgreSQL 15/pgvector + axum + 单页 Vite 控制台。
+- **技术栈**：Rust workspace（15 个成员：12 个库 + 3 个服务入口）+ PostgreSQL 15/pgvector + axum + 单页 Vite 控制台。
 - **模块关系**：`bins/*` → `mcp` / `auth-web` / `worker` → `mem-core` → `store` / `retrieval` / `embed` / `consolidation` / `common`。
 - **现有测试**：`cargo test --workspace` 基线全绿；PG 集成测试在 CI 的独立 job 中运行；MCP 工具契约有黄金快照。
 - **上线流程**：GitHub CI（fmt/clippy/test/PG/依赖审计）→ CNB 生产镜像 → SSH 部署；PR 与 main 走同一质量门禁。
@@ -56,3 +60,16 @@
 - 前 15 项完成；或
 - 连续 3 批既未发现 bug、也未消除走样重复；或
 - 7 批预算用完。
+
+> §六 是 7 批预算之外的增量，不受本停止条件约束。
+
+## 六、7 批之后追加（2026-12-02，不计入原预算）
+
+| # | 项 | 处置 | 状态 |
+|---|---|---|---|
+| 16 | 恢复校验的版本与算法可脱钩（v4 载荷写 v6 版本也能通过） | 新增 `PayloadVersion` 单一分派；版本/算法不一致 fail closed | ✅ ADR-018 |
+| 17 | FR/DP 边界：检索被后置证据/场景改写、备份随资产扩列 | 公理设计分析 v2：FR6 过滤器管道、FR7/8 资产注册表、C1–C3 | ✅ 文档 + 矩阵 |
+| 18 | 过期/孤儿文档：7 份可靠性过程报告零引用且互相重叠 | 合并为 `docs/archive/2026-10-reliability.md`，原文删除（git 可追溯） | ✅ 归档 |
+| 19 | 文档阅读路径仍以历史设计文档为首选 | `docs/README.md` 改为现行契约优先；历史文档补状态横幅 | ✅ 对齐 |
+| 20 | 运行时 `AssetRegistry`（动态资产类型） | 当前用 `RestoreSnapshot` + `load_assets` 编译期登记；动态注册表待评估 | ⏸ 待定 |
+| 21 | 原始 `memory_put` 是否也拒绝凭证 | 需产品确认（见 §四） | ⏸ 待定 |

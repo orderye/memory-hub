@@ -24,18 +24,24 @@
 | **演进方案** | [`architecture/AGENT-MEMORY-DREAMING-PLAN.md`](./architecture/AGENT-MEMORY-DREAMING-PLAN.md) | 基于 Anthropic Agent Memory 四层模型（Transcripts / Notes / Representations / Injected Context）与 Dreaming 的 Memory Hub 升级方案 | 架构师 / 产品 / Agent 执行者 | **方案 (Proposal)** |
 | **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
 | **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 45 个，见根目录 README 的工具清单 |
+| **公理设计分析** | [`architecture/AXIOMATIC-DESIGN-FR-DM.md`](./architecture/AXIOMATIC-DESIGN-FR-DM.md) | 13 条 FR 与 DP 的设计矩阵、下三角判定、约束 C1–C3、P1–P5 的“注册/装饰”扩展口径 | 架构师 / 审计者 | **现行分析 (Active)** |
 | **认知升级总纲** | [`Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](./Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) | 认知升级任务总纲：不可变证据链、时间有效性、Chat/Working/Coding 三大子系统、场景自适应检索实施规范 | 架构师 / Agent 执行者 | **现行规范 (Active)** |
-| **治理审计** | [`upgrade/GOVERNANCE_AUDIT.md`](./upgrade/GOVERNANCE_AUDIT.md) | 知识资产治理升级 P0 基线：工程拓扑、迁移清单、能力三分类（已有/缺失/不确定）、必须保持的契约 | 架构师 / 审计者 | **现行规范 (Active)** |
+| **治理进度** | [`governance/PROGRESS.md`](./governance/PROGRESS.md) | 架构熵治理 7 批完成记录 + Dreaming P0–P3 + 后续治理：每批改了什么、验证证据、故意违规验证 | 全体 / 审计者 | **现行记录 (Active)** |
+| **决策记录** | [`governance/ADR.md`](./governance/ADR.md) | ADR-001…018：为什么这样收敛、可见影响、兼容与回滚、机器把关 | 架构师 / 开发者 | **现行规范 (Active)** |
+| **任务与 bug** | [`governance/TASK_POOL.md`](./governance/TASK_POOL.md) · [`BUGS.md`](./governance/BUGS.md) · [`COMPARISON.md`](./governance/COMPARISON.md) | 任务池、bug 账本、治理前后对比；含“记录但不做”和“需要人决定”的边界 | Agent 执行者 / 审计者 | **现行记录 (Active)** |
+| **历史归档** | [`archive/README.md`](./archive/README.md) · [`archive/2026-10-reliability.md`](./archive/2026-10-reliability.md) | 已合并的历史过程报告摘要：2026-10 可靠性生产化（PG 实证、恢复回滚、迁移 015/018、安全审计、embedding 边界） | 审计者 / 追溯者 | **归档 (Historical)** |
+| **可靠性证据** | [`upgrade/RELIABILITY_BASELINE_2026-10-29.md`](./upgrade/RELIABILITY_BASELINE_2026-10-29.md) · [`upgrade/RUNTIME_OBSERVATION_2026-10-30.md`](./upgrade/RUNTIME_OBSERVATION_2026-10-30.md) · [`upgrade/MIGRATION_015_DRILL_2026-10-30.md`](./upgrade/MIGRATION_015_DRILL_2026-10-30.md) · [`upgrade/COGNITIVE_SCHEDULING_AUDIT.md`](./upgrade/COGNITIVE_SCHEDULING_AUDIT.md) | 2026-10 可靠性专项留存证据：只读基线、2C/1G 运行态、迁移 015 大表演练、认知任务调度核实；摘要见 `archive/2026-10-reliability.md` | 审计者 / 运维 | **历史证据 (Reference)** |
+| **治理审计** | [`upgrade/GOVERNANCE_AUDIT.md`](./upgrade/GOVERNANCE_AUDIT.md) | 知识资产治理升级 P0 基线：工程拓扑、迁移清单、能力三分类（已有/缺失/不确定）、必须保持的契约 | 架构师 / 审计者 | **历史快照 (Historical)** —— 定基于 `92a809d`；当前实现见 ASSET_GOVERNANCE 与源码 |
 | **资产治理** | [`upgrade/ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md) | 经验资产（Skill）生命周期：字段映射、状态机与验证门槛、版本历史、检索权重、Agent 记忆集合与 ACL 语义 | Agent 开发者 / 审计者 | **现行规范 (Active)** |
 | **双部署** | [`upgrade/DEPLOYMENT_MODES.md`](./upgrade/DEPLOYMENT_MODES.md) | 个人轻量版 / 完整生产版：组件矩阵、启动、升级降级、模式切换、备份范围与验证状态 | 运维人员 | **现行规范 (Active)** |
-| **发布与回滚** | [`upgrade/GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) | 治理升级发布说明：文件级变更、迁移与下行 SQL、测试报告、兼容性、回滚步骤、遗留问题 | 全体 | **现行规范 (Active)** |
-| **任务书回执** | [`Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](./Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) | 任务书原文（章节结构保留）＋ 逐章完成情况、证据、未执行项与遗留问题清单 | 全体 | **现行规范 (Active)** |
+| **发布与回滚** | [`upgrade/GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) | 治理升级发布说明：文件级变更、迁移与下行 SQL、测试报告、兼容性、回滚步骤、遗留问题 | 全体 | **历史快照 (Historical)** —— 变更集已进入 `main`；当前发布流程见 `PUSH_PROCESS.md` |
+| **任务书回执** | [`Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md`](./Memory-Hub-认知记忆与知识资产治理升级-任务书与完成情况.md) | 任务书原文（章节结构保留）＋ 逐章完成情况、证据、未执行项与遗留问题清单 | 全体 | **归档任务书 (Historical)** —— 用于追溯范围与验收口径 |
 | **工程审计** | [`upgrade/REPOSITORY_AUDIT.md`](./upgrade/REPOSITORY_AUDIT.md) | 仓库代码审计：工程拓扑、空格路径构建约束、依赖特性分析、安全基线盘点 | 运维人员 / 开发者 | **归档报告 (Reference)** |
 | **质量基线** | [`upgrade/BASELINE.md`](./upgrade/BASELINE.md) | P0 基线验证：跨账户沙箱隔离断言、授权撤销立即生效、安全备份恢复与幂等性测试 | 测试与安全人员 | **归档报告 (Reference)** |
 | **认知子系统** | [`upgrade/CHAT_MEMORY.md`](./upgrade/CHAT_MEMORY.md) | P2 Chat 对话认知流：事实/摘要/偏好/意图四层模型、证据存根、事实演化与版本封堵 | Agent 开发者 / 算法工程师 | **现行规范 (Active)** |
 | **认知子系统** | [`upgrade/WORKING_MEMORY.md`](./upgrade/WORKING_MEMORY.md) | P3 Working 经验记忆：任务事实与通用经验解耦、环境边界感知 (`boundary_envs`)、反馈衰减机制 | 自动化 Agent 开发者 | **现行规范 (Active)** —— 生命周期与版本细节见 `ASSET_GOVERNANCE.md` |
 | **认知子系统** | [`upgrade/CODING_MEMORY.md`](./upgrade/CODING_MEMORY.md) | P4 Coding 代码演进链：真实 Git Diff 捕获、SHA-256 幂等、隐私凭证过滤、Thread 与 Revision 模型 | 代码 Agent / 辅助开发工具 | **现行规范 (Active)** |
-| **评测报告** | [`upgrade/EVALUATION.md`](./upgrade/EVALUATION.md) | P5 检索优化与基准评测：**Bench v2（480 文档 / 600 查询，Recall@K / MRR@10 / nDCG@10）**、域外拒绝门禁、业务正确性门禁、阈值标定曲线 | 搜索与评测工程师 | **现行规范 (Active)** |
+| **评测报告** | [`upgrade/EVALUATION.md`](./upgrade/EVALUATION.md) | P5 检索优化与基准评测：Bench v2（480 文档 / 600 查询）、域外拒绝门禁、阈值标定方法 | 搜索与评测工程师 | **历史快照 (Historical)** —— 指标口径已由 `crates/retrieval/tests/eval_bench.rs` 的 Recall@1/5/10、MRR@10、nDCG@10 取代；本文只保留方法与结论 |
 | **整合升级** | [`upgrade/CONSOLIDATION_AB.md`](./upgrade/CONSOLIDATION_AB.md) | 记忆整合 A/B 双模式：候选发现（纯本地规则 / 向量辅助）、关系分类与自动合并安全门槛、溯源字段、整合专属评测 | 架构师 / 开发者 / 审计者 | **现行规范 (Active)** |
 | **发布流程** | [`upgrade/PUSH_PROCESS.md`](./upgrade/PUSH_PROCESS.md) | 双平台（GitHub + CNB）推送规范：身份隔离、patch-id 口径重放、凭证自检、发版与故障排查 | 运维人员 / 贡献者 | **现行规范 (Active)** |
 | **运维手册** | [`pg-maintenance-runbook.md`](./pg-maintenance-runbook.md) | PostgreSQL / pgvector 维护：halfvec 半精度部分索引（迁移 015）、`hnsw.ef_search` / `iterative_scan` 调参、索引重建（CONCURRENTLY）与死元组 / 膨胀观测 | 运维人员 / 开发者 | **现行规范 (Active)** |
@@ -73,6 +79,10 @@
 | 证据写入 | "原封不动保存" | **写入前脱敏 + 最小化 + 到期清理**；"不可变"指写入后不可悄悄改写 | `crates/mem-core/src/redaction.rs` |
 | 整合候选发现 | 默认按向量相似度查重 | **默认 `HUB_CONSOLIDATION_MODE=rules`（纯本地规则整合，embedding 调用恒为 0）**；`hybrid` 需显式开启，且**只有原文/规范化后完全相同**的记忆才允许自动合并 | `docs/upgrade/CONSOLIDATION_AB.md` |
 | 向量索引 | pgvector HNSW（fp32 全量列索引 `idx_memories_embedding`） | **halfvec 半精度 + 部分索引** `idx_memories_embedding_hf`（`status in ('active', 'archived')`）；查询侧 `embedding::halfvec(1024) <=>` 与索引表达式逐字一致；会话参数内置 `hnsw.ef_search=100` | 迁移 `20261027000015` + `docs/pg-maintenance-runbook.md` |
+| 恢复校验 | v1–v6 全部重算再 OR | **按载荷声明的版本分派单一 `checksum_vN`**；版本与算法不一致 fail closed；v7 及未知版本拒绝 | `crates/mem-core/src/backup_service.rs::PayloadVersion` + ADR-018 |
+| 整合提案备份 | 未说明 | **`integration_proposals` 是瞬时派生态，不进入快照**；恢复后 `scan` 幂等重建；`dismiss` 不构成永久抑制 | `docs/backup-restore.md`「瞬时派生态」 |
+| FR/DP 设计口径 | 无 | **13 条 FR / 13 条 DP 的下三角矩阵**；FR6 为过滤器管道、FR7/FR8 为资产注册表；隔离/审计/降级的质量边界为 C1–C3 | `docs/architecture/AXIOMATIC-DESIGN-FR-DM.md` |
+| 文档生命周期 | 历史快照与现行规范混放 | **Active / Historical / Reference / Archive 四态**；过期过程报告合并进 `docs/archive/`，原文删除但 git 可追溯 | `docs/archive/README.md` §规则 |
 
 > 旧文档保留是为了看清演进脉络，不是当前接口契约。**接口与验收以根目录 README 与本表为准。**
 
@@ -184,20 +194,20 @@ graph LR
     Path1 -->|核心开发 / 架构设计| DevPath[开发者路径]
     Path1 -->|部署运维 / 安全审计| OpsPath[运维与审计路径]
     
-    UserPath --> U1["1. 查看主目录 README.md (快速开始与 MCP 工具)"]
-    U1 --> U2["2. 阅读设计-多智能体长期记忆服务.md (工具与授权)"]
+    UserPath --> U1["1. 主目录 README.md (快速开始与 45 个 MCP 工具)"]
+    U1 --> U2["2. 现行契约：AUTHORITATIVE_IMPLEMENTATIONS + backup-restore"]
     U2 --> U3["3. 按需阅读 CHAT / WORKING / CODING 规范"]
     U3 --> U4["4. 资产治理：ASSET_GOVERNANCE.md"]
 
-    DevPath --> D1["1. 阅读设计-多智能体长期记忆服务.md (领域模型)"]
-    D1 --> D2["2. 阅读 Memory_Hub_Cognitive_Upgrade_Agent_Brief.md (演进设计)"]
-    D2 --> D3["3. 研读 upgrade 目录下的专业规范与评测用例"]
-    D3 --> D4["4. 阅读 ASSET_GOVERNANCE.md 与 GOVERNANCE_RELEASE.md"]
-    
-    OpsPath --> O1["1. 查阅 upgrade/REPOSITORY_AUDIT.md (环境与特性约束)"]
-    O1 --> O2["2. 查看 upgrade/BASELINE.md 与 EVALUATION.md (基线与评测)"]
-    O2 --> O3["3. 按 DEPLOYMENT_MODES.md 配置轻量或生产部署"]
-    O3 --> O4["4. 按 GOVERNANCE_RELEASE.md 升级、迁移与回滚"]
+    DevPath --> D1["1. 先查 AUTHORITATIVE_IMPLEMENTATIONS (唯一实现与机器检查)"]
+    D1 --> D2["2. 设计背景：设计文档 (Historical) + 公理设计分析"]
+    D2 --> D3["3. 研读 upgrade 专业规范与 eval_bench / consolidation_eval"]
+    D3 --> D4["4. 决策与进度：governance/ADR + PROGRESS"]
+
+    OpsPath --> O1["1. backup-restore + pg-maintenance-runbook (现行操作)"]
+    O1 --> O2["2. 按 DEPLOYMENT_MODES.md 配置轻量或生产部署"]
+    O2 --> O3["3. 按 GOVERNANCE_RELEASE.md 升级、迁移与回滚"]
+    O3 --> O4["4. 追溯 2026-10 可靠性证据：archive/2026-10-reliability"]
 ```
 
 ---
@@ -209,3 +219,5 @@ graph LR
 3. **安全与隔离纪律**：任何涉及账户、鉴权和记忆隔离的修改，必须确保满足 Fail-Closed 原则并在 `upgrade/BASELINE.md` 中进行回归记录；
 4. **能力变更同步**：新增/修改 MCP 工具或状态机时，必须同时更新根目录 README 的工具清单、`upgrade/ASSET_GOVERNANCE.md` 与本目录的「当前口径速查」，并刷新 `crates/mcp/tests/data/tool_schemas.golden.json`；
 5. **快照与现行分开**：`LIGHTWEIGHT_*`、`REPOSITORY_AUDIT.md`、`CODE_REVIEW.md` 等是**带基线的历史快照**，引用前先看其“定基于”的 commit；不要把它们当作当前接口契约。
+6. **文档四态**：每份文档开头必须能判断是 **Active（现行）/ Historical（历史）/ Reference（参考快照）/ Archive（已合并归档）**；新增文档在上表登记状态，状态变化时同步更新本表。
+7. **合并/删除规则**：同主题的过期过程报告先合并为一份带基线、CI run、结论与未解决项的摘要，放入 `docs/archive/`；原文删除，并在 [`archive/README.md`](./archive/README.md) 登记来源与 `git log` 找回方式。活跃规范、ADR、进度、任务池不归档。

@@ -1,5 +1,9 @@
 # Memory Hub 认知记忆与知识资产治理升级 · 任务书与完成情况
 
+> **归档任务书（Historical）**：本文保留任务书原文与当时回执，用于追溯范围与验收口径；
+> 当前实现以 [`upgrade/ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md)、
+> [`upgrade/GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) 和源码为准。
+
 > **文档性质**：任务书原文（保留章节结构与强制性要求）＋ 执行回执（逐章标注完成情况与证据）。
 > **代码基线**：`main` @ `92a809d`（开工时工作区干净）；本次变更集未提交。
 > **配套文档**：[`GOVERNANCE_AUDIT.md`](./upgrade/GOVERNANCE_AUDIT.md)、[`ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md)、[`DEPLOYMENT_MODES.md`](./upgrade/DEPLOYMENT_MODES.md)、[`GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md)。

@@ -1,5 +1,9 @@
 # Memory Hub 全量代码审校报告（2026-10）
 
+> **历史快照（Reference）**：审查基线为 2026-10 的工作区 HEAD，部分 P0–P3 问题已在
+> 后续批次修复；不要按本文行号直接改代码。当前实现与机器检查以
+> [`../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) 为准。
+
 > **审查范围**：全部 15 个 crate、约 5.4 万行 Rust 源码（store / retrieval / embed / mem-core / consolidation / worker / auth-core / auth-web / authz / mcp / common / bins 三入口），外加数据库迁移脚本与 CI 配置。
 > **审查方法**：三路并行深度审查（存储与检索层、领域核心与整合层、认证与 Web/MCP 协议层），重点文件逐行阅读，反模式全仓扫描（unsafe / unwrap / 锁跨 await / format! 拼 SQL / secret 打印）。
 > **审查基线**：主分支当前 HEAD；README「已知限制」中自述的问题均已复核确认。

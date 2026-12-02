@@ -1,5 +1,8 @@
 # Memory Hub 基线测试与安全回归报告 (BASELINE)
 
+> **历史快照（Reference）**：基线为 2026-10-18 的 P0 阶段；测试数量、迁移数与工具数
+> 已随后续升级变化。当前质量门禁以 `cargo test --workspace` 与 CI 为准。
+
 **阶段：** P0 — 基线测试与安全回归  
 **执行日期：** 2026-10-18  
 **执行角色：** Antigravity Agent  

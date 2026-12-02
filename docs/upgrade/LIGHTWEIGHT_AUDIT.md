@@ -1,5 +1,9 @@
 # Memory Hub 轻量化部署审计报告（LIGHTWEIGHT_AUDIT）
 
+> **历史快照（Reference）**：定基于 `3048efc`（2026-10-21），其后迁移、索引、工具数均已变化。
+> 当前部署形态见 [`DEPLOYMENT_MODES.md`](./DEPLOYMENT_MODES.md)，当前口径见
+> [`../README.md`](../README.md)「当前口径速查」。
+
 **审计日期：** 2026-10-21  
 **审计对象：** 当前检出工作区 `/Volumes/WD Drive/项目/记忆中枢`  
 **审计基线：** 分支 `feat/lightweight-deployment`，HEAD `3048efc75688c5c6cc1ceb0e06891587b2f3f1cf`  
