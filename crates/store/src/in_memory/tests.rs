@@ -888,11 +888,15 @@ async fn test_dream_transcript_buffer_and_runs() {
     let sessions = store.list_dream_sessions(ns, None, 10).await.unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].turn_count, 2);
-    assert!(store
-        .list_dream_sessions(ns, Some(sessions[0].last_turn_at), 10)
-        .await
-        .unwrap()
-        .is_empty());
+    // 游标边界必须包含同一时间戳的会话（否则批次边界会永久跳过）
+    assert_eq!(
+        store
+            .list_dream_sessions(ns, Some(sessions[0].last_turn_at), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     let run = DreamRun {
         id: Uuid::new_v4(),

@@ -93,7 +93,7 @@ impl DreamTranscriptStore for PostgresHubStore {
                    source_agent, occurred_at, expires_at, created_at
             from dream_transcripts
             where namespace = $1 and session_id = $2
-            order by turn_index asc, created_at asc
+            order by occurred_at asc, created_at asc, turn_index asc
             "#,
         )
         .bind(namespace)
@@ -119,7 +119,7 @@ impl DreamTranscriptStore for PostgresHubStore {
             from dream_transcripts
             where namespace = $1
             group by session_id
-            having ($2::timestamptz is null or max(occurred_at) > $2)
+            having ($2::timestamptz is null or max(occurred_at) >= $2)
             order by max(occurred_at) asc, session_id asc
             limit $3
             "#,

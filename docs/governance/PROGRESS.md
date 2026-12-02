@@ -200,3 +200,5 @@
 - `cargo test -p common`（Dreaming 配置校验）。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
   `cargo test --workspace`、`cargo build --release --workspace` 全部通过。
+- 独立审查修正：status 输出脱敏、transcript 回放排序、去掉 `unwrap_or_default` 吞错、
+  游标 `>=` 边界、过期缓冲过滤；补失败不推进游标测试。

@@ -598,7 +598,7 @@ HUB_EMBED_MODEL=bge-m3
 
 ## 七、MCP 工具清单（40 个）
 
-`memory_*` 20 个是基础盘（含 2 个 Dreaming 工具），`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理。
+`memory_*` 18 个基础盘 + 2 个 Dreaming 工具 = 20 个，`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理；共 40 个。
 
 ### 1. 基础存取（4 个）
 

@@ -49,10 +49,13 @@ impl mem_core::DreamTranscriptStore for InMemoryHubStore {
             .filter(|t| t.namespace == namespace && t.session_id == session_id)
             .cloned()
             .collect();
+        // 同一 session 可能被多次 `cognitive_chat_propose` 追加，每轮 turn_index
+        // 都从 0 开始；按真实发生时间 + 写入时间排序，避免 0a/0b/1a/1b 交错。
         out.sort_by(|a, b| {
-            a.turn_index
-                .cmp(&b.turn_index)
+            a.occurred_at
+                .cmp(&b.occurred_at)
                 .then(a.created_at.cmp(&b.created_at))
+                .then(a.turn_index.cmp(&b.turn_index))
         });
         Ok(out)
     }
@@ -85,7 +88,7 @@ impl mem_core::DreamTranscriptStore for InMemoryHubStore {
         let mut out: Vec<DreamSessionSummary> = by_session
             .into_iter()
             .filter(|(_, (_, last, _))| match after {
-                Some(a) => *last > a,
+                Some(a) => *last >= a,
                 None => true,
             })
             .map(

@@ -251,3 +251,15 @@
   如需删表：`drop table dream_runs; drop table dream_transcripts;`（迁移账本需按项目流程处理）。
 - **机器把关**：store 内存测试、PG ignored roundtrip、`DreamingService` 幂等测试、
   `DreamJob` 测试、MCP schema/README/黄金快照测试。
+
+### ADR-014 审查修正（同日）
+
+- `memory_dream_status` 也把 `DreamRun.namespace` 映射为用户可见名，避免泄露 `{account_uuid}/{ns}`。
+- transcript 回放排序改为 `occurred_at → created_at → turn_index`：同一 session 多次
+  `cognitive_chat_propose` 会各自从 0 编号，不能只按 `turn_index` 排。
+- `DreamingService` 不再用 `unwrap_or_default()` 吞提案/记忆读取错误；存储故障上抛。
+- 会话游标查询改为 `>=`：同一时间戳的会话不会被批次边界永久跳过；代价是最后一轮会
+  重新扫描并幂等跳过。
+- 回放前按 `expires_at > now` 过滤尚未清理的过期缓冲。
+- 已知限制：P1 遇到首个抽取失败会停止本轮以保留游标重试（head-of-line）；失败会写
+  `dream_runs(Failed)`，P2 再引入失败重试表/退避。

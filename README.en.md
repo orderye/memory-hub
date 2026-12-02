@@ -594,7 +594,7 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 
 ## 7. The MCP tool surface (40 tools)
 
-20 `memory_*` tools are the base (including 2 Dreaming tools); 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance.
+18 base `memory_*` tools + 2 Dreaming tools = 20; 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance; 40 total.
 
 ### 1. Basic storage (4)
 

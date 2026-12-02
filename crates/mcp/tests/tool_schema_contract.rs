@@ -99,7 +99,7 @@ fn test_snapshot_covers_all_tools_and_keeps_base_tools() {
     assert_eq!(
         current["tool_count"],
         json!(40),
-        "工具总数应为 18 个基础 + 20 个认知/治理 + 2 个 Dreaming 工具"
+        "工具总数应为 18 个基础 + 15 个认知 + 5 个集合治理 + 2 个 Dreaming 工具"
     );
 
     let names: Vec<&str> = current["tools"]

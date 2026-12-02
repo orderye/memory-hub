@@ -1956,7 +1956,8 @@ async fn test_dreaming_replay_creates_proposals_and_is_idempotent() {
     // 游标推进后同一会话不再重复回放
     let run2 = service.run_namespace("acct/ns", now, false).await.unwrap();
     assert_eq!(run2.proposals_created, 0);
-    assert_eq!(run2.sessions_scanned, 0);
+    // 游标用 >= 保证同一时间戳的会话不被永久跳过；该会话会被扫描但幂等跳过
+    assert_eq!(run2.sessions_scanned, 1);
     assert_eq!(
         store
             .list_cognitive_proposals(
@@ -2029,4 +2030,43 @@ async fn test_chat_cognitive_writes_transcript_buffer_when_enabled() {
         rows[0].content
     );
     assert_eq!(rows[0].role, ChatRole::User);
+}
+
+/// P1：模型失败时不写提案、不推进游标，并落一条 Failed 运行记录。
+#[tokio::test]
+async fn test_dreaming_failure_does_not_advance_cursor() {
+    use mem_core::testing::MockChatCognitiveExtractor;
+    use mem_core::{
+        ChatRole, DreamRunStatus, DreamRunStore, DreamTranscriptStore, NewDreamTranscript,
+    };
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let now = chrono::Utc::now();
+    store
+        .append_dream_transcript(&NewDreamTranscript {
+            id: None,
+            namespace: "acct/fail".into(),
+            session_id: "s-fail".into(),
+            turn_index: 0,
+            role: ChatRole::User,
+            content: "这段会话会失败".into(),
+            content_hash: "hf".into(),
+            source_agent: "agent-a".into(),
+            occurred_at: now,
+            expires_at: now + chrono::Duration::days(1),
+        })
+        .await
+        .unwrap();
+    let extractor = Arc::new(MockChatCognitiveExtractor::new().with_failure("timeout"));
+    let service = mem_core::DreamingService::new(store.clone(), extractor, "propose", 10, 10, 90);
+    let run = service
+        .run_namespace("acct/fail", now, false)
+        .await
+        .unwrap();
+    assert_eq!(run.status, DreamRunStatus::Failed);
+    assert!(run.cursor_after.is_none());
+    assert_eq!(run.proposals_created, 0);
+    let last = store.last_dream_run("acct/fail").await.unwrap().unwrap();
+    assert_eq!(last.status, DreamRunStatus::Failed);
+    assert!(last.cursor_after.is_none());
 }

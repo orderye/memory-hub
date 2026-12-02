@@ -69,7 +69,16 @@ impl ToolDispatcher {
             ));
         };
         match service.list_runs(&internal, req.limit.clamp(1, 20)).await {
-            Ok(runs) => ToolCallResult::success(json!({ "runs": runs })),
+            Ok(runs) => ToolCallResult::success(json!({
+                "runs": runs
+                    .into_iter()
+                    .map(|mut r| {
+                        // 输出用户可见命名空间，不泄露内部账户前缀
+                        r.namespace = req.namespace.clone();
+                        r
+                    })
+                    .collect::<Vec<_>>()
+            })),
             Err(e) => ToolCallResult::error(&e),
         }
     }

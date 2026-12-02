@@ -129,11 +129,7 @@ impl DreamingService {
         }
 
         let visible_ns = visible_namespace(namespace);
-        let all_proposals = self
-            .store
-            .list_cognitive_proposals(namespace, None)
-            .await
-            .unwrap_or_default();
+        let all_proposals = self.store.list_cognitive_proposals(namespace, None).await?;
         let mut seen: std::collections::HashSet<(String, MemoryScene)> = all_proposals
             .iter()
             .map(|p| (p.candidate.content.trim().to_string(), p.candidate.scene))
@@ -144,15 +140,17 @@ impl DreamingService {
         let existing = self
             .store
             .all_in_namespace_limited(namespace, false, 256)
-            .await
-            .unwrap_or_default();
+            .await?;
 
         for session in &sessions {
             run.sessions_scanned += 1;
-            let transcripts = self
+            let transcripts: Vec<_> = self
                 .store
                 .list_dream_transcripts(namespace, &session.session_id)
-                .await?;
+                .await?
+                .into_iter()
+                .filter(|t| t.expires_at > now)
+                .collect();
             if transcripts.is_empty() {
                 continue;
             }
