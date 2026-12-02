@@ -104,72 +104,25 @@ fn rules() -> &'static Vec<Rule> {
             kind,
         };
 
-        vec![
-            // ===== 私钥块（整块替换，含 BEGIN/END 之间的全部内容）=====
-            mk(
-                r"(?is)-----BEGIN[A-Z ]*PRIVATE KEY-----.*?-----END[A-Z ]*PRIVATE KEY-----",
-                None,
-                RedactionKind::PrivateKey,
-            ),
-            // ===== 通用凭证 =====
-            // 上下文字符（^ 或非标识符字符）在捕获组之外，只替换值本身
+        // 厂商形态**唯一来源**：`credential::CREDENTIAL_PATTERNS`。
+        // 写入闸门与脱敏共用同一清单，新增厂商只改一处。
+        let mut rules: Vec<Rule> = crate::credential::CREDENTIAL_PATTERNS
+            .iter()
+            .map(|p| Rule {
+                re: Regex::new(p.pattern).expect("脱敏规则必须是合法正则"),
+                group: p.group,
+                kind: match p.kind {
+                    crate::credential::CredentialKind::Credential => RedactionKind::Credential,
+                    crate::credential::CredentialKind::PrivateKey => RedactionKind::PrivateKey,
+                },
+            })
+            .collect();
 
-            // OpenAI / 兼容厂商 sk-…、rk-…、pk-…
-            mk(
-                r"(?:^|[^A-Za-z0-9_])((?:sk|rk|pk)-[A-Za-z0-9_\-]{16,})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // GitHub token（ghp_/gho_/ghu_/ghs_/ghr_/github_pat_）
-            mk(
-                r"(?:^|[^A-Za-z0-9_])((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            mk(
-                r"(?:^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{20,})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // GitLab token
-            mk(
-                r"(?:^|[^A-Za-z0-9_])(glpat-[A-Za-z0-9_\-]{16,})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // Slack token
-            mk(
-                r"(?:^|[^A-Za-z0-9_])(xox[baprs]-[A-Za-z0-9\-]{10,})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // AWS Access Key ID
-            mk(
-                r"(?:^|[^A-Za-z0-9_])((?:AKIA|ASIA)[0-9A-Z]{16})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // Google API Key
-            mk(
-                r"(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_\-]{35})",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // JWT
-            mk(
-                r"(?:^|[^A-Za-z0-9_])(eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)",
-                Some(1),
-                RedactionKind::Credential,
-            ),
-            // Authorization 头：保留 "Bearer" 关键字，只替换令牌
+        rules.extend([
+            // Authorization 头：保留 "Bearer" 关键字，只替换令牌。
+            // 脱敏阈值（12）比写入闸门（20）宽松：证据保留场景宁可多抹一点。
             mk(
                 r"(?i)(?:^|[^A-Za-z0-9_])((?:bearer|basic)\s+)([A-Za-z0-9._\-+/=]{12,})",
-                Some(2),
-                RedactionKind::Credential,
-            ),
-            // 带口令的连接串：只替换口令部分，保留 scheme://user 与 @host
-            mk(
-                r"([A-Za-z][A-Za-z0-9+.\-]*://[^\s:/@]+:)([^\s:/@]+)(@[^\s]+)",
                 Some(2),
                 RedactionKind::Credential,
             ),
@@ -192,7 +145,8 @@ fn rules() -> &'static Vec<Rule> {
                 Some(1),
                 RedactionKind::PersonalData,
             ),
-        ]
+        ]);
+        rules
     })
 }
 

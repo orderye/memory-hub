@@ -24,6 +24,7 @@ pub mod chat_cognitive_service;
 pub mod cjk;
 pub mod coding_memory_service;
 pub mod collection_service;
+pub mod credential;
 pub mod domain;
 pub mod fingerprint;
 pub mod infra;

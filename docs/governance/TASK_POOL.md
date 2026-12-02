@@ -1,0 +1,52 @@
+# 架构熵治理 · 任务池
+
+> 基线：`d5aae1e`（2026-12-02）· 工作分支：`governance/architecture-entropy`
+> 预算：最多 7 批 · 排序口径：热点程度 × 份数 × 各份走样程度 ÷ 风险
+> 进度与验证证据见 [`PROGRESS.md`](./PROGRESS.md)，决策见 [`ADR.md`](./ADR.md)。
+
+## 一、摸底结论
+
+- **业务**：多 Agent 共享的长期记忆服务（存取、备份、整合、Chat/Working/Coding 认知记忆）。
+- **技术栈**：Rust workspace（14 个 crate）+ PostgreSQL 15/pgvector + axum + 单页 Vite 控制台。
+- **模块关系**：`bins/*` → `mcp` / `auth-web` / `worker` → `mem-core` → `store` / `retrieval` / `embed` / `consolidation` / `common`。
+- **现有测试**：`cargo test --workspace` 基线全绿；PG 集成测试在 CI 的独立 job 中运行；MCP 工具契约有黄金快照。
+- **上线流程**：GitHub CI（fmt/clippy/test/PG/依赖审计）→ CNB 生产镜像 → SSH 部署；PR 与 main 走同一质量门禁。
+- **不可动约束**：MCP 对外工具名与参数（黄金快照）、数据库迁移与表结构、OAuth 2.1 契约、双远程推送身份隔离。
+- **热点（近 60 天改动）**：`mem-core/{infra,chat_cognitive_service,backup_service,domain,account_scope}`、`store/postgres`、`mcp/{tools,schema,transport}`、`common/config`、`retrieval/hybrid`。
+- **已出过事故/反复修的地方**：备份载荷版本与恢复补偿、迁移 015 索引、双后端语义分叉、限流与令牌清理、MCP 工具契约。
+
+## 二、前 15 项（按优先级）
+
+| # | 概念 | 现有份数 / 走样 | 风险 | 处置 | 状态 |
+|---|---|---|---|---|---|
+| 1 | “什么文本像真实凭证” | 2 份：`domain::contains_sensitive_credentials` 与 `redaction::rules`；脱敏侧有 Google Key / JWT / 连接串口令，写入闸门没有 | 高（敏感内容可落库） | 收敛到 `mem_core::credential`，两侧共用；补双向测试 | ✅ 批次 1 |
+| 2 | MCP 工具所需 scope | 字符串 `required_scope` → `match` 映射；未知字符串 `continue` = 不校验（fail-open） | 高（拼错即失守） | 改为 `common::Scope` 强类型；加 schema↔dispatch↔scope 三方一致性测试 | ✅ 批次 2 |
+| 3 | 内存后端向量近邻语义 | 内存用点积、维度不符静默跳过；PG 用余弦距离、维度不符报错 | 高（测试验不出生产排序/错误） | 内存改用 `cosine_similarity`，维度不符返回 `InvalidArgument`；补契约测试 | ✅ 批次 3 |
+| 4 | 内存后端过期归档 | 先快照再逐条回写，快照与回写之间的并发 `revise` 会被覆盖 | 中高（丢更新） | 单次写锁内完成“判定 + 归档”，锁外只写版本历史 | ✅ 批次 3 |
+| 5 | 检索范围解析与扇出 | `memory_search` / `working_experience_search` 各一份“namespace XOR collection、显式 fail-closed、集合扇出 skip” | 中高（授权语义分叉） | 抽 `SearchScope`，统一解析与拒绝策略 | ✅ 批次 4 |
+| 6 | 命名空间 ACL 前置校验 | `memory` / `working` / `chat` / `coding` 四个服务各写一份 scope + `AccessChecker` 检查 | 高（漏一个就是越权） | 抽 `AuthGate`，四服务共用 | ✅ 批次 4 |
+| 7 | 领域枚举取值 | `MemoryKind::all()` 已存在但无人使用；MCP schema 另抄 `KIND_ENUM` 与 9 处字面量 | 中高（加枚举值必漏 schema） | 枚举补 `all()/as_str()`，schema 由领域枚举生成；加契约测试 | ✅ 批次 5 |
+| 8 | CJS 双路召回失败语义 | 两路都报错时返回成功空数组，权限/存储故障被吞成“没有记忆” | 中高（误导 Agent） | 仅“命名空间未初始化”降级，其余错误透传；补测试 | ✅ 批次 6 |
+| 9 | 全量备份实体收集 | `create()` 里 10 段相同循环，每段重复 `list_namespaces()` | 中（加实体必漏一处） | 抽 `collect_all` 单次扫描；保留 v6 载荷逐字节契约 | ✅ 批次 6 |
+| 10 | MCP 工具参数解析样板 | 37 份 `from_value + InvalidArgument("参数不符合 X schema")` | 中（新增工具靠手抄） | 抽 `parse_args`；加源码级防回归测试 | ✅ 批次 6 |
+| 11 | 工具契约三方一致性 | 黄金快照只锁 schema，不校验 dispatch/scope 是否覆盖同一组工具 | 中高（新工具漏分发） | 增加 schema 名单 ↔ dispatch 名单 ↔ scope 表断言 | ✅ 批次 2 |
+| 12 | README 工具表 | 38 个工具的 name/scope 手写在 README；`mcp/src/lib.rs` 仍写“28 个” | 中（Agent 照文档接错） | README 表与 schema 做机器比对；修 stale 注释 | ✅ 批次 7 |
+| 13 | `.env.example` 配置清单 | 6 个 `from_env` 读取的变量缺失；无清单校验 | 中（运维/Agent 找不到开关） | 补齐并加“代码读取 ↔ 示例文件”测试 | ✅ 批次 7 |
+| 14 | 过期口径文案 | `worker/backup_job.rs` 仍写 v4 载荷；部分归档文档写旧工具数 | 低中（误导维护者） | 统一为 v6 / 38；归档文档标注基线 | ✅ 批次 7 |
+| 15 | Agent 入口与权威实现表 | 无 `AGENTS.md`；标准实现散落在各 crate 注释 | 中（新 Agent 另写一份） | 新增权威实现表 + `AGENTS.md` 指针；做 3 个新会话实测 | ✅ 批次 7 |
+
+## 三、记录但不做（两份且未走样 / 语义不同）
+
+| 项 | 结论 | 原因 |
+|---|---|---|
+| `tokenize_for_fts` / `tokenize_query_for_fts` | 保留两份薄封装 | 共用 `push_cjk_tokens`，差异只在“查询单字是否发 1-gram”；合并会引入布尔参数，复杂度不降 |
+| `MemoryService::require_*` 与 `AuthGate` | 批次 4 后 `require_*` 委托 `AuthGate` | 保留方法名以稳定内部调用点 |
+| `retrieval/tests` 的 `TestStore` | 保留 | 只实现检索所需的最小 trait，与通用 `TestHubStore` 目的不同 |
+| 备份 `checksum_v6` / `payload_of` | 保留 | 两个函数分别负责“校验”与“组装”，签名相同但语义不同；合并会让恢复侧复用写入侧逻辑，反而耦合 |
+| CJS `AutoClassifier` 关键词 | 保留 | 是生态适配层的外部协议启发式，不是领域 `MemoryKind` 的权威分类 |
+
+## 四、停止条件
+
+- 前 15 项完成；或
+- 连续 3 批既未发现 bug、也未消除走样重复；或
+- 7 批预算用完。

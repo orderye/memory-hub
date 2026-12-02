@@ -851,22 +851,23 @@ pub struct ExperienceCandidate {
 ///
 /// 精确模式匹配而非裸子串：纯子串会把 "task-"/"risk-"/"desk-" 里的 "sk-"、
 /// 配置讨论里的 "password=" 一律误杀——本函数是候选校验、经验校验、diff 校验
-/// 三道闸门的共用底座，误杀即整条拒收。判定规则：
-/// - 厂商 token 前缀（sk-、ghp_、xoxb- 等）：前缀在词边界上且后跟 ≥16 个 token 字符；
-/// - AWS Access Key ID：AKIA/ASIA + 16 位大写字母数字；
-/// - 私钥块头：`-----BEGIN xxx PRIVATE KEY-----`（原裸子串匹配，无误报，保留）；
-/// - 赋值类（password=、api_key: 等）：键 + `=`/`:` + ≥8 个非空白字符（空值/超短值不拦）；
-/// - Bearer 凭证：`bearer` 后跟 ≥20 个 token 字符（"bearer token 用法"不拦）。
+/// 三道闸门的共用底座，误杀即整条拒收。
+///
+/// **厂商形态唯一维护在 [`crate::credential::CREDENTIAL_PATTERNS`]**：
+/// 此前这里另抄一份厂商前缀，脱敏侧新增 Google API Key / JWT / 连接串口令后
+/// 这里没有同步，导致同一段内容"脱敏后能保存、写入时不拒绝"。
+/// 本函数只额外保留两条**本闸门特有**的策略：
+/// - 私钥块**头**即拒绝（脱敏侧要拿到完整块才能整块替换，不能只删头）；
+/// - 赋值类与 Bearer 的长度阈值（拒绝写入比脱敏替换更严格）。
 pub fn contains_sensitive_credentials(text: &str) -> bool {
+    if crate::credential::contains_credential(text) {
+        return true;
+    }
     static SENSITIVE: std::sync::OnceLock<regex::RegexSet> = std::sync::OnceLock::new();
     SENSITIVE
         .get_or_init(|| {
             regex::RegexSet::new([
-                // 厂商 token 前缀：左侧须为词边界（"task-1" 的 "sk-" 前是字母 a，不算）
-                r"(?i)(?:^|[^A-Za-z0-9_])(?:sk-|sk_live_|sk_test_|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xoxb-|xoxp-|xoxa-|xoxr-|xoxe-|xoxs-)[A-Za-z0-9_-]{16,}",
-                // AWS Access Key ID（真实密钥全大写，不做大小写放宽以免误伤普通词）
-                r"(?:^|[^A-Za-z0-9_])(?:AKIA|ASIA)[0-9A-Z]{16}",
-                // 私钥块头
+                // 私钥块头（完整块匹配在 credential 模块；这里只要出现头就拒绝）
                 r"(?i)-----begin[a-z ]*private key-----",
                 // 赋值类：键 + =/: + ≥8 个非空白字符
                 r"(?i)(?:password|passwd|api_key|apikey|access_token|secret_key|client_secret|aws_secret_access_key|aws_access_key_id)[ \t]*[:=][ \t]*[^\s]{8,}",
