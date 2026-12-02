@@ -21,6 +21,7 @@
 
 | 类别 | 文档名称 | 核心主题与范围 | 适用对象 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
+| **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
 | **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 38 个，见根目录 README 的工具清单 |
 | **认知升级总纲** | [`Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](./Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) | 认知升级任务总纲：不可变证据链、时间有效性、Chat/Working/Coding 三大子系统、场景自适应检索实施规范 | 架构师 / Agent 执行者 | **现行规范 (Active)** |
 | **治理审计** | [`upgrade/GOVERNANCE_AUDIT.md`](./upgrade/GOVERNANCE_AUDIT.md) | 知识资产治理升级 P0 基线：工程拓扑、迁移清单、能力三分类（已有/缺失/不确定）、必须保持的契约 | 架构师 / 审计者 | **现行规范 (Active)** |

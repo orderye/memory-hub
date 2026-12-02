@@ -817,6 +817,8 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
 | 想了解 | 看这个 |
 | :--- | :--- |
 | 文档总入口、演进史、阅读路径 | [`docs/README.md`](docs/README.md) |
+| **接需求先看**：同一业务概念的权威实现、机器检查与新增动作 | [`docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) |
+| Agent 工作规则（先查权威表、契约/推送/验证命令） | [`AGENTS.md`](AGENTS.md) |
 | 系统总体设计规格与工具契约 | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
 | 认知升级总纲（P0–P5 实施要求） | [`docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) |
 | 对话记忆四层模型 | [`docs/upgrade/CHAT_MEMORY.md`](docs/upgrade/CHAT_MEMORY.md) |

@@ -453,12 +453,6 @@ impl DefaultBackupService {
         Ok(Some(record))
     }
 
-    /// 系统级 v4 快照构建：定时备份作业（worker）不经 AuthCtx、无请求账户，
-    /// 按存储层内部命名空间键（`{account}/{namespace}`）解析出归属账户，
-    /// 经 `AccountScopedStore` 收集全部实体。由此产出的载荷与 `create` 手工备份
-    /// 同构（实体为用户可见命名空间名），可原样走服务层 restore；校验和复用
-    /// v4 算法。无账户前缀的裸命名空间（生产不应出现；测试/遗留数据）退化为
-    /// 原始存储直读，保持与旧 v1 定时快照一致的可见性边界。
     /// 读取一个命名空间内的全部资产。
     ///
     /// 这是备份实体清单的**唯一维护点**：新增实体类型时只改这里
@@ -480,6 +474,12 @@ impl DefaultBackupService {
         })
     }
 
+    /// 系统级 v6 快照构建：定时备份作业（worker）不经 AuthCtx、无请求账户，
+    /// 按存储层内部命名空间键（`{account}/{namespace}`）解析出归属账户，
+    /// 经 `AccountScopedStore` 收集全部实体。由此产出的载荷与 `create` 手工备份
+    /// 同构（实体为用户可见命名空间名），可原样走服务层 restore；校验和复用
+    /// v6 算法。无账户前缀的裸命名空间（生产不应出现；测试/遗留数据）退化为
+    /// 原始存储直读，保持与旧 v1 定时快照一致的可见性边界。
     pub async fn system_snapshot(
         store: &Arc<dyn MemoryHubStore>,
         namespace: &str,

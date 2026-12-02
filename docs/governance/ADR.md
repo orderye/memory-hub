@@ -165,3 +165,34 @@
 - **影响**：错误码与措辞不变；新增工具只改一处。
 - **机器把关**：`test_tool_handlers_use_shared_invalid_args_helper` 扫描 `src/tools/*.rs`，
   发现 `参数不符合` 字面量即失败（定义处 `mod.rs` 除外）。
+
+## ADR-011 建立 Agent 入口与权威实现表
+
+- **日期**：2026-12-02
+- **批次**：7
+- **背景**：标准实现散落在各 crate 注释与历史文档里；新 Agent 接需求时最容易
+  “再写一份”。仓库已有 `GEMINI.md`（推送/构建细则），但缺一个“先查什么”的入口。
+- **决策**：
+  1. 新增 [`docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md)：
+     按业务概念列唯一实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作；
+  2. 新增根 [`AGENTS.md`](../../AGENTS.md)：最短路径 + 硬规则 + 本地验证命令，
+     指向权威实现表、`docs/README.md` 当前口径与 `GEMINI.md`；
+  3. `README.md` / `docs/README.md` 导航加入该表。
+- **Deletion Test**：不新建第二套文档体系；权威表是索引，具体规则仍在代码与既有文档。
+- **机器把关**：3 个新会话实测（见 PROGRESS 批次 7）；文档与 schema 的一致性由
+  `test_readme_tool_table_matches_schema` 与 `env_example_contract` 持续检查。
+
+## ADR-012 README 工具表与 `.env.example` 纳入机器检查
+
+- **日期**：2026-12-02
+- **批次**：7
+- **背景**：README 的 38 个工具 name/scope 是手写的；`.env.example` 与
+  `AppConfig::from_env` 也没有清单校验。代码改了文档没改，Agent 会照旧文档接错。
+- **决策**：
+  1. `tool_schema_contract` 解析中英 README 的工具表，与 schema 逐项比对；
+  2. `common/tests/env_example_contract.rs` 扫描 `config.rs` 中所有环境变量字面量，
+     要求 `.env.example` 有生效行或 `# KEY=` 注释示例；
+  3. 补上 `HUB_COGNITIVE_EXTRACTOR` 的示例。
+- **影响**：文档维护成本变为 CI 失败；`.env.example` 只是补可发现性，不改变默认值。
+- **机器把关**：故意改错 README 的 `memory_search` scope、删掉 `HUB_COGNITIVE_EXTRACTOR`
+  示例，两处测试都会失败。

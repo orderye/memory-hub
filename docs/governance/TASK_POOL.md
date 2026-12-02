@@ -31,7 +31,7 @@
 | 10 | MCP 工具参数解析样板 | 37 份 `from_value + InvalidArgument("参数不符合 X schema")` | 中（新增工具靠手抄） | 抽 `parse_args`；加源码级防回归测试 | ✅ 批次 6 |
 | 11 | 工具契约三方一致性 | 黄金快照只锁 schema，不校验 dispatch/scope 是否覆盖同一组工具 | 中高（新工具漏分发） | 增加 schema 名单 ↔ dispatch 名单 ↔ scope 表断言 | ✅ 批次 2 |
 | 12 | README 工具表 | 38 个工具的 name/scope 手写在 README；`mcp/src/lib.rs` 仍写“28 个” | 中（Agent 照文档接错） | README 表与 schema 做机器比对；修 stale 注释 | ✅ 批次 7 |
-| 13 | `.env.example` 配置清单 | 6 个 `from_env` 读取的变量缺失；无清单校验 | 中（运维/Agent 找不到开关） | 补齐并加“代码读取 ↔ 示例文件”测试 | ✅ 批次 7 |
+| 13 | `.env.example` 配置清单 | 6 个 `from_env` 读取的变量无生效行（其中 5 个有注释示例、`HUB_COGNITIVE_EXTRACTOR` 完全缺失）；无清单校验 | 中（运维/Agent 找不到开关） | 补齐并加“代码读取 ↔ 示例文件”测试 | ✅ 批次 7 |
 | 14 | 过期口径文案 | `worker/backup_job.rs` 仍写 v4 载荷；部分归档文档写旧工具数 | 低中（误导维护者） | 统一为 v6 / 38；归档文档标注基线 | ✅ 批次 7 |
 | 15 | Agent 入口与权威实现表 | 无 `AGENTS.md`；标准实现散落在各 crate 注释 | 中（新 Agent 另写一份） | 新增权威实现表 + `AGENTS.md` 指针；做 3 个新会话实测 | ✅ 批次 7 |
 

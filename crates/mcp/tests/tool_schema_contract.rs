@@ -270,3 +270,87 @@ fn test_schema_enums_are_generated_from_domain_enums() {
         )
     );
 }
+
+/// README（中英两版）的工具清单必须与 schema 完全一致（名称 + scope）。
+///
+/// 黄金快照只锁代码内契约；文档是 Agent 实际阅读的入口，
+/// 两个方向任一漂移都会让调用方接错工具或申请错 scope。
+#[test]
+fn test_readme_tool_table_matches_schema() {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    let schema: BTreeMap<String, String> = mcp::get_tool_definitions()
+        .iter()
+        .map(|d| (d.name.to_string(), d.required_scope.as_str().to_string()))
+        .collect();
+
+    for (file, start, end) in [
+        ("README.md", "## 七、MCP 工具清单", "## 八、"),
+        ("README.en.md", "## 7. The MCP tool surface", "## 8."),
+    ] {
+        let readme = std::fs::read_to_string(root.join(file))
+            .unwrap_or_else(|e| panic!("读取 {file} 失败: {e}"));
+        let section = readme
+            .split(start)
+            .nth(1)
+            .and_then(|s| s.split(end).next())
+            .unwrap_or_else(|| panic!("{file} 缺少工具清单章节 {start}"));
+
+        let mut documented = BTreeMap::new();
+        for line in section.lines() {
+            let Some(rest) = line.strip_prefix("| `") else {
+                continue;
+            };
+            let Some((name, rest)) = rest.split_once("` | `") else {
+                continue;
+            };
+            let Some((scope, _)) = rest.split_once("` |") else {
+                continue;
+            };
+            documented.insert(name.to_string(), scope.to_string());
+        }
+
+        assert_eq!(
+            documented.len(),
+            schema.len(),
+            "{file} 工具数与 schema 不一致：文档={} schema={}",
+            documented.len(),
+            schema.len()
+        );
+        assert_eq!(
+            documented, schema,
+            "{file} 工具清单与 schema 不一致（名称或 scope）"
+        );
+
+        // 标题/徽章里的计数也必须跟随，避免“表格改了、标题还是旧数”。
+        let expected = schema.len().to_string();
+        let title_count = if file == "README.md" {
+            readme
+                .split("MCP 工具清单（")
+                .nth(1)
+                .and_then(|s| s.split(" 个）").next())
+        } else {
+            readme
+                .split("The MCP tool surface (")
+                .nth(1)
+                .and_then(|s| s.split(" tools)").next())
+        }
+        .unwrap_or_else(|| panic!("{file} 缺少工具数标题"));
+        assert_eq!(title_count, expected, "{file} 标题工具数未跟随 schema");
+
+        let badge_count = readme
+            .split("MCP-")
+            .nth(1)
+            .and_then(|s| s.split("%20tools").next())
+            .unwrap_or_else(|| panic!("{file} 缺少 MCP 徽章"));
+        assert_eq!(badge_count, expected, "{file} 徽章工具数未跟随 schema");
+    }
+}

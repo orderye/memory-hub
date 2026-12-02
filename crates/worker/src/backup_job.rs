@@ -2,7 +2,8 @@
 //!
 //! 作业以系统特权主体运行（不经过 AuthCtx），直接操作存储；
 //! 与 MCP 暴露的 `memory_backup_create` 走同一套快照格式与校验和算法
-//! （v4 载荷：条目、证据、关系、任务、经验、代码线程与修订记录），
+//! （v6 载荷：条目、记忆版本、证据、关系、任务、经验、经验版本、任务经验、
+//! 代码线程与修订记录），
 //! 定时快照可作为完整备份参与恢复与保留策略。
 
 use crate::lease::JobLease;
@@ -75,7 +76,7 @@ impl BackupJob {
         let namespaces = mem_core::GrantStore::list_namespace_infos(self.store.as_ref()).await?;
 
         for info in namespaces {
-            // v4 全实体快照：与 DefaultBackupService::create 同一载荷格式与校验和算法
+            // v6 全实体快照：与 DefaultBackupService::create 同一载荷格式与校验和算法
             // （system_snapshot 内部完成收集与落库）
             let record = DefaultBackupService::system_snapshot(
                 &self.store,

@@ -1,0 +1,111 @@
+# 权威实现表：做什么用哪个
+
+> **先查这张表，再写代码。**
+> 同一业务概念如果已有实现，必须调用/扩展它；不要新建第二份。
+> 表里的“机器检查”是 CI 会跑的测试；改实现时如果检查变红，先判断是契约变更还是回归。
+>
+> 维护规则：新增/移动标准实现时，同一提交内改本表与 [`AGENTS.md`](../../AGENTS.md)。
+
+## 一、按业务概念查
+
+| 你要做什么 | 唯一/权威实现 | 不要另写 | 机器检查 |
+|---|---|---|---|
+| 判断文本像不像真实凭证（写入拒绝） | `mem-core/src/credential.rs`（厂商形态）+ `domain::contains_sensitive_credentials`（写入策略） | 不要在业务层再写 `sk-`/`ghp_` 正则 | `credential::tests::every_vendor_pattern_is_blocked_and_redacted` |
+| 证据落库前脱敏 | `mem-core/src/redaction.rs`（`redact` / `sanitize_evidence_excerpt`） | 不要在 chat/working/coding 各写一套 | `redaction::tests::*` |
+| 内容规范化与去重指纹 | `mem-core/src/fingerprint.rs`（`canonical_form` / `content_fingerprint`） | 不要用 `trim().to_lowercase()` 之类近似替代 | `fingerprint::tests::*`（保留否定词/版本号/路径） |
+| CJK 分词 / FTS 词元 | `mem-core/src/cjk.rs`（`tokenize_for_fts` / `fts_*`） | 不要在 store 或 retrieval 另写 bigram | `store` 迁移回填测试、`retrieval` 词法测试 |
+| 向量余弦相似度 | `mem-core/src/algorithm.rs`：`cosine_similarity`（输入已归一化） / `cosine_similarity_unnormalized`（真余弦） | 不要手写点积再叫“余弦” | `algorithm::tests::test_cosine_similarity_basic`、`store` 内存/ PG 对齐测试 |
+| 检索打分 / MMR / 场景权重 | `mem-core/src/algorithm.rs` + `retrieval/src/hybrid/mod.rs` | 不要在工具层重算分数 | `retrieval` 单测 + `eval_bench` |
+| 账户沙箱 / 命名空间前缀 | `mem-core/src/account_scope.rs`（`scope_name` / `AccountScopedStore`） | 不要手工拼 `{account}/{ns}` | `store/src/account_scope_tests.rs` |
+| 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`） | 不要在服务里手写 `has_scope + can_read` | `access::gate_tests` + 各服务跨命名空间测试 |
+| 命名空间/键名校验 | `mem-core/src/access.rs`（`validate_namespace` / `validate_key`） | 不要在各工具重复正则 | `access::tests::test_validate_*` |
+| Chat 候选校验（事实/意图/凭证） | `mem-core/src/domain.rs`（`validate_cognitive_candidate`） | 不要在 chat 服务里散落规则 | `domain::tests::test_validate_cognitive_candidate*` |
+| 经验候选校验 | `mem-core/src/domain.rs`（`validate_experience_candidate`） | 不要只靠工具层 schema | `domain` + `working_memory_service` 测试 |
+| 经验状态机 / 验证门槛 | `mem-core/src/working_memory_service.rs`（`transition` / `verify_min_sources`） | 不要在 MCP 层直接改 `status` | `working_memory_service` 生命周期测试 |
+| 经验检索（环境边界/状态权重） | `mem-core/src/working_memory_service.rs`（`search_experiences_governed`） | 不要在工具层重新实现打分 | `test_experience_search_is_tokenized_and_env_aware` 等 |
+| 代码修订安全校验 | `mem-core/src/domain.rs`（`validate_coding_revision` / `validate_safe_relative_path`） | 不要只信客户端 diff | `domain` 安全测试 + `coding_memory_service` 测试 |
+| Agent 记忆集合解析 | `mem-core/src/collection_service.rs`（`resolve` / `resolve_for_agent`） | 不要在检索工具里直接读集合表 | `mem-core/tests/asset_governance.rs` |
+| 备份载荷 / 校验和 | `mem-core/src/backup_service.rs`：`load_assets`、`payload_of`、`checksum_v6`、`BACKUP_PAYLOAD_VERSION` | 不要另写“简化快照” | `backup_service` 测试 + `worker/backup_job.rs` v6 测试 |
+| 恢复 / replace 安全备份 | `mem-core/src/backup_service.rs`（`restore` / `restore_inner` / `snapshots_for_replace`） | 不要绕过服务直接删表重建 | `backup_service/tests.rs` + PG 恢复矩阵 |
+| 备份多命名空间合并 | `mem-core/src/domain.rs`（`RestoreSnapshot::append`） | 不要在 create 里抄 10 段循环 | 新增字段会编译失败 |
+| 全量快照的实体清单 | `backup_service::load_assets` | 不要在 `create` / `system_snapshot` 各列一份 | 编译期字段解构 + 备份测试 |
+| MCP 工具定义 / scope | `mcp/src/schema.rs`（`ToolDefinition.required_scope: common::Scope`） | 不要再写字符串 scope 或第二份工具清单 | `tool_schema_contract`（黄金快照 + schema↔dispatch↔scope） |
+| MCP 工具参数错误 | `mcp/src/tools/mod.rs::invalid_args` | 不要手写“参数不符合 X schema” | `test_tool_handlers_use_shared_invalid_args_helper` |
+| MCP 检索范围（namespace/collection） | `mcp/src/tools/mod.rs::resolve_search_scope` + `SearchScope` | 不要在两处各写 XOR 与 fan-out | `test_search_scope_fanout_skips_denied_but_explicit_fails_closed` |
+| 统一错误码 / 可重试语义 | `common/src/error.rs`（`HubError` / `ErrorDetail`） | 不要返回裸字符串错误 | `common::error::tests::*` |
+| 配置读取 / 默认值 / 校验 | `common/src/config.rs`（`AppConfig::from_env`） | 不要在 bin 里直接 `env::var` 业务开关 | 配置单测 + `.env.example` 清单测试 |
+| 部署模式默认值 | `common/src/profile.rs`（`DeploymentProfile`） | 不要在 docker-compose 里再定义一套等价开关 | `config` 的 profile 测试 |
+| 数据库迁移清单 | `store/src/postgres/mod.rs::MIGRATIONS` + `store/migrations/*.sql` | 不要手工在运行期建表 | CI 的 PG job 按文件顺序执行 |
+| 限流 | `common/src/rate_limit.rs` + `store/src/rate_limit.rs` | 不要在路由里写计数器 | 限流测试（IP/Agent/token） |
+| 令牌签发/校验 | `auth-core/`（`access_token` / `token_family` / `pkce` / `confirm`） | 不要另写 JWT/HMAC | `auth-core` 单测 + auth-web 流程测试 |
+| 定时备份 / 清理 / 整合作业 | `worker/`（`BackupJob` / `EvidenceJob` / `cognitive` 等） | 不要在 bin 里手写第二套调度 | `worker` 单测 + 内嵌模式测试 |
+| 备份/恢复操作手册 | `docs/backup-restore.md` | 不要只写在代码注释 | 文档评审 |
+| 当前口径（工具数/迁移数/阈值） | `docs/README.md`「当前口径速查」 + 根 `README.md` | 不要照 `docs/upgrade/*` 历史快照写接口 | README 工具表测试 |
+| 双远程推送流程 | `GEMINI.md` §1 + `docs/upgrade/PUSH_PROCESS.md` + `scripts/push-cnb.sh` | 不要手工 cherry-pick 猜范围 | 脚本内建 patch-id 校验 |
+
+## 二、新增东西时的标准动作
+
+### 新增 MCP 工具
+
+1. `crates/mcp/src/schema.rs` 加 `ToolDefinition`，`required_scope` 用 `common::Scope`。
+2. `crates/mcp/src/tools/` 加处理器，并在 `tools/mod.rs::dispatch` 加分支。
+3. 参数解析失败用 `invalid_args("tool_name", e)`。
+4. 更新根 `README.md` / `README.en.md` 工具表（名称 + scope），以及标题、徽章、
+   导航、架构图里的工具数（`tool_schema_contract` 会检查表格与标题/徽章）。
+5. 刷新黄金快照（确认是有意的兼容变更）：
+   `HUB_WRITE_TOOL_SCHEMA_GOLDEN=1 cargo test -p mcp --test tool_schema_contract`
+6. 跑 `cargo test -p mcp`；`test_every_schema_tool_is_dispatchable_and_scoped`、
+   `test_readme_tool_table_matches_schema`、`test_schema_enums_are_generated_from_domain_enums` 必须绿。
+
+### 新增领域枚举值（MemoryKind / Scene / Layer / 状态…）
+
+1. 在 `crates/mem-core/src/domain.rs` 的枚举与 `all()` 中加值。
+2. **检查数据库 CHECK 约束**：`MemoryKind` 落在 `memories.kind check (kind in (...))`
+   （初始定义在 `crates/store/migrations/20261011000001_initial_schema.sql`）。
+   新值必须新增迁移（`alter table ... drop constraint ... add constraint ...`）并在
+   `store/src/postgres/mod.rs::MIGRATIONS` 登记；**不得改历史迁移**。
+3. 若 MCP 暴露该字段，schema 已通过 `domain_values(...)` 自动跟随；不要加第二份字面量。
+4. 刷新黄金快照并 review diff。
+5. 检查穷尽匹配：`algorithm::recency_tau_days_for`、`layer_prior` 等会因缺少分支
+   编译失败，必须为新值定衰减/先验口径（写进 ADR）。
+6. 若该值影响检索/状态机，补对应服务测试与 `docs/README.md` 当前口径与迁移计数。
+
+### 新增凭证厂商形态
+
+1. 只改 `crates/mem-core/src/credential.rs::CREDENTIAL_PATTERNS`。
+2. 在 `credential::tests::samples()` 加一条（用 `concat!` 拆开，避免 secret scanning 误报）。
+3. 写入闸门与脱敏会自动同时覆盖；不要只改其中一侧。
+
+### 新增备份实体
+
+1. 领域加类型；`RestoreSnapshot` 加字段（`append` 与 `create` 的逐字段解构会强制你处理）。
+2. `backup_service::load_assets` 加读取。
+3. `payload_of` / `checksum_v6` / 恢复路径加序列化与恢复。
+4. 升 `BACKUP_PAYLOAD_VERSION`（旧备份必须仍可恢复；写迁移/兼容测试）。
+5. 更新 `docs/backup-restore.md` 的“vN 载荷包含 N 类实体”。
+6. 跑备份/恢复测试与 worker 定时快照测试。
+
+### 新增配置项
+
+1. `common/src/config.rs`：字段 + 默认值 + `from_env` 读取 + `validate`。
+2. `.env.example` 加生效行或 `# KEY=` 注释示例。
+3. 跑 `cargo test -p common --test env_example_contract`。
+4. 若影响部署模式，更新 `docs/upgrade/DEPLOYMENT_MODES.md` 与 `docs/README.md` 当前口径。
+
+### 新增前端/控制台字段
+
+1. 先确认后端对外字段已稳定；不要在前端复制业务规则。
+2. 控制台只做展示与调用，授权/校验仍走后端。
+
+## 三、修改前必须问的三个问题
+
+1. **这个业务概念已经有权威实现吗？** 有 → 扩展它；没有 → 先在本表登记再写。
+2. **改完会不会让两份实现继续分叉？** 会 → 先收敛，再加功能。
+3. **有没有机器检查能证明它没退化？** 没有 → 补测试/契约快照/源码门禁，再合并。
+
+## 四、相关入口
+
+- Agent 工作规则：[`AGENTS.md`](../../AGENTS.md)（流程与硬约束）→ [`GEMINI.md`](../../GEMINI.md)（推送/构建细则）
+- 当前口径：[`docs/README.md`](../README.md)「当前口径速查」
+- 治理进度/决策/bug：[`docs/governance/`](../governance/)
+- 工具契约：`crates/mcp/tests/tool_schema_contract.rs` + `crates/mcp/tests/data/tool_schemas.golden.json`

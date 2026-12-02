@@ -2216,7 +2216,7 @@ async fn test_restore_counts_partial_failures_and_continues() {
         .unwrap();
 
     // 快照：1 条记忆 + 1 个任务 + 2 条关系（一条将被 store 拒绝）
-    // 实体命名空间用用户可见名，与服务层 create 产出的 v4 载荷同构
+    // 实体命名空间用用户可见名，与服务层 create 产出的 v6 载荷同构
     let mut entry = inner_store
         .inner
         .seed(&scoped_ns(ns), "admin-agent", "记忆");

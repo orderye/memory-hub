@@ -2,7 +2,7 @@
 
 - 基线提交：`d5aae1e`
 - 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 6/7）
+- 预算：7 批（当前 7/7）
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -102,3 +102,35 @@
 - `cargo test --workspace` 全绿（含 128 mem-core lib、96 mcp lib、7 cjs、28 worker、59 store）。
 - `cargo clippy --workspace --all-targets -- -D warnings`。
 - 故意恢复 CJS 旧行为：新测试以 `isError=false` 失败，恢复后通过。
+
+
+## 批次 7 — 文档/配置机器检查与 Agent 入口（✅）
+
+**改了什么**
+- `.env.example`：补 `HUB_COGNITIVE_EXTRACTOR=disabled` 及说明。
+- `crates/common/tests/env_example_contract.rs`：config.rs 读取的环境变量必须在
+  `.env.example` 有生效行或注释示例。
+- `crates/mcp/tests/tool_schema_contract.rs`：中英 README 工具表与 schema 逐项比对。
+- `docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`：权威实现表与新增动作清单。
+- `AGENTS.md`：Agent 最短路径、硬规则、验证命令。
+- `README.md` / `docs/README.md`：导航加入权威实现表。
+- `crates/worker/src/backup_job.rs`、`backup_service.rs`、`backup_service/tests.rs`：
+  v4 文案统一为 v6。
+- `docs/governance/COMPARISON.md`：前后对比、放弃项与验证汇总。
+
+**Agent 实测（新会话，只出方案，不提交）**
+- 需求 A（新增 `memory_batch_get`）：正确找到 `MemoryService::get` / `AccountScopedStore` /
+  `invalid_args` / `common::Scope::Read`，明确“不新增 store trait、不另写 ACL”；
+  还指出新增工具必须同步 README 标题/徽章/架构图等所有计数与黄金快照。
+  **按此补强**：权威表新增“更新所有工具计数”步骤；README 测试增加标题与徽章计数断言。
+- 需求 B（`MemoryKind` 新增 `principle`）：正确找到 `domain.rs::MemoryKind::all`、
+  schema 自动生成、黄金快照与 `recency_tau_days_for` 穷尽匹配；
+  **额外发现**数据库 `memories.kind` CHECK 约束必须加迁移——权威表原先漏写，
+  已补“新增领域枚举值必须检查 CHECK 约束 + 登记 MIGRATIONS”。
+- 需求 C（新增 Vault token `hvs.`）：正确找到 `credential.rs` 单点、写入闸门与脱敏同源、
+  `credential_pattern_guard` 的 `concat!` 拆样本要求；明确“不能只改 redaction”。
+
+**验证**
+- `cargo test --workspace` 全绿。
+- 故意改错 README scope、删除 `.env.example` 的 `HUB_COGNITIVE_EXTRACTOR`：
+  对应测试分别失败，恢复后通过。
