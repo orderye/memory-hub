@@ -2,7 +2,7 @@
 
 - 基线提交：`d5aae1e`
 - 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 2/7）
+- 预算：7 批（当前 3/7）
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -34,3 +34,18 @@
 **验证**
 - `cargo test -p mcp`：94 lib + 6 contract + 2 cjs + doc 全绿；黄金快照未变化。
 - 故意删除 `memory_stats` 的 dispatch 分支：新测试以“工具 memory_stats 出现在 schema 中但没有 dispatch 分支”失败；恢复后通过。
+
+
+## 批次 3 — 内存后端与 PostgreSQL 语义对齐（✅）
+
+**改了什么**
+- `crates/mem-core/src/algorithm.rs`：新增真余弦 `cosine_similarity_unnormalized`；
+  `cosine_similarity` 文档明确“输入须已归一化”的快速路径契约。
+- `crates/store/src/in_memory/memory.rs`：`similar` 改用真余弦；维度不符返回 `InvalidArgument`。
+- `crates/store/src/in_memory/memory.rs`：`archive_expired` 改为单写锁内原子判定，锁外写版本历史。
+- `crates/store/src/in_memory/tests.rs`：维度不符断言从“空结果”改为错误；新增未归一化向量余弦测试；
+  归档测试增加“重复清扫不重复归档”。
+
+**验证**
+- `cargo test -p mem-core -p store` 全绿（126 + 11 + 1 + 59）。
+- `cargo clippy -p mem-core -p store --all-targets -- -D warnings` 通过。

@@ -191,7 +191,7 @@ async fn test_similar_filters_status_and_dim() {
     assert_eq!(hit.len(), 1);
     assert!((hit[0].score - 1.0).abs() < 1e-6);
 
-    // 维度不匹配 → 无结果
+    // 维度不匹配 → 与 PostgreSQL 一致，显式报错（不得静默返回空）
     let miss = store
         .similar(
             &MemoryFilter {
@@ -201,9 +201,11 @@ async fn test_similar_filters_status_and_dim() {
             &[1.0, 0.0, 0.0],
             5,
         )
-        .await
-        .unwrap();
-    assert!(miss.is_empty());
+        .await;
+    assert!(
+        matches!(miss, Err(HubError::InvalidArgument(_))),
+        "维度不符必须报 InvalidArgument，实际: {miss:?}"
+    );
 
     // 归档后不再召回
     e.status = MemoryStatus::Archived;
@@ -339,9 +341,12 @@ async fn test_archive_expired() {
         store.get("ns", e.id).await.unwrap().status,
         MemoryStatus::Archived
     );
-    // 版本历史记录了归档事件
+    // 版本历史记录了归档事件，且只记一次（重复清扫不得重复归档）
     let vs = store.versions(e.id).await.unwrap();
+    assert_eq!(vs.len(), 1, "insert 不写 Created 历史，归档应只追加一条");
     assert!(vs.iter().any(|v| v.change_type == VersionChange::Archived));
+    assert_eq!(store.archive_expired(Utc::now()).await.unwrap(), 0);
+    assert_eq!(store.versions(e.id).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -799,4 +804,32 @@ async fn test_all_in_namespace_limited_returns_most_recently_updated() {
     // 最近更新的两条：条目 0（0 分钟前）与条目 1（1 分钟前）
     assert_eq!(top2[0].content, "条目 0");
     assert_eq!(top2[1].content, "条目 1");
+}
+
+/// 向量近邻必须用真余弦，而不是未归一化点积：
+/// 生产侧 pgvector `<=>` 会除以模长，内存侧若只做点积，未归一化向量会排错。
+#[tokio::test]
+async fn test_similar_uses_true_cosine_for_unnormalized_vectors() {
+    let store = InMemoryHubStore::new();
+    let mut e = entry("ns", "半模长向量", None);
+    e.embedding = Some(vec![0.5, 0.0]);
+    store.insert(&e).await.unwrap();
+
+    let hits = store
+        .similar(
+            &MemoryFilter {
+                namespace: Some("ns".to_string()),
+                ..Default::default()
+            },
+            &[0.5, 0.0],
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        (hits[0].score - 1.0).abs() < 1e-6,
+        "同向但未归一化的向量余弦应为 1.0（点积会得到 0.25），实际 {}",
+        hits[0].score
+    );
 }

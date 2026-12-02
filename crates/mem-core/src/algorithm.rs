@@ -12,12 +12,34 @@ use sha2::{Digest, Sha256};
 pub const SCORE_WEIGHT_LEN: usize = 5;
 
 /// 余弦相似度（假定输入已归一化；点积即余弦值）
+///
+/// 这是检索/整合热路径的快速版本：调用方负责在写入与查询前做
+/// [`l2_normalize`]，因此不再重复计算模长。需要与 pgvector 的
+/// `<=>`（真余弦距离）逐值对齐时，用 [`cosine_similarity_unnormalized`]。
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() {
         return 0.0;
     }
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     dot.clamp(-1.0, 1.0)
+}
+
+/// 真余弦相似度（不要求输入已归一化）。
+///
+/// 内存后端用它对齐 PostgreSQL 的 `embedding <=> query` 语义：
+/// 即使调用方传入未归一化向量，排序也必须与生产一致。
+/// 热路径仍用 [`cosine_similarity`]，避免每对候选多做两次开方。
+pub fn cosine_similarity_unnormalized(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+    let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return 0.0;
+    }
+    (dot / (norm_a * norm_b)).clamp(-1.0, 1.0)
 }
 
 /// L2 归一化（写入前调用，保证点积即余弦）

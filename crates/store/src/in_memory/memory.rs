@@ -204,29 +204,34 @@ impl mem_core::MemoryStore for InMemoryHubStore {
         if effective.statuses.is_none() {
             effective.statuses = Some(vec![MemoryStatus::Active]);
         }
-        let mut scored: Vec<Scored<MemoryEntry>> = self
-            .items
-            .read()
-            .unwrap()
-            .values()
-            .filter(|e| Self::matches_filter(e, &effective))
-            .filter(|e| e.embedding.is_some())
-            .filter_map(|e| {
-                let iv = e.embedding.as_ref()?;
-                if iv.len() != embedding.len() {
-                    return None;
-                }
-                let dot: f32 = iv.iter().zip(embedding.iter()).map(|(x, y)| x * y).sum();
-                let mut item = e.clone();
-                // 瘦列契约：ANN 召回结果不携带向量（与 PostgreSQL 实现一致），
-                // 需要向量的调用方走 embeddings_by_ids
-                item.embedding = None;
-                Some(Scored {
-                    item,
-                    score: dot.clamp(0.0, 1.0),
-                })
-            })
-            .collect();
+        // 与 PostgreSQL 的 `embedding <=> query` 对齐：
+        // 1. 真余弦（输入未归一化也不能把点积当余弦）；
+        // 2. 维度不符必须报错，不能静默返回空——生产侧会在这里直接失败，
+        //    内存测试若吞掉，换嵌入模型维度后测试仍然"看起来正常"。
+        let mut scored: Vec<Scored<MemoryEntry>> = Vec::new();
+        for e in self.items.read().unwrap().values() {
+            if !Self::matches_filter(e, &effective) {
+                continue;
+            }
+            let Some(iv) = e.embedding.as_ref() else {
+                continue;
+            };
+            if iv.len() != embedding.len() {
+                return Err(HubError::InvalidArgument(format!(
+                    "向量维度不一致：查询 {} 维，条目 {} 维",
+                    embedding.len(),
+                    iv.len()
+                )));
+            }
+            let mut item = e.clone();
+            // 瘦列契约：ANN 召回结果不携带向量（与 PostgreSQL 实现一致），
+            // 需要向量的调用方走 embeddings_by_ids
+            item.embedding = None;
+            scored.push(Scored {
+                item,
+                score: mem_core::cosine_similarity_unnormalized(iv, embedding).clamp(0.0, 1.0),
+            });
+        }
         scored.sort_by(|a, b| {
             b.score
                 .partial_cmp(&a.score)
@@ -305,45 +310,40 @@ impl mem_core::MemoryStore for InMemoryHubStore {
     }
 
     async fn archive_expired(&self, now: DateTime<Utc>) -> Result<usize> {
-        // 第一遍：收集待归档条目快照（避免持锁写版本表）
-        let expired: Vec<MemoryEntry> = {
-            let r = self.items.read().unwrap();
-            r.values()
-                .filter(|e| {
-                    e.status == MemoryStatus::Active && e.expires_at.is_some_and(|exp| exp <= now)
-                })
-                .cloned()
-                .collect()
-        };
-
-        // 第二遍：逐条归档并记录版本历史
-        let mut count = 0usize;
-        for mut e in expired {
-            e.status = MemoryStatus::Archived;
-            e.version += 1;
-            e.updated_at = now;
-            let version = MemoryVersion {
-                memory_id: e.id,
-                version: e.version,
-                content: e.content.clone(),
-                tags: e.tags.clone(),
-                metadata: e.metadata.clone(),
-                confidence: e.confidence,
-                changed_by: "system".to_string(),
-                change_type: VersionChange::Archived,
-                changed_at: now,
-                scene: e.scene,
-                layer: e.layer,
-                valid_from: e.valid_from,
-                valid_until: e.valid_until,
-                occurred_at: e.occurred_at,
-            };
-            self.items
-                .write()
-                .unwrap()
-                .insert((e.namespace.clone(), e.id), e);
+        // “判定 + 归档”必须在同一把写锁内完成：先快照再回写会让两者之间的
+        // 并发 revise 被旧快照覆盖（丢一次更新），而 PostgreSQL 侧是单条原子 update。
+        // 版本历史写入放在锁外（versions 是另一把锁，且不得跨 await 持锁）。
+        let mut versions: Vec<MemoryVersion> = Vec::new();
+        {
+            let mut w = self.items.write().unwrap();
+            for e in w.values_mut() {
+                if e.status != MemoryStatus::Active || !e.expires_at.is_some_and(|exp| exp <= now) {
+                    continue;
+                }
+                e.status = MemoryStatus::Archived;
+                e.version += 1;
+                e.updated_at = now;
+                versions.push(MemoryVersion {
+                    memory_id: e.id,
+                    version: e.version,
+                    content: e.content.clone(),
+                    tags: e.tags.clone(),
+                    metadata: e.metadata.clone(),
+                    confidence: e.confidence,
+                    changed_by: "system".to_string(),
+                    change_type: VersionChange::Archived,
+                    changed_at: now,
+                    scene: e.scene,
+                    layer: e.layer,
+                    valid_from: e.valid_from,
+                    valid_until: e.valid_until,
+                    occurred_at: e.occurred_at,
+                });
+            }
+        }
+        let count = versions.len();
+        for version in versions {
             self.record_version(&version).await?;
-            count += 1;
         }
         Ok(count)
     }
