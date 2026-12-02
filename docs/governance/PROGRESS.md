@@ -241,3 +241,6 @@
 - `cargo test --workspace`（ContextService 预算/缓存/refresh/归档过滤；缓存往返）。
 - `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
 - PG 缓存 roundtrip 用例 `#[ignore]`，由 CI 的 `--ignored` job 执行。
+- 独立审查修正：预算变化不命中旧缓存、缓存读失败降级、TTL=0 不写、
+  页面链接复核与 `reviewed` 标记、active 计数同口径、agent_id 非 Option、
+  过期缓存尽力清理；补预算/缓存测试。

@@ -2256,7 +2256,12 @@ async fn test_context_service_builds_budgeted_context_and_cache() {
     let items = first["must_know"].as_array().unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["content"], "用户偏好简短回答");
-    assert_eq!(first["pages"].as_array().unwrap().len(), 1);
+    let first_pages = first["pages"].as_array().unwrap();
+    assert_eq!(first_pages.len(), 1);
+    assert_eq!(
+        first_pages[0]["reviewed"], false,
+        "draft 页必须显式标记未审校"
+    );
     assert_eq!(first["index"]["active_memories"], 1);
     assert_eq!(first["content_kind"], "memory_data");
 
@@ -2269,6 +2274,14 @@ async fn test_context_service_builds_budgeted_context_and_cache() {
     store.insert(&added).await.unwrap();
     let cached = svc.get(&auth, "ctx", Some(500), false).await.unwrap();
     assert_eq!(cached["must_know"].as_array().unwrap().len(), 1);
-    let fresh = svc.get(&auth, "ctx", Some(500), true).await.unwrap();
+    assert_eq!(cached["cache_hit"], true);
+
+    // 预算变化不能被旧缓存吃掉
+    let smaller = svc.get(&auth, "ctx", Some(200), false).await.unwrap();
+    assert_eq!(smaller["budget_tokens"], 200);
+    assert!(smaller.get("cache_hit").is_none(), "预算不同应重建");
+
+    let fresh = svc.get(&auth, "ctx", Some(8000), true).await.unwrap();
+    assert_eq!(fresh["budget_tokens"], 8000);
     assert_eq!(fresh["must_know"].as_array().unwrap().len(), 2);
 }

@@ -507,7 +507,7 @@ pub struct MemoryPageLink {
 pub struct ContextCacheEntry {
     /// 存储层内部命名空间键
     pub namespace: Namespace,
-    pub agent_id: Option<AgentId>,
+    pub agent_id: AgentId,
     pub payload: serde_json::Value,
     pub built_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,

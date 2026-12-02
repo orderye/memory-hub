@@ -1191,7 +1191,7 @@ async fn pg_context_cache_roundtrip() {
     let now = Utc::now();
     let entry = ContextCacheEntry {
         namespace: ns.to_string(),
-        agent_id: Some("it-agent".into()),
+        agent_id: "it-agent".into(),
         payload: serde_json::json!({"must_know": []}),
         built_at: now,
         expires_at: now + chrono::Duration::seconds(60),

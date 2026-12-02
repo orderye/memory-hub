@@ -311,3 +311,15 @@
 - **影响**：工具数 42→43；迁移数 21→22；缓存默认不进备份。
 - **机器把关**：ContextService 单测（预算/缓存/refresh/归档过滤）、内存/PG 缓存往返、
   schema/README/黄金快照。
+
+### ADR-016 审查修正（同日）
+
+- 缓存命中前校验 `payload.budget_tokens == 请求预算`，避免小预算快照吃掉大请求；
+  预算不同即重建。
+- 缓存读取失败降级为“无缓存重建”，不再让会话启动入口失败；TTL=0 时不写缓存行。
+- 每次 `get` 尽力清理过期缓存（失败只 WARN）。
+- 页面入上下文前复核 links：空链接或任一 memory 已归档/不存在则跳过；`Draft` 页
+  标记 `reviewed=false`，避免把未审校摘要当成已验证事实。
+- `index.active_memories` 与 `must_know` 使用同一口径（active + 时间有效，受扫描上限约束）。
+- `ContextCacheEntry.agent_id` 改为非 Option，PG 的 `text not null` 与内存后端一致；
+  命名空间在入口先 `validate_namespace`。

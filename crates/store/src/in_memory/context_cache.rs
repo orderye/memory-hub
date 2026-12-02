@@ -16,11 +16,10 @@ impl mem_core::ContextCacheStore for InMemoryHubStore {
     }
 
     async fn put_context_cache(&self, entry: &ContextCacheEntry) -> Result<()> {
-        let agent = entry.agent_id.clone().unwrap_or_else(|| "*".to_string());
-        self.context_cache
-            .write()
-            .unwrap()
-            .insert((entry.namespace.clone(), agent), entry.clone());
+        self.context_cache.write().unwrap().insert(
+            (entry.namespace.clone(), entry.agent_id.clone()),
+            entry.clone(),
+        );
         Ok(())
     }
 

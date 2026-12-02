@@ -48,6 +48,7 @@ impl ContextService {
         budget_tokens: Option<usize>,
         refresh: bool,
     ) -> Result<Value> {
+        crate::access::validate_namespace(namespace)?;
         ensure_read(self.access.as_deref(), auth, namespace).await?;
         let internal = scope_name(&auth.account_id, namespace);
         let budget = budget_tokens
@@ -55,14 +56,34 @@ impl ContextService {
             .clamp(200, MAX_CONTEXT_BUDGET_TOKENS);
         let now = Utc::now();
 
+        // 缓存清理是尽力而为：失败不能阻塞会话启动入口
+        if let Err(e) = self.store.purge_expired_context_cache(now).await {
+            tracing::warn!(error = %e, "过期 Injected Context 缓存清理失败");
+        }
+
         if !refresh {
-            if let Some(cached) = self
+            match self
                 .store
                 .get_context_cache(&internal, &auth.agent_id)
-                .await?
+                .await
             {
-                if cached.expires_at > now && cached.payload.is_object() {
-                    return Ok(cached.payload);
+                Ok(Some(cached))
+                    if cached.expires_at > now
+                        && cached.payload.is_object()
+                        && cached.payload["budget_tokens"].as_u64() == Some(budget as u64) =>
+                {
+                    let age = (now - cached.built_at).num_seconds().max(0);
+                    let mut payload = cached.payload;
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("cache_hit".into(), Value::Bool(true));
+                        obj.insert("cache_age_s".into(), json!(age));
+                    }
+                    return Ok(payload);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    // 缓存是派生数据：读失败也只降级为“无缓存”，不影响重建
+                    tracing::warn!(error = %e, "Injected Context 缓存读取失败，改为重建");
                 }
             }
         }
@@ -70,14 +91,16 @@ impl ContextService {
         let payload = self.build(auth, namespace, &internal, budget, now).await?;
         let entry = crate::domain::ContextCacheEntry {
             namespace: internal,
-            agent_id: Some(auth.agent_id.clone()),
+            agent_id: auth.agent_id.clone(),
             payload: payload.clone(),
             built_at: now,
             expires_at: now + chrono::Duration::seconds(self.cache_ttl_s.min(3_600) as i64),
         };
-        // 缓存失败不阻塞返回：上下文本身已经算好
-        if let Err(e) = self.store.put_context_cache(&entry).await {
-            tracing::warn!(error = %e, "Injected Context 缓存写入失败（不影响本次返回）");
+        // TTL=0 表示不缓存；缓存写失败也不阻塞返回
+        if self.cache_ttl_s > 0 {
+            if let Err(e) = self.store.put_context_cache(&entry).await {
+                tracing::warn!(error = %e, "Injected Context 缓存写入失败（不影响本次返回）");
+            }
         }
         Ok(payload)
     }
@@ -138,14 +161,27 @@ impl ContextService {
             .list_pages(internal, None, 50, 0)
             .await?
             .into_iter()
-            .filter(|p| {
-                matches!(
-                    p.status,
-                    PageStatus::Draft | PageStatus::Active | PageStatus::Stale
-                )
-            })
+            .filter(|p| matches!(p.status, PageStatus::Draft | PageStatus::Active))
         {
             if pages.len() >= 8 {
+                continue;
+            }
+            // 读取时复核链接：空链接或任一 memory 已归档/不存在，不把旧摘要注入上下文
+            let links = self.store.list_page_links(page.id).await?;
+            if links.is_empty() {
+                continue;
+            }
+            let mut fresh = true;
+            for link in &links {
+                match self.store.get(internal, link.memory_id).await {
+                    Ok(memory) if memory.status == MemoryStatus::Active => {}
+                    _ => {
+                        fresh = false;
+                        break;
+                    }
+                }
+            }
+            if !fresh {
                 continue;
             }
             let cost = estimate_tokens(&page.summary) + estimate_tokens(&page.title) + 8;
@@ -158,6 +194,7 @@ impl ContextService {
                 "title": page.title,
                 "summary": page.summary,
                 "status": page.status.as_str(),
+                "reviewed": page.status == PageStatus::Active,
                 "last_built_at": page.last_built_at,
             }));
         }
@@ -181,14 +218,8 @@ impl ContextService {
             }));
         }
 
-        let active_count = self
-            .store
-            .count(&crate::domain::MemoryFilter {
-                namespace: Some(internal.to_string()),
-                statuses: Some(vec![MemoryStatus::Active]),
-                ..Default::default()
-            })
-            .await?;
+        // 与 must_know 同一口径：active + 时间有效（受 2000 条扫描上限约束）
+        let active_count = memories.len();
         let total_pages = self.store.count_pages(internal, None).await?;
 
         Ok(json!({

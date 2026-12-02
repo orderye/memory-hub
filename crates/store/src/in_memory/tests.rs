@@ -1006,7 +1006,7 @@ async fn test_context_cache_roundtrip_and_expiry() {
     let now = Utc::now();
     let entry = mem_core::ContextCacheEntry {
         namespace: "acct/ns".to_string(),
-        agent_id: Some("agent-a".to_string()),
+        agent_id: "agent-a".to_string(),
         payload: serde_json::json!({"must_know": []}),
         built_at: now,
         expires_at: now + chrono::Duration::seconds(60),
