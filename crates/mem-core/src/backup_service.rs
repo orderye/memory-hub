@@ -459,6 +459,27 @@ impl DefaultBackupService {
     /// 同构（实体为用户可见命名空间名），可原样走服务层 restore；校验和复用
     /// v4 算法。无账户前缀的裸命名空间（生产不应出现；测试/遗留数据）退化为
     /// 原始存储直读，保持与旧 v1 定时快照一致的可见性边界。
+    /// 读取一个命名空间内的全部资产。
+    ///
+    /// 这是备份实体清单的**唯一维护点**：新增实体类型时只改这里
+    /// （以及 `RestoreSnapshot::append`），单命名空间、全量与系统快照自动跟随。
+    async fn load_assets(store: &dyn MemoryHubStore, namespace: &str) -> Result<RestoreSnapshot> {
+        Ok(RestoreSnapshot {
+            entries: store.all_in_namespace(namespace, true).await?,
+            memory_versions: store.all_versions_in_namespace(namespace).await?,
+            evidences: store.all_evidence_in_namespace(namespace).await?,
+            relations: store.all_relations_in_namespace(namespace).await?,
+            tasks: store.all_tasks_in_namespace(namespace).await?,
+            experiences: store.all_experiences_in_namespace(namespace).await?,
+            experience_versions: store
+                .all_experience_versions_in_namespace(namespace)
+                .await?,
+            task_experiences: store.all_task_experiences_in_namespace(namespace).await?,
+            coding_threads: store.all_threads_in_namespace(namespace).await?,
+            coding_revisions: store.all_revisions_in_namespace(namespace).await?,
+        })
+    }
+
     pub async fn system_snapshot(
         store: &Arc<dyn MemoryHubStore>,
         namespace: &str,
@@ -475,20 +496,18 @@ impl DefaultBackupService {
             Some(account) => {
                 let visible_ns = crate::account_scope::unscope_name(&account, namespace);
                 let scoped = crate::account_scope::AccountScopedStore::new(store.clone(), account);
-                let entries = scoped.all_in_namespace(&visible_ns, true).await?;
-                let memory_versions = scoped.all_versions_in_namespace(&visible_ns).await?;
-                let evidences = scoped.all_evidence_in_namespace(&visible_ns).await?;
-                let relations = scoped.all_relations_in_namespace(&visible_ns).await?;
-                let tasks = scoped.all_tasks_in_namespace(&visible_ns).await?;
-                let experiences = scoped.all_experiences_in_namespace(&visible_ns).await?;
-                let experience_versions = scoped
-                    .all_experience_versions_in_namespace(&visible_ns)
-                    .await?;
-                let task_experiences = scoped
-                    .all_task_experiences_in_namespace(&visible_ns)
-                    .await?;
-                let coding_threads = scoped.all_threads_in_namespace(&visible_ns).await?;
-                let coding_revisions = scoped.all_revisions_in_namespace(&visible_ns).await?;
+                let RestoreSnapshot {
+                    entries,
+                    memory_versions,
+                    evidences,
+                    relations,
+                    tasks,
+                    experiences,
+                    experience_versions,
+                    task_experiences,
+                    coding_threads,
+                    coding_revisions,
+                } = Self::load_assets(&scoped, &visible_ns).await?;
                 let record = BackupRecord {
                     id: Uuid::new_v4(),
                     namespace: visible_ns.clone(),
@@ -528,18 +547,18 @@ impl DefaultBackupService {
                 Ok(record)
             }
             None => {
-                let entries = store.all_in_namespace(namespace, true).await?;
-                let memory_versions = store.all_versions_in_namespace(namespace).await?;
-                let evidences = store.all_evidence_in_namespace(namespace).await?;
-                let relations = store.all_relations_in_namespace(namespace).await?;
-                let tasks = store.all_tasks_in_namespace(namespace).await?;
-                let experiences = store.all_experiences_in_namespace(namespace).await?;
-                let experience_versions = store
-                    .all_experience_versions_in_namespace(namespace)
-                    .await?;
-                let task_experiences = store.all_task_experiences_in_namespace(namespace).await?;
-                let coding_threads = store.all_threads_in_namespace(namespace).await?;
-                let coding_revisions = store.all_revisions_in_namespace(namespace).await?;
+                let RestoreSnapshot {
+                    entries,
+                    memory_versions,
+                    evidences,
+                    relations,
+                    tasks,
+                    experiences,
+                    experience_versions,
+                    task_experiences,
+                    coding_threads,
+                    coding_revisions,
+                } = Self::load_assets(store.as_ref(), namespace).await?;
                 let record = BackupRecord {
                     id: Uuid::new_v4(),
                     namespace: namespace.to_string(),
@@ -1396,110 +1415,31 @@ impl BackupService for DefaultBackupService {
         }
         let store = self.scoped(auth);
 
-        let entries: Vec<MemoryEntry> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_in_namespace(&ns, true).await?);
-            }
-            all
+        // 单命名空间与全量走同一条收集路径：命名空间列表只取一次，
+        // 实体类型只在 `load_assets` 里列一次。此前 10 段 if/else 各调一次
+        // `list_namespaces()`，新增实体类型必须同时改 10 处。
+        let namespaces: Vec<String> = if req.namespace == "*" {
+            crate::infra::MemoryStore::list_namespaces(&store).await?
         } else {
             self.require_write(auth, &req.namespace).await?;
-            store.all_in_namespace(&req.namespace, true).await?
+            vec![req.namespace.clone()]
         };
-
-        let evidences: Vec<MemoryEvidence> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_evidence_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_evidence_in_namespace(&req.namespace).await?
-        };
-
-        let memory_versions: Vec<MemoryVersion> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_versions_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_versions_in_namespace(&req.namespace).await?
-        };
-
-        let relations: Vec<MemoryRelation> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_relations_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_relations_in_namespace(&req.namespace).await?
-        };
-
-        let tasks: Vec<MemoryTask> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_tasks_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_tasks_in_namespace(&req.namespace).await?
-        };
-
-        let experiences: Vec<MemoryExperience> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_experiences_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_experiences_in_namespace(&req.namespace).await?
-        };
-
-        let experience_versions: Vec<crate::domain::ExperienceVersion> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_experience_versions_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store
-                .all_experience_versions_in_namespace(&req.namespace)
-                .await?
-        };
-
-        let task_experiences: Vec<MemoryTaskExperience> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_task_experiences_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store
-                .all_task_experiences_in_namespace(&req.namespace)
-                .await?
-        };
-
-        let coding_threads: Vec<CodingThread> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_threads_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_threads_in_namespace(&req.namespace).await?
-        };
-
-        let coding_revisions: Vec<CodingRevision> = if req.namespace == "*" {
-            let mut all = Vec::new();
-            for ns in crate::infra::MemoryStore::list_namespaces(&store).await? {
-                all.extend(store.all_revisions_in_namespace(&ns).await?);
-            }
-            all
-        } else {
-            store.all_revisions_in_namespace(&req.namespace).await?
-        };
+        let mut bundle = RestoreSnapshot::default();
+        for ns in &namespaces {
+            bundle.append(Self::load_assets(&store, ns).await?);
+        }
+        let RestoreSnapshot {
+            entries,
+            memory_versions,
+            evidences,
+            relations,
+            tasks,
+            experiences,
+            experience_versions,
+            task_experiences,
+            coding_threads,
+            coding_revisions,
+        } = bundle;
 
         let now = self.clock.now();
         let record = BackupRecord {

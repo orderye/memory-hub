@@ -2,7 +2,7 @@
 
 - 基线提交：`d5aae1e`
 - 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 5/7）
+- 预算：7 批（当前 6/7）
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -84,3 +84,21 @@
 - `cargo test -p mcp` 全绿（95 lib + 6 contract + 3 doc）。
 - 故意把 `memory_put.kind` 改回 `["fact"]`：契约测试以 `["fact"] != 六元素清单` 失败，恢复后通过。
 - `cargo clippy -p mcp -p mem-core -p common --all-targets -- -D warnings`。
+
+
+## 批次 6 — CJS 错误语义、备份收集与参数错误收敛（✅）
+
+**改了什么**
+- `crates/mcp/src/adapter/cjs/router.rs`：双路都失败时透传真实错误，不再返回伪造空结果。
+- `crates/mcp/tests/cjs_adapter_test.rs`：新增错误透传测试；跨账户隔离测试改为断言 fail closed
+  且不泄露数据。
+- `crates/mem-core/src/backup_service.rs`：新增 `load_assets`，`create` 与 `system_snapshot`
+  共用；全量快照只取一次命名空间列表。
+- `crates/mem-core/src/domain.rs`：`RestoreSnapshot::append` 逐字段解构，新增字段时编译失败。
+- `crates/mcp/src/tools/mod.rs`：新增 `invalid_args`，37 处手写参数错误文案改为调用。
+- `crates/mcp/src/tools/tests.rs`：新增源码级门禁，禁止工具处理器再手写参数错误文案。
+
+**验证**
+- `cargo test --workspace` 全绿（含 128 mem-core lib、96 mcp lib、7 cjs、28 worker、59 store）。
+- `cargo clippy --workspace --all-targets -- -D warnings`。
+- 故意恢复 CJS 旧行为：新测试以 `isError=false` 失败，恢复后通过。

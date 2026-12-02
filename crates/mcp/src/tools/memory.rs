@@ -9,10 +9,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_put schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_put", e),
         }
     }
 
@@ -24,10 +21,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_get schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_get", e),
         }
     }
 
@@ -85,10 +79,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_update schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_update", e),
         }
     }
 
@@ -107,10 +98,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_delete schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_delete", e),
         }
     }
 
@@ -149,10 +137,7 @@ impl ToolDispatcher {
         let req = match serde_json::from_value::<Req>(args) {
             Ok(req) => req,
             Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 memory_search schema: {}",
-                    e
-                )));
+                return invalid_args("memory_search", e);
             }
         };
 
@@ -322,10 +307,7 @@ impl ToolDispatcher {
                 }
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_list", e),
         }
     }
 
@@ -341,10 +323,7 @@ impl ToolDispatcher {
                 }
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_stats schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_stats", e),
         }
     }
 
@@ -361,10 +340,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_history schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_history", e),
         }
     }
 }

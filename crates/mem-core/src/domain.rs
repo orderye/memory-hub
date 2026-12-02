@@ -1686,6 +1686,40 @@ pub struct RestoreSnapshot {
     pub coding_revisions: Vec<CodingRevision>,
 }
 
+impl RestoreSnapshot {
+    /// 合并另一个命名空间的同类资产。
+    ///
+    /// 备份侧只需要在这里列出一次实体类型：新增实体时改
+    /// `append` 与 `backup_service::load_assets` 两处，而不是在
+    /// “单命名空间 / 全量”两条分支里各抄一遍。
+    pub fn append(&mut self, other: RestoreSnapshot) {
+        // 逐字段解构（不用 `..`）：`RestoreSnapshot` 新增字段时这里编译失败，
+        // 强制维护者决定该资产如何合并，而不是静默漏合并。
+        let RestoreSnapshot {
+            mut entries,
+            mut memory_versions,
+            mut evidences,
+            mut relations,
+            mut tasks,
+            mut experiences,
+            mut experience_versions,
+            mut task_experiences,
+            mut coding_threads,
+            mut coding_revisions,
+        } = other;
+        self.entries.append(&mut entries);
+        self.memory_versions.append(&mut memory_versions);
+        self.evidences.append(&mut evidences);
+        self.relations.append(&mut relations);
+        self.tasks.append(&mut tasks);
+        self.experiences.append(&mut experiences);
+        self.experience_versions.append(&mut experience_versions);
+        self.task_experiences.append(&mut task_experiences);
+        self.coding_threads.append(&mut coding_threads);
+        self.coding_revisions.append(&mut coding_revisions);
+    }
+}
+
 /// 备份快照记录
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupRecord {

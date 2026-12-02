@@ -126,3 +126,42 @@
   layer enum 与状态枚举顺序。
 - **机器把关**：`test_schema_enums_are_generated_from_domain_enums` 逐项比对 11 个 schema 枚举；
   故意把 `memory_put.kind` 改为 `["fact"]` 后测试以 `["fact"] != 六元素清单` 失败。
+
+## ADR-008 CJS 双路召回失败时透传错误，不伪造空结果
+
+- **日期**：2026-12-02
+- **批次**：6
+- **背景**：`SmartNamespaceRouter::dual_search` 在 shared/bot 两路都失败时返回
+  `isError=false + {"results": []}`。权限不足、存储故障因此被伪装成“没有记忆”，
+  与 `memory_search` 注释明确要避免的失败模式相悖。
+- **决策**：两路都失败时返回 shared 路真实的 `ToolCallResult` 错误；单路失败仍保留
+  另一路的部分结果（CJS 双路召回是便利层，不改变单路语义）。
+- **影响（可见）**：新角色/空账户在未初始化命名空间上检索，会收到 `E_INSUFFICIENT_SCOPE`
+  而不是空数组。调用方应先写入/授权再检索。跨账户隔离测试相应改为断言“明确失败且不泄露数据”。
+- **机器把关**：`test_dual_search_propagates_error_instead_of_fake_empty`；
+  故意恢复旧行为后该测试以 `isError=false` 失败。
+
+## ADR-009 备份实体收集收敛到 `load_assets` + `RestoreSnapshot::append`
+
+- **日期**：2026-12-02
+- **批次**：6
+- **背景**：`DefaultBackupService::create` 里 10 段 `if namespace == "*"` 循环，
+  每段重复调用 `list_namespaces()`；`system_snapshot` 再抄一份 10 个 `all_*` 调用。
+  新增实体类型要改 10 处，漏一处就产生“看似成功、实际缺实体”的快照。
+- **决策**：
+  1. `load_assets(store, ns)` 是实体清单的唯一维护点；
+  2. `RestoreSnapshot::append` 合并多命名空间，并**逐字段解构**（不用 `..`），
+     `RestoreSnapshot` 新增字段时编译失败，强制维护者处理；
+  3. `create` 只解析一次命名空间列表，单命名空间与全量走同一条路径。
+- **影响**：v6 载荷字段、顺序、校验和不变；全量快照的 `list_namespaces` 从 10 次降为 1 次。
+- **机器把关**：现有备份/恢复测试全绿；`RestoreSnapshot` 加字段会触发编译错误。
+
+## ADR-010 工具参数错误文案统一走 `invalid_args`
+
+- **日期**：2026-12-02
+- **批次**：6
+- **背景**：37 个工具各写一份 `format!("参数不符合 X schema: {}", e)`。
+- **决策**：新增 `invalid_args(tool, e)`；工具处理器全部改用。
+- **影响**：错误码与措辞不变；新增工具只改一处。
+- **机器把关**：`test_tool_handlers_use_shared_invalid_args_helper` 扫描 `src/tools/*.rs`，
+  发现 `参数不符合` 字面量即失败（定义处 `mod.rs` 除外）。

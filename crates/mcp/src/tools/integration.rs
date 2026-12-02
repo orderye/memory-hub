@@ -16,10 +16,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_integrate_scan schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_integrate_scan", e),
         }
     }
 
@@ -33,10 +30,7 @@ impl ToolDispatcher {
                 Ok(list) => ToolCallResult::success(json!({ "proposals": list })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_integration_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_integration_list", e),
         }
     }
 
@@ -48,10 +42,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_integration_resolve schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_integration_resolve", e),
         }
     }
 
@@ -70,12 +61,7 @@ impl ToolDispatcher {
         }
         let req = match serde_json::from_value::<Req>(args) {
             Ok(r) => r,
-            Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 memory_consolidate schema: {}",
-                    e
-                )))
-            }
+            Err(e) => return invalid_args("memory_consolidate", e),
         };
 
         if !auth.has_scope(&Scope::Write) {
@@ -144,12 +130,7 @@ impl ToolDispatcher {
         }
         let req = match serde_json::from_value::<Req>(args) {
             Ok(r) => r,
-            Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 memory_consolidation_stats schema: {}",
-                    e
-                )))
-            }
+            Err(e) => return invalid_args("memory_consolidation_stats", e),
         };
 
         if !auth.has_scope(&Scope::Read) {

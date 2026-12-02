@@ -79,10 +79,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 cognitive_chat_propose schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("cognitive_chat_propose", e),
         }
     }
 
@@ -105,12 +102,7 @@ impl ToolDispatcher {
         }
         let req = match serde_json::from_value::<Req>(args) {
             Ok(r) => r,
-            Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 cognitive_proposal_resolve schema: {}",
-                    e
-                )))
-            }
+            Err(e) => return invalid_args("cognitive_proposal_resolve", e),
         };
         let decision = match req.decision.to_lowercase().as_str() {
             "rejected" | "accepted" | "modified" => req.decision.to_lowercase(),
@@ -289,10 +281,7 @@ impl ToolDispatcher {
                     "proposals": proposals,
                 }))
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 cognitive_intentions_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("cognitive_intentions_list", e),
         }
     }
 }

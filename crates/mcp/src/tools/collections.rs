@@ -15,10 +15,7 @@ impl ToolDispatcher {
                 Ok(collection) => ToolCallResult::success(json!({ "collection": collection })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_collection_upsert schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_collection_upsert", e),
         }
     }
 
@@ -51,10 +48,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_collection_delete schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_collection_delete", e),
         }
     }
 
@@ -81,10 +75,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_collection_bind schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_collection_bind", e),
         }
     }
 
@@ -112,10 +103,7 @@ impl ToolDispatcher {
                 })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_collection_unbind schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_collection_unbind", e),
         }
     }
 }

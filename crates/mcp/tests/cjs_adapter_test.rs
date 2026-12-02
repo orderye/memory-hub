@@ -450,15 +450,55 @@ async fn test_milestone5_multi_tenant_sandbox_isolation() {
     };
     let resp_b = handle_jsonrpc_ext(&state, Some(&auth_b), Some(&headers), req_search).await;
     assert!(resp_b.error.is_none());
-    let results_b = resp_b.result.unwrap()["structuredContent"]["results"]
-        .as_array()
-        .unwrap()
-        .clone();
+    let result_b = resp_b.result.unwrap();
 
-    // 验证：账户 B 查到的结果数量为 0，绝对无法穿透沙箱读取账户 A 的数据！
+    // 账户 B 对两个命名空间都无权限：双路都失败必须 fail closed 返回工具错误，
+    // 不能伪装成“没有记忆”。无论错误形态如何，都绝不能返回账户 A 的数据。
     assert_eq!(
-        results_b.len(),
-        0,
-        "账户 B 绝不能查到账户 A 的任何数据，租户沙箱必须 100% 隔离"
+        result_b.get("isError").and_then(Value::as_bool),
+        Some(true),
+        "跨账户检索必须明确失败: {result_b}"
     );
+    assert!(
+        !serde_json::to_string(&result_b)
+            .unwrap()
+            .contains("账户A的绝对隐私数据"),
+        "账户 B 的结果中绝不能出现账户 A 的数据"
+    );
+}
+
+#[tokio::test]
+async fn test_dual_search_propagates_error_instead_of_fake_empty() {
+    let state = create_test_state(CjsAdapterConfig::default());
+    let auth = auth_ctx(common::BOOTSTRAP_ACCOUNT_ID, "bot_empty");
+
+    let mut headers = HeaderMap::new();
+    headers.insert("X-Client-Source", HeaderValue::from_static("chuangjieshan"));
+    headers.insert("X-CJS-World-Id", HeaderValue::from_static("world_empty"));
+    headers.insert("X-CJS-Bot-Id", HeaderValue::from_static("nobody"));
+
+    // 两个物理命名空间都不存在：双路检索必然都失败。
+    // 修复前这里返回 isError=false + {"results": []}，把权限/故障伪装成“没有记忆”。
+    let req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "memory_search",
+            "arguments": { "query_text": "任何内容", "top_k": 10 }
+        })),
+    };
+
+    let resp = handle_jsonrpc_ext(&state, Some(&auth), Some(&headers), req).await;
+    assert!(resp.error.is_none(), "工具错误应在 200 响应内表达");
+    let result = resp.result.unwrap();
+    assert_eq!(
+        result.get("isError").and_then(Value::as_bool),
+        Some(true),
+        "双路都失败时必须返回错误，不能伪装成空结果: {result}"
+    );
+    let code = result["structuredContent"]["code"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(code, "E_INSUFFICIENT_SCOPE", "应透传真实错误码: {result}");
 }

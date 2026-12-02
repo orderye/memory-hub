@@ -90,9 +90,11 @@ impl SmartNamespaceRouter {
             dispatcher.dispatch(auth, "memory_search", args_bot)
         );
 
-        // 如果两路均报错，若是因为命名空间未初始化（空账户/新角色），优雅返回空结果列表
+        // 两路都失败时**不得**伪装成“没有记忆”：权限不足、存储故障被吞成空结果，
+        // Agent 会把空数组当事实（这正是 memory_search 注释要避免的失败模式）。
+        // 返回其中一路的工具错误，让调用方看到真实原因。
         if res_shared.is_error && res_bot.is_error {
-            return Ok(Some(ToolCallResult::success(json!({ "results": [] }))));
+            return Ok(Some(res_shared));
         }
 
         let mut items = Vec::new();

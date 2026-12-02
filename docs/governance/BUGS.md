@@ -65,3 +65,16 @@
 - **根因**：字段 schema 手写时漏掉枚举，而领域枚举没有统一的 schema 生成入口。
 - **修复**：`memory_search.layer` 与其它枚举字段统一由 `domain_values` 生成。
 - **防回归**：`test_schema_enums_are_generated_from_domain_enums` 覆盖该字段。
+
+## BUG-006 CJS 双路召回把权限/存储故障伪装成“没有记忆”
+
+- **状态**：已修（批次 6）
+- **影响谁**：创界山适配层客户端；新角色/空账户、权限撤销、存储故障时收到空结果，
+  Agent 会把“查不到”当事实继续推理。
+- **复现**（修复前）：带 CJS 指纹与 `X-CJS-Bot-Id` 调用 `memory_search`，两个物理命名空间
+  都不存在/无权限 → `isError=false`、`results=[]`。
+- **根因**：`dual_search` 对“两路都失败”统一返回成功空结果。
+- **修复**：两路都失败时透传 shared 路的真实工具错误；单路失败保留另一路结果。
+- **防回归**：`test_dual_search_propagates_error_instead_of_fake_empty`；
+  跨账户隔离测试改为断言明确失败且不泄露数据。
+- **兼容性**：CJS 客户端在未初始化命名空间上会看到 `E_INSUFFICIENT_SCOPE`，需先写入/授权。

@@ -16,12 +16,7 @@ impl ToolDispatcher {
         }
         let req = match serde_json::from_value::<Req>(args) {
             Ok(r) => r,
-            Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 memory_grant schema: {}",
-                    e
-                )))
-            }
+            Err(e) => return invalid_args("memory_grant", e),
         };
 
         if !auth.has_scope(&Scope::Admin) {
@@ -86,12 +81,7 @@ impl ToolDispatcher {
         }
         let req = match serde_json::from_value::<Req>(args) {
             Ok(r) => r,
-            Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 memory_revoke schema: {}",
-                    e
-                )))
-            }
+            Err(e) => return invalid_args("memory_revoke", e),
         };
 
         if !auth.has_scope(&Scope::Admin) {

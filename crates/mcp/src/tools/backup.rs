@@ -13,10 +13,7 @@ impl ToolDispatcher {
                 }
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_backup_create schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_backup_create", e),
         }
     }
 
@@ -31,10 +28,7 @@ impl ToolDispatcher {
                 Ok(list) => ToolCallResult::success(json!({ "backups": list })),
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_backup_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_backup_list", e),
         }
     }
 
@@ -46,10 +40,7 @@ impl ToolDispatcher {
                 }
                 Err(e) => ToolCallResult::error(&e),
             },
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 memory_restore schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("memory_restore", e),
         }
     }
 

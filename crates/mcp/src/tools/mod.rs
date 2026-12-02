@@ -57,6 +57,16 @@ impl ToolCallResult {
     }
 }
 
+/// 工具参数反序列化失败的统一错误。
+///
+/// 37 个工具此前各写一份 `format!("参数不符合 X schema: {}", e)`；
+/// 统一入口保证错误码、中文措辞与 tool 名一致，新增工具不会再抄错。
+fn invalid_args(tool: &str, e: serde_json::Error) -> ToolCallResult {
+    ToolCallResult::error(&HubError::InvalidArgument(format!(
+        "参数不符合 {tool} schema: {e}"
+    )))
+}
+
 /// 从序列化值中剔除 embedding（向量体积大且无调用价值）
 fn strip_embedding(mut v: Value) -> Value {
     if let Some(obj) = v.as_object_mut() {

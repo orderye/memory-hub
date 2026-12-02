@@ -37,10 +37,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 coding_thread_create schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("coding_thread_create", e),
         }
     }
 
@@ -119,10 +116,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 coding_revision_record schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("coding_revision_record", e),
         }
     }
 
@@ -155,10 +149,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 coding_thread_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("coding_thread_list", e),
         }
     }
 
@@ -201,10 +192,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 coding_revision_list schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("coding_revision_list", e),
         }
     }
 
@@ -227,10 +215,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 coding_revision_get schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("coding_revision_get", e),
         }
     }
 

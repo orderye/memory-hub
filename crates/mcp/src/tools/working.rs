@@ -42,10 +42,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_task_start schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_task_start", e),
         }
     }
 
@@ -96,10 +93,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_task_finish schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_task_finish", e),
         }
     }
 
@@ -187,10 +181,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_experience_distill schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_experience_distill", e),
         }
     }
 
@@ -234,10 +225,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_experience_feedback schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_experience_feedback", e),
         }
     }
 
@@ -288,10 +276,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_experience_transition schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_experience_transition", e),
         }
     }
 
@@ -333,10 +318,7 @@ impl ToolDispatcher {
                     Err(e) => ToolCallResult::error(&e),
                 }
             }
-            Err(e) => ToolCallResult::error(&HubError::InvalidArgument(format!(
-                "参数不符合 working_experience_history schema: {}",
-                e
-            ))),
+            Err(e) => invalid_args("working_experience_history", e),
         }
     }
 
@@ -369,10 +351,7 @@ impl ToolDispatcher {
         let req = match serde_json::from_value::<Req>(args) {
             Ok(req) => req,
             Err(e) => {
-                return ToolCallResult::error(&HubError::InvalidArgument(format!(
-                    "参数不符合 working_experience_search schema: {}",
-                    e
-                )));
+                return invalid_args("working_experience_search", e);
             }
         };
 
