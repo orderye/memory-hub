@@ -1856,21 +1856,27 @@ async fn test_search_scope_fanout_skips_denied_but_explicit_fails_closed() {
 /// 保证错误码与措辞一致。源码级门禁（只允许 mod.rs 定义处出现）。
 #[test]
 fn test_tool_handlers_use_shared_invalid_args_helper() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools");
-    for entry in std::fs::read_dir(&dir).expect("读取 tools 目录失败") {
-        let path = entry.unwrap().path();
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if !name.ends_with(".rs") || matches!(name, "mod.rs" | "tests.rs") {
-            continue;
+    fn check(dir: &std::path::Path) {
+        for entry in std::fs::read_dir(dir).expect("读取 tools 目录失败") {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check(&path);
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if !name.ends_with(".rs") || matches!(name, "mod.rs" | "tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !text.contains("参数不符合"),
+                "{} 仍在手写参数错误文案，请改用 invalid_args(tool, e)",
+                path.display()
+            );
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            !text.contains("参数不符合"),
-            "{} 仍在手写参数错误文案，请改用 invalid_args(tool, e)",
-            path.display()
-        );
     }
+    check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools"));
 }

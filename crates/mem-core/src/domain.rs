@@ -2186,4 +2186,62 @@ mod tests {
         rev.file_path = "../../etc/shadow".to_string();
         assert!(validate_coding_revision(&rev).is_err());
     }
+
+    fn cognitive_candidate(content: &str) -> CognitiveCandidate {
+        CognitiveCandidate {
+            content: content.to_string(),
+            scene: MemoryScene::Chat,
+            layer: CognitiveLayer::Fact,
+            confidence: 0.9,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+            tags: vec![],
+            metadata: serde_json::json!({}),
+            relation_kind: None,
+            target_memory_id: None,
+        }
+    }
+
+    #[test]
+    fn test_validate_cognitive_candidate_rejects_invalid_shapes() {
+        assert!(validate_cognitive_candidate(&cognitive_candidate("   ")).is_err());
+
+        let mut long = cognitive_candidate(&"a".repeat(8193));
+        long.confidence = 0.9;
+        assert!(validate_cognitive_candidate(&long).is_err());
+
+        let mut low = cognitive_candidate("正常事实");
+        low.confidence = -0.1;
+        assert!(validate_cognitive_candidate(&low).is_err());
+
+        let mut high = cognitive_candidate("正常事实");
+        high.confidence = 1.1;
+        assert!(validate_cognitive_candidate(&high).is_err());
+
+        let mut tags = cognitive_candidate("正常事实");
+        tags.tags = (0..33).map(|i| format!("t{i}")).collect();
+        assert!(validate_cognitive_candidate(&tags).is_err());
+    }
+
+    #[test]
+    fn test_validate_cognitive_candidate_blocks_credentials_and_speculation() {
+        // 共享凭证清单里的厂商形态必须在候选层被拒（含此前漏掉的 Google/JWT）
+        let google = concat!("AIza", "SyA1234567890abcdefghijklmnopqrstuv");
+        assert!(validate_cognitive_candidate(&cognitive_candidate(google)).is_err());
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            ".dBjftJeZ4CVPmB92K27uhbUJU1p1r"
+        );
+        assert!(validate_cognitive_candidate(&cognitive_candidate(jwt)).is_err());
+
+        let mut intention = cognitive_candidate("可能会考虑迁移到新数据库");
+        intention.layer = CognitiveLayer::Intention;
+        assert!(validate_cognitive_candidate(&intention).is_err());
+
+        assert!(
+            validate_cognitive_candidate(&cognitive_candidate("服务使用 PostgreSQL 15")).is_ok()
+        );
+    }
 }

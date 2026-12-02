@@ -26,7 +26,7 @@
 | 5 | 检索范围解析与扇出 | `memory_search` / `working_experience_search` 各一份“namespace XOR collection、显式 fail-closed、集合扇出 skip” | 中高（授权语义分叉） | 抽 `SearchScope`，统一解析与拒绝策略 | ✅ 批次 4 |
 | 6 | 命名空间 ACL 前置校验 | `memory` / `working` / `chat` / `coding` 四个服务各写一份 scope + `AccessChecker` 检查 | 高（漏一个就是越权） | 抽 `AuthGate`，四服务共用 | ✅ 批次 4 |
 | 7 | 领域枚举取值 | `MemoryKind::all()` 已存在但无人使用；MCP schema 另抄 `KIND_ENUM` 与 9 处字面量 | 中高（加枚举值必漏 schema） | 枚举补 `all()/as_str()`，schema 由领域枚举生成；加契约测试 | ✅ 批次 5 |
-| 8 | CJS 双路召回失败语义 | 两路都报错时返回成功空数组，权限/存储故障被吞成“没有记忆” | 中高（误导 Agent） | 仅“命名空间未初始化”降级，其余错误透传；补测试 | ✅ 批次 6 |
+| 8 | CJS 双路召回失败语义 | 两路都报错时返回成功空数组，权限/存储故障被吞成“没有记忆” | 中高（误导 Agent） | 两路都失败一律透传真实错误（不对“未初始化”做特判）；补测试 | ✅ 批次 6 |
 | 9 | 全量备份实体收集 | `create()` 里 10 段相同循环，每段重复 `list_namespaces()` | 中（加实体必漏一处） | 抽 `collect_all` 单次扫描；保留 v6 载荷逐字节契约 | ✅ 批次 6 |
 | 10 | MCP 工具参数解析样板 | 37 份 `from_value + InvalidArgument("参数不符合 X schema")` | 中（新增工具靠手抄） | 抽 `parse_args`；加源码级防回归测试 | ✅ 批次 6 |
 | 11 | 工具契约三方一致性 | 黄金快照只锁 schema，不校验 dispatch/scope 是否覆盖同一组工具 | 中高（新工具漏分发） | 增加 schema 名单 ↔ dispatch 名单 ↔ scope 表断言 | ✅ 批次 2 |
@@ -45,7 +45,13 @@
 | 备份 `checksum_v6` / `payload_of` | 保留 | 两个函数分别负责“校验”与“组装”，签名相同但语义不同；合并会让恢复侧复用写入侧逻辑，反而耦合 |
 | CJS `AutoClassifier` 关键词 | 保留 | 是生态适配层的外部协议启发式，不是领域 `MemoryKind` 的权威分类 |
 
-## 四、停止条件
+## 四、需要人决定（先记录，不擅自改）
+
+| 项 | 现状 | 选项 | 影响 |
+|---|---|---|---|
+| 原始 `memory_put` 是否也拒绝凭证 | 只有认知候选 / 经验 / 代码 diff 三条路径调用 `contains_sensitive_credentials`；原始记忆写入不拦截 | A. 保持现状（原始记忆是调用方自负责的原文）；B. `validate_new` 也接入闸门 | B 会让“把密钥当业务数据保存”的现有调用从成功变 `InvalidArgument`，属于对外行为变更；需产品确认 |
+
+## 五、停止条件
 
 - 前 15 项完成；或
 - 连续 3 批既未发现 bug、也未消除走样重复；或

@@ -32,7 +32,7 @@
 - `crates/mcp/src/lib.rs`：工具数注释 28 → 38。
 
 **验证**
-- `cargo test -p mcp`：94 lib + 6 contract + 2 cjs + doc 全绿；黄金快照未变化。
+- `cargo test -p mcp`：94 lib + 2 contract + 6 cjs + doc 全绿；黄金快照未变化。
 - 故意删除 `memory_stats` 的 dispatch 分支：新测试以“工具 memory_stats 出现在 schema 中但没有 dispatch 分支”失败；恢复后通过。
 
 
@@ -64,7 +64,7 @@
 - `crates/mcp/src/tools/tests.rs`：新增集合扇出跳过 / 显式 fail-closed 的端到端测试。
 
 **验证**
-- `cargo test -p mem-core -p mcp` 全绿（128 lib + 11 + 1 + 95 mcp lib + 6 contract + 2 cjs）。
+- `cargo test -p mem-core -p mcp` 全绿（128 lib + 11 + 1 + 95 mcp lib + 2 contract + 6 cjs）。
 - `cargo clippy -p mem-core --all-targets -- -D warnings`。
 - 检索范围回归测试：允许 + 拒绝两个命名空间的集合只返回允许项，显式访问拒绝项报错。
 
@@ -81,7 +81,7 @@
 - `crates/mcp/tests/data/tool_schemas.golden.json`：有意刷新（diff 仅 layer enum 与状态顺序）。
 
 **验证**
-- `cargo test -p mcp` 全绿（95 lib + 6 contract + 3 doc）。
+- `cargo test -p mcp` 全绿（95 lib + 3 contract + 6 cjs + 3 doc）。
 - 故意把 `memory_put.kind` 改回 `["fact"]`：契约测试以 `["fact"] != 六元素清单` 失败，恢复后通过。
 - `cargo clippy -p mcp -p mem-core -p common --all-targets -- -D warnings`。
 
@@ -137,3 +137,19 @@
 - `cargo build --workspace` 与 `cargo build --release --workspace` 均通过。
 - 故意改错 README scope、删除 `.env.example` 的 `HUB_COGNITIVE_EXTRACTOR`：
   对应测试分别失败，恢复后通过。
+
+## 独立审查（7 批之后）
+
+- **审查方式**：单独的子 Agent 只读审查 `d5aae1e..HEAD` 的全部 diff。
+- **阻断项已修**：BUG-001 原复现写成 `memory_put`，但该路径本来就不调用凭证闸门；
+  已改为 `coding_revision_record`，并在 ADR/COMPARISON/权威表明确“闸门只覆盖
+  认知候选 / 经验 / 代码 diff”。原始 `memory_put` 是否也拦截列为待确认（见任务池）。
+- **建议项已修**：
+  - `create_safety_backup` 的第三份 10 实体清单改为复用 `load_assets`；
+  - 新增 `validate_cognitive_candidate` 单测（文档原先指向不存在的测试）；
+  - `invalid_args` 源码门禁改为递归扫描子目录；
+  - 凭证测试补 PEM 样本，并对连接串口令/PEM 块做“敏感值不残留”断言；
+  - 修正 PROGRESS 中 contract 测试计数与 CJS 任务描述。
+- **保留意见**：CJS 首次未初始化命名空间现在返回 `E_INSUFFICIENT_SCOPE`，这是
+  fail-closed 的有意行为；若产品希望“首次返回空”，需要区分“未初始化”与“无权限”，
+  属后续需求。

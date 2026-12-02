@@ -5,7 +5,7 @@
 
 | # | 概念 | 之前 | 现在 | 靠什么拦住 | 看得见的变化 |
 |---|---|---|---|---|---|
-| 1 | 凭证形态 | 2 份：写入闸门与脱敏各一份；Google Key / JWT / 连接串口令只在脱敏侧 | 1 份：`mem-core/src/credential.rs`，两侧共用 | `credential` 双向测试 | Google/JWT/连接串口令现在写入即拒；证据脱敏不变 |
+| 1 | 凭证形态 | 2 份：写入闸门与脱敏各一份；Google Key / JWT / 连接串口令只在脱敏侧 | 1 份：`mem-core/src/credential.rs`，两侧共用 | `credential` 双向测试 | Google/JWT/连接串口令在认知候选/经验/代码 diff 三条写入路径即拒；证据脱敏不变（原始 `memory_put` 是否也拦截待确认） |
 | 2 | 工具所需 scope | 字符串 `match`，未知值 `continue` = 不校验（fail-open） | `ToolDefinition.required_scope: common::Scope` | 编译期类型 + schema/dispatch/scope 测试 | 拼错 scope 不再能编译；工具对外字符串不变 |
 | 3 | 内存后端向量近邻 | 点积；维度不符静默返回空 | 真余弦；维度不符 `InvalidArgument` | `test_similar_uses_true_cosine...` / `test_similar_filters_status_and_dim` | 内存排序与 pgvector 一致；换维度会显式失败 |
 | 4 | 内存后端过期归档 | 先快照再回写，可覆盖并发 `revise` | 单写锁内原子判定，锁外写版本 | `test_archive_expired` | 不再丢更新；重复清扫不重复归档 |

@@ -21,6 +21,9 @@
 - **影响**：
   - 写入闸门新增拦截 Google API Key、JWT、`scheme://user:password@host` 连接串。
     这是 bug 修复，可能让此前可写入的敏感内容改为 `InvalidArgument`。
+  - **范围**：闸门只作用于调用 `contains_sensitive_credentials` 的三条路径
+    （认知候选、经验提炼、代码 diff）；原始 `memory_put` 不在本闸门内。
+    是否让原始记忆也拒绝凭证属于对外行为变更，记为待确认（见 TASK_POOL）。
   - 脱敏行为不变（新增的厂商模式此前已在脱敏侧存在）；私钥仍归类为 `PrivateKey`。
 - **兼容/回滚**：仅内部函数实现变化，公开函数名与签名不变；回滚只需还原 `credential.rs` 与两处调用。
 - **机器把关**：`credential::tests::every_vendor_pattern_is_blocked_and_redacted` 对每个厂商形态同时断言
@@ -152,7 +155,8 @@
   1. `load_assets(store, ns)` 是实体清单的唯一维护点；
   2. `RestoreSnapshot::append` 合并多命名空间，并**逐字段解构**（不用 `..`），
      `RestoreSnapshot` 新增字段时编译失败，强制维护者处理；
-  3. `create` 只解析一次命名空间列表，单命名空间与全量走同一条路径。
+  3. `create`、`system_snapshot` 与 `create_safety_backup` 全部复用 `load_assets`；
+     `create` 只解析一次命名空间列表，单命名空间与全量走同一条路径。
 - **影响**：v6 载荷字段、顺序、校验和不变；全量快照的 `list_namespaces` 从 10 次降为 1 次。
 - **机器把关**：现有备份/恢复测试全绿；`RestoreSnapshot` 加字段会触发编译错误。
 

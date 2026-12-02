@@ -85,7 +85,8 @@ pub const CREDENTIAL_PATTERNS: &[CredentialPattern] = &[
         group: Some(1),
         kind: CredentialKind::Credential,
     },
-    // Slack token
+    // Slack token。长度下界取 16：真实 Slack token 远长于此；
+    // 10–15 位的短串更像示例占位符，不作为凭证拦截。
     CredentialPattern {
         name: "Slack token",
         pattern: r"(?:^|[^A-Za-z0-9_])(xox[baprse]-[A-Za-z0-9\-]{16,})",
@@ -183,6 +184,11 @@ mod tests {
                 "connection string",
                 "postgres://app:sup3rs3cret@db.internal:5432/memory_hub".to_string(),
             ),
+            (
+                "PEM private key",
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\nabcdef+/=\n-----END RSA PRIVATE KEY-----"
+                    .to_string(),
+            ),
         ]
     }
 
@@ -196,10 +202,28 @@ mod tests {
             let out = redact(&sample);
             assert!(out.has_findings(), "{name} 必须被脱敏: {sample}");
             assert!(
-                !out.text.contains(&sample) || out.text.contains("[已脱敏"),
-                "{name} 脱敏后不得保留原文: {}",
+                out.text.contains("[已脱敏"),
+                "{name} 必须生成脱敏占位符: {}",
                 out.text
             );
+            match name {
+                "PEM private key" => {
+                    assert!(!out.text.contains("MIIEowIBAAKCAQEA1234"));
+                    assert!(!out.text.contains("abcdef+/="));
+                }
+                "connection string" => {
+                    assert!(
+                        !out.text.contains("sup3rs3cret"),
+                        "连接串口令不得残留: {}",
+                        out.text
+                    );
+                }
+                _ => assert!(
+                    !out.text.contains(&sample),
+                    "{name} 脱敏后不得保留原文: {}",
+                    out.text
+                ),
+            }
         }
     }
 

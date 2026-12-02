@@ -10,7 +10,7 @@
 
 | 你要做什么 | 唯一/权威实现 | 不要另写 | 机器检查 |
 |---|---|---|---|
-| 判断文本像不像真实凭证（写入拒绝） | `mem-core/src/credential.rs`（厂商形态）+ `domain::contains_sensitive_credentials`（写入策略） | 不要在业务层再写 `sk-`/`ghp_` 正则 | `credential::tests::every_vendor_pattern_is_blocked_and_redacted` |
+| 判断文本像不像真实凭证（认知候选/经验/代码 diff 写入拒绝） | `mem-core/src/credential.rs`（厂商形态）+ `domain::contains_sensitive_credentials`（写入策略） | 不要在业务层再写 `sk-`/`ghp_` 正则 | `credential::tests::every_vendor_pattern_is_blocked_and_redacted` |
 | 证据落库前脱敏 | `mem-core/src/redaction.rs`（`redact` / `sanitize_evidence_excerpt`） | 不要在 chat/working/coding 各写一套 | `redaction::tests::*` |
 | 内容规范化与去重指纹 | `mem-core/src/fingerprint.rs`（`canonical_form` / `content_fingerprint`） | 不要用 `trim().to_lowercase()` 之类近似替代 | `fingerprint::tests::*`（保留否定词/版本号/路径） |
 | CJK 分词 / FTS 词元 | `mem-core/src/cjk.rs`（`tokenize_for_fts` / `fts_*`） | 不要在 store 或 retrieval 另写 bigram | `store` 迁移回填测试、`retrieval` 词法测试 |

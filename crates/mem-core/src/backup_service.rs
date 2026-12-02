@@ -392,18 +392,18 @@ impl DefaultBackupService {
             return Ok(None);
         }
         let store = self.scoped(auth);
-        let entries = store.all_in_namespace(namespace, true).await?;
-        let memory_versions = store.all_versions_in_namespace(namespace).await?;
-        let evidences = store.all_evidence_in_namespace(namespace).await?;
-        let relations = store.all_relations_in_namespace(namespace).await?;
-        let tasks = store.all_tasks_in_namespace(namespace).await?;
-        let experiences = store.all_experiences_in_namespace(namespace).await?;
-        let experience_versions = store
-            .all_experience_versions_in_namespace(namespace)
-            .await?;
-        let task_experiences = store.all_task_experiences_in_namespace(namespace).await?;
-        let coding_threads = store.all_threads_in_namespace(namespace).await?;
-        let coding_revisions = store.all_revisions_in_namespace(namespace).await?;
+        let RestoreSnapshot {
+            entries,
+            memory_versions,
+            evidences,
+            relations,
+            tasks,
+            experiences,
+            experience_versions,
+            task_experiences,
+            coding_threads,
+            coding_revisions,
+        } = Self::load_assets(&store, namespace).await?;
         if entries.is_empty()
             && evidences.is_empty()
             && relations.is_empty()
