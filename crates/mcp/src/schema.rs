@@ -27,8 +27,8 @@ pub struct ToolDefinition {
     /// 工具是否会与外部世界交互（网络调用、第三方系统等）。
     /// 本服务所有工具均只操作内部存储，因此一律为 false。
     pub open_world: bool,
-    /// 声明的作用域：memory:read | memory:write | memory:admin
-    pub required_scope: &'static str,
+    /// 声明的作用域（强类型：拼写错误在编译期失败，不会退化成“不校验”）
+    pub required_scope: common::Scope,
     pub input_schema: Value,
 }
 
@@ -119,7 +119,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "kind", "content"],
@@ -170,7 +170,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -197,7 +197,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "id"],
@@ -229,7 +229,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: true,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "id"],
@@ -247,7 +247,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -322,7 +322,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -375,7 +375,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -392,7 +392,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "id"],
@@ -411,7 +411,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -439,7 +439,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -459,7 +459,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: true,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["backup_id"],
@@ -481,7 +481,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -513,7 +513,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -530,7 +530,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["proposal_id", "action"],
@@ -558,7 +558,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -595,7 +595,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -613,7 +613,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "agent_id"],
@@ -638,7 +638,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: true,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "agent_id"],
@@ -657,7 +657,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["name", "filter"],
@@ -683,7 +683,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -697,7 +697,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: true,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["collection_id"],
@@ -714,7 +714,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["collection_id", "agent_id"],
@@ -732,7 +732,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:admin",
+            required_scope: common::Scope::Admin,
             input_schema: json!({
                 "type": "object",
                 "required": ["collection_id", "agent_id"],
@@ -751,7 +751,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "turns"],
@@ -795,7 +795,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["proposal_id", "decision"],
@@ -830,7 +830,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -859,7 +859,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "task"],
@@ -895,7 +895,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "task_id", "status"],
@@ -931,7 +931,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "task", "solution"],
@@ -997,7 +997,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "experience_id", "score"],
@@ -1025,7 +1025,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "experience_id", "action"],
@@ -1056,7 +1056,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "experience_id"],
@@ -1084,7 +1084,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["query"],
@@ -1137,7 +1137,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: false,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "repository", "title"],
@@ -1181,7 +1181,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:write",
+            required_scope: common::Scope::Write,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "repository", "file_path", "diff_content", "change_kind"],
@@ -1266,7 +1266,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -1285,7 +1285,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace"],
@@ -1306,7 +1306,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
             destructive: false,
             idempotent: true,
             open_world: false,
-            required_scope: "memory:read",
+            required_scope: common::Scope::Read,
             input_schema: json!({
                 "type": "object",
                 "required": ["namespace", "revision_id"],
@@ -1395,13 +1395,10 @@ mod tests {
     fn test_scopes_are_declared_and_known() {
         for d in get_tool_definitions() {
             assert!(
-                matches!(
-                    d.required_scope,
-                    "memory:read" | "memory:write" | "memory:admin"
-                ),
+                common::Scope::all().contains(&d.required_scope),
                 "工具 {} 的作用域声明非法: {}",
                 d.name,
-                d.required_scope
+                d.required_scope.as_str()
             );
         }
     }
@@ -1411,7 +1408,7 @@ mod tests {
         for d in get_tool_definitions() {
             if d.read_only {
                 assert!(
-                    matches!(d.required_scope, "memory:read" | "memory:admin"),
+                    matches!(d.required_scope, common::Scope::Read | common::Scope::Admin),
                     "只读工具 {} 必须申请 read 或 admin 作用域",
                     d.name
                 );
@@ -1440,7 +1437,7 @@ mod tests {
     #[test]
     fn test_write_tools_require_namespace() {
         for d in get_tool_definitions() {
-            if d.name.starts_with("memory_") && d.required_scope == "memory:write" {
+            if d.name.starts_with("memory_") && d.required_scope == common::Scope::Write {
                 let required = d.input_schema["required"].as_array().unwrap();
                 let has_ns = required.iter().any(|v| v == "namespace");
                 // resolve 的命名空间来自提案本体，其余写工具必须显式带 namespace

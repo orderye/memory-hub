@@ -1711,3 +1711,30 @@ async fn test_cognitive_chat_propose_is_disabled_without_extractor() {
     assert_eq!(entries.len(), 1, "未启用抽取器时不得新增记忆: {items}");
     assert_eq!(entries[0]["content"], "先有的一条记忆");
 }
+
+/// 契约三方一致性：schema 里的每个工具都必须
+/// 1) 有 scope（否则传输层不会做作用域校验）；
+/// 2) 有 dispatch 分支（否则调用时才报“未知工具”）。
+///
+/// 这里用空参数调用：绝大多数工具会在参数解析阶段返回 `E_INVALID_ARGUMENT`，
+/// 不会产生副作用；真正要排除的是 dispatch 兜底分支的“未知工具”。
+#[tokio::test]
+async fn test_every_schema_tool_is_dispatchable_and_scoped() {
+    let (dispatcher, auth) = harness();
+    for def in crate::schema::get_tool_definitions() {
+        assert!(
+            crate::transport::required_scope_for_tool(def.name).is_some(),
+            "工具 {} 缺少 required_scope，传输层将跳过作用域校验",
+            def.name
+        );
+        let res = dispatcher.dispatch(&auth, def.name, arg(json!({}))).await;
+        if let Some(detail) = res.structured_content {
+            let message = detail["message_zh"].as_str().unwrap_or_default();
+            assert!(
+                !message.starts_with("未知工具"),
+                "工具 {} 出现在 schema 中但没有 dispatch 分支",
+                def.name
+            );
+        }
+    }
+}

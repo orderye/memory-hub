@@ -25,3 +25,19 @@
 - **兼容/回滚**：仅内部函数实现变化，公开函数名与签名不变；回滚只需还原 `credential.rs` 与两处调用。
 - **机器把关**：`credential::tests::every_vendor_pattern_is_blocked_and_redacted` 对每个厂商形态同时断言
   “写入拒绝”与“脱敏命中”；`ordinary_business_text_is_not_flagged` 锁住误报回归。
+
+## ADR-002 工具作用域改为强类型，并锁住 schema/dispatch/scope 三方一致
+
+- **日期**：2026-12-02
+- **批次**：2
+- **背景**：`ToolDefinition.required_scope` 是 `&'static str`，传输层再用 `match` 映射成
+  `common::Scope`；未知字符串走 `continue`，结果是**该工具完全不校验作用域**（fail-open）。
+  同时黄金快照只锁 schema，新工具漏接 `dispatch` 只会在调用时暴露。
+- **决策**：
+  1. `required_scope` 改为 `common::Scope`，拼写错误在编译期失败；
+  2. `required_scope_for_tool` 直接克隆强类型值，不再有“未知字符串”分支；
+  3. 新增 `test_every_schema_tool_is_dispatchable_and_scoped`：schema 中每个工具都必须
+     有 scope，且空参数调用不能落到“未知工具”兜底分支。
+- **影响**：内部类型变化；MCP 工具名、参数、scope 字符串与黄金快照完全不变。
+- **机器把关**：故意删除 `memory_stats` 的 dispatch 分支后，该测试立即失败并以工具名报错；
+  恢复后通过。

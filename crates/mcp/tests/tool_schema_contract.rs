@@ -39,7 +39,7 @@ fn snapshot() -> Value {
                 .unwrap_or_else(|| json!([]));
             json!({
                 "name": d.name,
-                "required_scope": d.required_scope,
+                "required_scope": d.required_scope.as_str(),
                 "read_only": d.read_only,
                 "destructive": d.destructive,
                 "idempotent": d.idempotent,

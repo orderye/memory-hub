@@ -114,17 +114,10 @@ pub fn hub_error_to_jsonrpc(err: &HubError) -> (i64, String, Value) {
 pub fn required_scope_for_tool(tool: &str) -> Option<Scope> {
     TOOL_SCOPE_MAP
         .get_or_init(|| {
-            let mut m = HashMap::new();
-            for d in get_tool_definitions() {
-                let scope = match d.required_scope {
-                    "memory:read" => Scope::Read,
-                    "memory:write" => Scope::Write,
-                    "memory:admin" => Scope::Admin,
-                    _ => continue,
-                };
-                m.insert(d.name, scope);
-            }
-            m
+            get_tool_definitions()
+                .iter()
+                .map(|d| (d.name, d.required_scope.clone()))
+                .collect()
         })
         .get(tool)
         .cloned()

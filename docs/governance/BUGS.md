@@ -21,3 +21,15 @@
   对每条共享模式同时断言“写入拒绝”和“脱敏命中”。
 - **兼容性**：此前可写入的 Google Key / JWT / 连接串口令现在会被拒（`E_INVALID_ARGUMENT`），
   属于安全修复；不涉及表结构或对外工具签名。
+
+## BUG-002 工具作用域字符串拼错会静默关闭鉴权（潜在 fail-open）
+
+- **状态**：已修（批次 2）
+- **影响谁**：所有 MCP 调用方；一旦新增工具或重命名 scope 时拼错，该工具将对任何已认证
+  Agent 开放，绕过 `memory:read/write/admin` 校验。
+- **复现**（修复前）：把任一 `ToolDefinition.required_scope` 改成 `"memory:reed"`，
+  编译通过；`required_scope_for_tool` 的 `match` 落到 `_ => continue`，该工具不扣 scope。
+- **根因**：scope 用字符串表达，映射函数把未知值当“无需校验”。
+- **修复**：字段改为 `common::Scope`；映射表直接使用强类型值，不存在未知分支。
+- **防回归**：`test_every_schema_tool_is_dispatchable_and_scoped` 同时断言每个工具都有 scope
+  与 dispatch 分支；golden 快照继续锁 `required_scope` 的对外字符串。
