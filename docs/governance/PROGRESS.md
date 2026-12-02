@@ -131,6 +131,9 @@
   `credential_pattern_guard` 的 `concat!` 拆样本要求；明确“不能只改 redaction”。
 
 **验证**
-- `cargo test --workspace` 全绿。
+- `cargo test --workspace` 全绿；`cargo test -p retrieval --test eval_bench`
+  （5 passed / 4 ignored）与 `cargo test -p consolidation --test consolidation_eval`
+  （11 passed）无回归。
+- `cargo build --workspace` 与 `cargo build --release --workspace` 均通过。
 - 故意改错 README scope、删除 `.env.example` 的 `HUB_COGNITIVE_EXTRACTOR`：
   对应测试分别失败，恢复后通过。
