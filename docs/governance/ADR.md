@@ -101,3 +101,28 @@
 - **机器把关**：`test_search_scope_fanout_skips_denied_but_explicit_fails_closed`
   用一个允许 + 一个拒绝的集合，断言扇出返回 1 条且 `skipped_namespaces` 命中，
   同时显式访问被拒绝的命名空间必须报错。
+
+## ADR-007 领域枚举成为 MCP schema 的唯一来源
+
+- **日期**：2026-12-02
+- **批次**：5
+- **背景**：`MemoryKind::all()` 早已存在但无人使用；MCP schema 另维护
+  `KIND_ENUM` 与 9 处字面量枚举。新增一个 `MemoryKind` / `MemoryScene` 取值时，
+  schema 不会自动跟随，Agent 会拿到过期契约。
+  另外 `memory_search.layer` 只声明 `type: string`，但实现按 `CognitiveLayer` 反序列化，
+  schema 没有把可接受值告诉调用方。
+- **决策**：
+  1. 领域枚举补 `all()`（`MemoryScene` / `CognitiveLayer` / `MemoryStatus` /
+     `ExperienceStatus` / `CognitiveProposalStatus` / `TaskStatus` / `CodeChangeKind` /
+     `ExperienceTransition` / `RestoreMode` / `ProposalStatus`），
+     `RestoreMode` / `ProposalStatus` 同时补 `as_str()`；
+  2. `TaskStatus::terminal()` 表达“任务终态”这个子集，避免 schema 再抄一份三元素数组；
+  3. `common::ConsolidationMode::all()` 同理；
+  4. MCP schema 通过 `domain_values(...)` 生成 `enum`，删除 `KIND_ENUM`。
+- **影响**：对外 schema 的枚举值集合不变（仅 `cognitive_intentions_list.status` 的数组顺序
+  按领域声明顺序调整）；`memory_search.layer` 新增 `enum` 约束。后者只是把实现已有的
+  校验显式化，不新增拒绝（非法值本来就在反序列化时失败）。
+- **黄金快照**：有意刷新 `crates/mcp/tests/data/tool_schemas.golden.json`，diff 仅包含
+  layer enum 与状态枚举顺序。
+- **机器把关**：`test_schema_enums_are_generated_from_domain_enums` 逐项比对 11 个 schema 枚举；
+  故意把 `memory_put.kind` 改为 `["fact"]` 后测试以 `["fact"] != 六元素清单` 失败。

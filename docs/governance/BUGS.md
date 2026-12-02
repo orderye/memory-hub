@@ -54,3 +54,14 @@
 - **根因**：快照与回写分为两段，中间没有版本校验或同一把锁。
 - **修复**：在同一把 items 写锁内完成判定与归档，锁外只追加版本历史。
 - **防回归**：`test_archive_expired` 锁定“重复清扫不重复归档”。
+
+## BUG-005 memory_search 的 layer 契约缺少 enum，与实现不一致
+
+- **状态**：已修（批次 5）
+- **影响谁**：按 schema 生成参数的 Agent；schema 说 `layer` 是任意字符串，实际实现按
+  `CognitiveLayer` 反序列化，非法值返回 `E_INVALID_ARGUMENT`。
+- **复现**（修复前）：读取 `memory_search.input_schema.properties.layer`，只有
+  `{"type":"string"}`，没有 `enum`；传 `"layer": "bogus"` 得到参数错误。
+- **根因**：字段 schema 手写时漏掉枚举，而领域枚举没有统一的 schema 生成入口。
+- **修复**：`memory_search.layer` 与其它枚举字段统一由 `domain_values` 生成。
+- **防回归**：`test_schema_enums_are_generated_from_domain_enums` 覆盖该字段。

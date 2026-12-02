@@ -33,6 +33,11 @@ impl ConsolidationMode {
         }
     }
 
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [ConsolidationMode] {
+        &[ConsolidationMode::Rules, ConsolidationMode::Hybrid]
+    }
+
     /// 解析模式名；未知值返回可读错误，**不做静默猜测**
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {

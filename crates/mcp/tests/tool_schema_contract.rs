@@ -159,3 +159,114 @@ fn test_snapshot_covers_all_tools_and_keeps_base_tools() {
         assert!(names.contains(&expected), "缺少认知工具: {expected}");
     }
 }
+
+/// 领域枚举是 schema 的唯一来源：新增枚举值后 schema 必须自动跟随，
+/// 不允许再出现第二份字面量清单。
+#[test]
+fn test_schema_enums_are_generated_from_domain_enums() {
+    fn tool(name: &str) -> &'static mcp::ToolDefinition {
+        mcp::get_tool_definitions()
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap_or_else(|| panic!("缺少工具 {name}"))
+    }
+    fn strings<T>(all: &[T], f: fn(&T) -> &'static str) -> Vec<String> {
+        all.iter().map(|v| f(v).to_string()).collect()
+    }
+    fn enum_at(tool_name: &str, path: &[&str]) -> Vec<String> {
+        let mut node = &tool(tool_name).input_schema;
+        for key in path {
+            node = &node[key];
+        }
+        node.as_array()
+            .unwrap_or_else(|| panic!("{tool_name} 的 {path:?} 不是数组"))
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    assert_eq!(
+        enum_at("memory_put", &["properties", "kind", "enum"]),
+        strings(mem_core::MemoryKind::all(), mem_core::MemoryKind::as_str)
+    );
+    assert_eq!(
+        enum_at("memory_search", &["properties", "scene", "enum"]),
+        strings(mem_core::MemoryScene::all(), mem_core::MemoryScene::as_str)
+    );
+    assert_eq!(
+        enum_at("memory_search", &["properties", "layer", "enum"]),
+        strings(
+            mem_core::CognitiveLayer::all(),
+            mem_core::CognitiveLayer::as_str
+        )
+    );
+    assert_eq!(
+        enum_at("memory_search", &["properties", "kinds", "items", "enum"]),
+        strings(mem_core::MemoryKind::all(), mem_core::MemoryKind::as_str)
+    );
+    assert_eq!(
+        enum_at("memory_list", &["properties", "statuses", "items", "enum"]),
+        strings(
+            mem_core::MemoryStatus::all(),
+            mem_core::MemoryStatus::as_str
+        )
+    );
+    assert_eq!(
+        enum_at("memory_restore", &["properties", "mode", "enum"]),
+        strings(mem_core::RestoreMode::all(), mem_core::RestoreMode::as_str)
+    );
+    assert_eq!(
+        enum_at("memory_consolidate", &["properties", "mode", "enum"]),
+        common::ConsolidationMode::all()
+            .iter()
+            .map(|m| m.as_str().to_string())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        enum_at(
+            "cognitive_intentions_list",
+            &["properties", "status", "enum"]
+        ),
+        strings(
+            mem_core::CognitiveProposalStatus::all(),
+            mem_core::CognitiveProposalStatus::as_str
+        )
+    );
+    assert_eq!(
+        enum_at("working_task_finish", &["properties", "status", "enum"]),
+        strings(
+            mem_core::TaskStatus::terminal(),
+            mem_core::TaskStatus::as_str
+        )
+    );
+    assert_eq!(
+        enum_at(
+            "working_experience_transition",
+            &["properties", "action", "enum"]
+        ),
+        strings(
+            mem_core::ExperienceTransition::all(),
+            mem_core::ExperienceTransition::as_str
+        )
+    );
+    assert_eq!(
+        enum_at(
+            "working_experience_search",
+            &["properties", "include_statuses", "items", "enum"]
+        ),
+        strings(
+            mem_core::ExperienceStatus::all(),
+            mem_core::ExperienceStatus::as_str
+        )
+    );
+    assert_eq!(
+        enum_at(
+            "coding_revision_record",
+            &["properties", "change_kind", "enum"]
+        ),
+        strings(
+            mem_core::CodeChangeKind::all(),
+            mem_core::CodeChangeKind::as_str
+        )
+    );
+}

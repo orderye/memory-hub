@@ -26,6 +26,11 @@ pub enum MemoryScene {
 }
 
 impl MemoryScene {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [MemoryScene] {
+        &[MemoryScene::Chat, MemoryScene::Working, MemoryScene::Coding]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             MemoryScene::Chat => "chat",
@@ -65,6 +70,19 @@ pub enum CognitiveLayer {
 }
 
 impl CognitiveLayer {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [CognitiveLayer] {
+        &[
+            CognitiveLayer::Raw,
+            CognitiveLayer::Fact,
+            CognitiveLayer::Summary,
+            CognitiveLayer::Identity,
+            CognitiveLayer::Knowledge,
+            CognitiveLayer::Schema,
+            CognitiveLayer::Intention,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CognitiveLayer::Raw => "raw",
@@ -184,6 +202,17 @@ pub enum CognitiveProposalStatus {
 }
 
 impl CognitiveProposalStatus {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [CognitiveProposalStatus] {
+        &[
+            CognitiveProposalStatus::Candidate,
+            CognitiveProposalStatus::PendingReview,
+            CognitiveProposalStatus::Accepted,
+            CognitiveProposalStatus::Rejected,
+            CognitiveProposalStatus::Superseded,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CognitiveProposalStatus::Candidate => "candidate",
@@ -507,6 +536,25 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
+    /// 全部取值
+    pub fn all() -> &'static [TaskStatus] {
+        &[
+            TaskStatus::Running,
+            TaskStatus::Completed,
+            TaskStatus::Failed,
+            TaskStatus::Cancelled,
+        ]
+    }
+
+    /// 可作为任务终态的状态（start 之后只允许流转到这三种）
+    pub fn terminal() -> &'static [TaskStatus] {
+        &[
+            TaskStatus::Completed,
+            TaskStatus::Failed,
+            TaskStatus::Cancelled,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             TaskStatus::Running => "running",
@@ -588,6 +636,17 @@ pub enum ExperienceStatus {
 }
 
 impl ExperienceStatus {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [ExperienceStatus] {
+        &[
+            ExperienceStatus::Candidate,
+            ExperienceStatus::Active,
+            ExperienceStatus::Deprecated,
+            ExperienceStatus::Rejected,
+            ExperienceStatus::Archived,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ExperienceStatus::Candidate => "candidate",
@@ -646,6 +705,16 @@ pub enum ExperienceTransition {
 }
 
 impl ExperienceTransition {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [ExperienceTransition] {
+        &[
+            ExperienceTransition::Verify,
+            ExperienceTransition::Reject,
+            ExperienceTransition::Deprecate,
+            ExperienceTransition::Restore,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ExperienceTransition::Verify => "verify",
@@ -1025,6 +1094,16 @@ pub enum CodeChangeKind {
 }
 
 impl CodeChangeKind {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [CodeChangeKind] {
+        &[
+            CodeChangeKind::Add,
+            CodeChangeKind::Modify,
+            CodeChangeKind::Delete,
+            CodeChangeKind::Rename,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CodeChangeKind::Add => "add",
@@ -1244,6 +1323,15 @@ pub enum MemoryStatus {
 }
 
 impl MemoryStatus {
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [MemoryStatus] {
+        &[
+            MemoryStatus::Active,
+            MemoryStatus::Archived,
+            MemoryStatus::Merged,
+        ]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             MemoryStatus::Active => "active",
@@ -1660,6 +1748,23 @@ pub enum RestoreMode {
 }
 
 impl RestoreMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RestoreMode::DryRun => "dry_run",
+            RestoreMode::Merge => "merge",
+            RestoreMode::Replace => "replace",
+        }
+    }
+
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [RestoreMode] {
+        &[
+            RestoreMode::DryRun,
+            RestoreMode::Merge,
+            RestoreMode::Replace,
+        ]
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "dry_run" => Some(RestoreMode::DryRun),
@@ -1724,6 +1829,11 @@ pub enum IntegrationKind {
 }
 
 impl IntegrationKind {
+    /// 全部取值
+    pub fn all() -> &'static [IntegrationKind] {
+        &[IntegrationKind::Duplicate, IntegrationKind::Conflict]
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             IntegrationKind::Duplicate => "duplicate",
@@ -1747,6 +1857,27 @@ pub enum ProposalStatus {
     Merged,
     Dismissed,
     Expired,
+}
+
+impl ProposalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProposalStatus::Open => "open",
+            ProposalStatus::Merged => "merged",
+            ProposalStatus::Dismissed => "dismissed",
+            ProposalStatus::Expired => "expired",
+        }
+    }
+
+    /// 全部取值（MCP schema 的唯一来源）
+    pub fn all() -> &'static [ProposalStatus] {
+        &[
+            ProposalStatus::Open,
+            ProposalStatus::Merged,
+            ProposalStatus::Dismissed,
+            ProposalStatus::Expired,
+        ]
+    }
 }
 
 /// 整合提案

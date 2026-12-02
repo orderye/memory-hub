@@ -7,15 +7,72 @@
 
 use serde_json::{json, Value};
 
-/// 记忆类型枚举（schema 侧同步 domain 定义）
-const KIND_ENUM: &[&str] = &[
-    "fact",
-    "preference",
-    "episode",
-    "note",
-    "skill",
-    "procedure",
-];
+/// 从领域枚举生成 JSON Schema 的 `enum` 取值。
+///
+/// **唯一来源是 `mem-core` 的领域枚举**：新增/删除枚举值时 schema 自动跟随，
+/// 不再维护 `KIND_ENUM` 之类的第二份字面量。`get_tool_definitions` 只构建一次，
+/// 这里的 `Vec` 分配不会进入请求热路径。
+fn domain_values<T>(all: &[T], as_str: fn(&T) -> &'static str) -> Vec<&'static str> {
+    all.iter().map(as_str).collect()
+}
+
+fn scene_values() -> Vec<&'static str> {
+    domain_values(mem_core::MemoryScene::all(), mem_core::MemoryScene::as_str)
+}
+fn layer_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::CognitiveLayer::all(),
+        mem_core::CognitiveLayer::as_str,
+    )
+}
+fn kind_values() -> Vec<&'static str> {
+    domain_values(mem_core::MemoryKind::all(), mem_core::MemoryKind::as_str)
+}
+fn memory_status_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::MemoryStatus::all(),
+        mem_core::MemoryStatus::as_str,
+    )
+}
+fn experience_status_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::ExperienceStatus::all(),
+        mem_core::ExperienceStatus::as_str,
+    )
+}
+fn cognitive_status_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::CognitiveProposalStatus::all(),
+        mem_core::CognitiveProposalStatus::as_str,
+    )
+}
+fn restore_mode_values() -> Vec<&'static str> {
+    domain_values(mem_core::RestoreMode::all(), mem_core::RestoreMode::as_str)
+}
+fn transition_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::ExperienceTransition::all(),
+        mem_core::ExperienceTransition::as_str,
+    )
+}
+fn terminal_task_status_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::TaskStatus::terminal(),
+        mem_core::TaskStatus::as_str,
+    )
+}
+fn code_change_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::CodeChangeKind::all(),
+        mem_core::CodeChangeKind::as_str,
+    )
+}
+fn consolidation_mode_values() -> Vec<&'static str> {
+    common::ConsolidationMode::all()
+        .iter()
+        .map(|m| m.as_str())
+        .collect()
+}
 
 /// 工具元数据与模式描述
 pub struct ToolDefinition {
@@ -63,16 +120,16 @@ fn collection_filter_schema() -> Value {
                 "description": "显式命名空间列表；禁止 '*'（绑定不得成为全量授权）"
             },
             "scene": {
-                "enum": ["chat", "working", "coding"],
+                "enum": scene_values(),
                 "description": "记忆场景过滤（省略 = 不限）"
             },
             "layer": {
-                "enum": ["raw", "fact", "summary", "identity", "knowledge", "schema", "intention"],
+                "enum": layer_values(),
                 "description": "认知层级过滤（省略 = 不限）"
             },
             "kinds": {
                 "type": "array",
-                "items": { "enum": ["fact", "preference", "episode", "note", "skill", "procedure"] },
+                "items": { "enum": kind_values() },
                 "description": "记忆类型过滤（空 = 不限）"
             },
             "tags": {
@@ -82,7 +139,7 @@ fn collection_filter_schema() -> Value {
             },
             "statuses": {
                 "type": "array",
-                "items": { "enum": ["active", "archived", "merged"] },
+                "items": { "enum": memory_status_values() },
                 "description": "记忆状态过滤（空 = 仅 active）"
             },
             "include_experiences": {
@@ -92,7 +149,7 @@ fn collection_filter_schema() -> Value {
             },
             "experience_statuses": {
                 "type": "array",
-                "items": { "enum": ["candidate", "active", "deprecated", "rejected", "archived"] },
+                "items": { "enum": experience_status_values() },
                 "description": "经验状态过滤（空 = 默认可见状态）"
             }
         }
@@ -132,7 +189,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "maxLength": 128,
                         "description": "业务去重键（命名空间内唯一）；提供后 put 走 upsert 语义"
                     },
-                    "kind": { "enum": KIND_ENUM, "description": "记忆分类" },
+                    "kind": { "enum": kind_values(), "description": "记忆分类" },
                     "content": {
                         "type": "string",
                         "minLength": 1,
@@ -206,7 +263,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "namespace": ns_prop(),
                     "id": { "type": "string", "format": "uuid" },
                     "content": { "type": "string", "minLength": 1, "maxLength": 8192 },
-                    "kind": { "enum": KIND_ENUM },
+                    "kind": { "enum": kind_values() },
                     "tags": {
                         "type": "array",
                         "maxItems": 32,
@@ -268,7 +325,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "kinds": {
                         "type": "array",
                         "maxItems": 6,
-                        "items": { "enum": KIND_ENUM }
+                        "items": { "enum": kind_values() }
                     },
                     "tags": {
                         "type": "array",
@@ -295,11 +352,12 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     },
                     "scene": {
                         "type": "string",
-                        "enum": ["chat", "working", "coding"],
+                        "enum": scene_values(),
                         "description": "认知场景过滤（chat / working / coding，可选）"
                     },
                     "layer": {
                         "type": "string",
+                        "enum": layer_values(),
                         "description": "认知层级过滤（可选）"
                     },
                     "valid_at": {
@@ -332,12 +390,12 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "kinds": {
                         "type": "array",
                         "maxItems": 6,
-                        "items": { "enum": KIND_ENUM }
+                        "items": { "enum": kind_values() }
                     },
                     "statuses": {
                         "type": "array",
                         "maxItems": 3,
-                        "items": { "enum": ["active", "archived", "merged"] },
+                        "items": { "enum": memory_status_values() },
                         "default": ["active", "archived"]
                     },
                     "tags": {
@@ -467,7 +525,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 "properties": {
                     "backup_id": { "type": "string", "format": "uuid" },
                     "mode": {
-                        "enum": ["dry_run", "merge", "replace"],
+                        "enum": restore_mode_values(),
                         "default": "merge"
                     }
                 }
@@ -500,7 +558,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "覆盖默认重复判定阈值"
                     },
                     "mode": {
-                        "enum": ["rules", "hybrid"],
+                        "enum": consolidation_mode_values(),
                         "description": "候选发现模式：rules=纯本地规则整合（默认，不调用向量服务）；hybrid=向量辅助整合。默认禁止逐请求覆盖，需服务端开启 HUB_CONSOLIDATION_ALLOW_MODE_OVERRIDE"
                     }
                 }
@@ -582,7 +640,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "是否对高相似度重复自动合并"
                     },
                     "mode": {
-                        "enum": ["rules", "hybrid"],
+                        "enum": consolidation_mode_values(),
                         "description": "候选发现模式：rules=纯本地规则整合（默认，不调用向量服务）；hybrid=向量辅助整合。默认禁止逐请求覆盖，需服务端开启 HUB_CONSOLIDATION_ALLOW_MODE_OVERRIDE"
                     }
                 }
@@ -773,7 +831,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "对话轮次列表（包含角色与内容）"
                     },
                     "scene": {
-                        "enum": ["chat", "working", "coding"],
+                        "enum": scene_values(),
                         "description": "对话所属场景（默认 chat）"
                     },
                     "session_id": {
@@ -838,7 +896,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 "properties": {
                     "namespace": ns_prop(),
                     "status": {
-                        "enum": ["pending_review", "accepted", "rejected", "superseded", "candidate"],
+                        "enum": cognitive_status_values(),
                         "description": "认知提案状态过滤（对应 cognitive_chat_propose 产出的提案）"
                     },
                     "limit": {
@@ -873,7 +931,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "任务目标描述"
                     },
                     "scene": {
-                        "enum": ["chat", "working", "coding"],
+                        "enum": scene_values(),
                         "description": "任务发生场景（默认 working）"
                     },
                     "source_evidence_id": {
@@ -908,7 +966,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "任务 UUID"
                     },
                     "status": {
-                        "enum": ["completed", "failed", "cancelled"],
+                        "enum": terminal_task_status_values(),
                         "description": "任务终态"
                     },
                     "result_summary": {
@@ -1038,7 +1096,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "经验 UUID"
                     },
                     "action": {
-                        "enum": ["verify", "reject", "deprecate", "restore"],
+                        "enum": transition_values(),
                         "description": "verify 需要至少 N 个不同的已完成来源任务且 validation 已声明；reject/deprecate 必须给出 reason"
                     },
                     "reason": {
@@ -1116,7 +1174,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "include_statuses": {
                         "type": "array",
                         "items": {
-                            "enum": ["candidate", "active", "deprecated", "rejected", "archived"]
+                            "enum": experience_status_values()
                         },
                         "description": "显式限定经验状态（审计用）。缺省时排除 rejected/archived，且 candidate 排序权重低于 active"
                     },
@@ -1207,7 +1265,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "description": "代码变更 Unified Diff 文本（自动检测并禁止泄漏 Token/私钥）"
                     },
                     "change_kind": {
-                        "enum": ["add", "modify", "delete", "rename"],
+                        "enum": code_change_values(),
                         "description": "变更类型"
                     },
                     "thread_id": {

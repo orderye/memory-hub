@@ -376,11 +376,11 @@
           "status": {
             "description": "认知提案状态过滤（对应 cognitive_chat_propose 产出的提案）",
             "enum": [
+              "candidate",
               "pending_review",
               "accepted",
               "rejected",
-              "superseded",
-              "candidate"
+              "superseded"
             ]
           }
         },
@@ -1328,6 +1328,15 @@
           },
           "layer": {
             "description": "认知层级过滤（可选）",
+            "enum": [
+              "raw",
+              "fact",
+              "summary",
+              "identity",
+              "knowledge",
+              "schema",
+              "intention"
+            ],
             "type": "string"
           },
           "min_score": {

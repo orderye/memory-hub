@@ -2,7 +2,7 @@
 
 - 基线提交：`d5aae1e`
 - 工作分支：`governance/architecture-entropy`
-- 预算：7 批（当前 4/7）
+- 预算：7 批（当前 5/7）
 - 基线验证：`cargo test --workspace` 全绿（2026-12-02，本机）
 
 ## 批次 1 — 凭证形态唯一来源（✅）
@@ -67,3 +67,20 @@
 - `cargo test -p mem-core -p mcp` 全绿（128 lib + 11 + 1 + 95 mcp lib + 6 contract + 2 cjs）。
 - `cargo clippy -p mem-core --all-targets -- -D warnings`。
 - 检索范围回归测试：允许 + 拒绝两个命名空间的集合只返回允许项，显式访问拒绝项报错。
+
+
+## 批次 5 — 领域枚举成为 schema 唯一来源（✅）
+
+**改了什么**
+- `crates/mem-core/src/domain.rs`：为 10 个领域枚举补 `all()`；`RestoreMode`/`ProposalStatus`
+  补 `as_str()`；新增 `TaskStatus::terminal()`。
+- `crates/common/src/consolidation.rs`：`ConsolidationMode::all()`。
+- `crates/mcp/src/schema.rs`：删除 `KIND_ENUM` 与 9 处字面量枚举，改由 `domain_values` 生成；
+  补 `memory_search.layer` 的 enum。
+- `crates/mcp/tests/tool_schema_contract.rs`：新增 11 项 schema ↔ 领域枚举比对。
+- `crates/mcp/tests/data/tool_schemas.golden.json`：有意刷新（diff 仅 layer enum 与状态顺序）。
+
+**验证**
+- `cargo test -p mcp` 全绿（95 lib + 6 contract + 3 doc）。
+- 故意把 `memory_put.kind` 改回 `["fact"]`：契约测试以 `["fact"] != 六元素清单` 失败，恢复后通过。
+- `cargo clippy -p mcp -p mem-core -p common --all-targets -- -D warnings`。
