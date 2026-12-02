@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 43,
+  "tool_count": 45,
   "tools": [
     {
       "destructive": false,
@@ -804,6 +804,57 @@
     },
     {
       "destructive": false,
+      "idempotent": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "memory_ids": {
+            "description": "本次实际使用的记忆 id；省略则记录整段上下文",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "namespace": {
+            "description": "记忆命名空间（小写字母/数字/-/_/./*）；首次写入方自动成为 owner",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._*-]+$",
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 2048,
+            "type": "string"
+          },
+          "used": {
+            "description": "上下文/记忆是否被实际使用",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "namespace",
+          "context_id",
+          "used"
+        ],
+        "type": "object"
+      },
+      "name": "memory_context_feedback",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "namespace",
+        "context_id",
+        "used"
+      ],
+      "required_scope": "memory:write"
+    },
+    {
+      "destructive": false,
       "idempotent": true,
       "input_schema": {
         "additionalProperties": false,
@@ -833,6 +884,45 @@
         "type": "object"
       },
       "name": "memory_context_get",
+      "open_world": false,
+      "read_only": true,
+      "required": [
+        "namespace"
+      ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "namespace": {
+            "description": "记忆命名空间（小写字母/数字/-/_/./*）；首次写入方自动成为 owner",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[a-z0-9._*-]+$",
+            "type": "string"
+          },
+          "recent_limit": {
+            "default": 10,
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "since_days": {
+            "default": 30,
+            "maximum": 90,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "type": "object"
+      },
+      "name": "memory_cost_status",
       "open_world": false,
       "read_only": true,
       "required": [

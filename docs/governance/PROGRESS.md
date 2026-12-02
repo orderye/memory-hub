@@ -244,3 +244,22 @@
 - 独立审查修正：预算变化不命中旧缓存、缓存读失败降级、TTL=0 不写、
   页面链接复核与 `reviewed` 标记、active 计数同口径、agent_id 非 Option、
   过期缓存尽力清理；补预算/缓存测试。
+
+
+## Dreaming 方案 P3 运营化（✅）
+
+**改了什么**
+- `ContextCacheStore::delete_context_cache`；`DefaultMemoryService` 写入/修订/归档后
+  失效 Injected Context 缓存；Dreaming 产出后失效。
+- 迁移 023 `memory_context_feedback` + `ContextFeedbackStore`；
+  `memory_context_feedback` 记录上下文/记忆是否被使用。
+- 迁移 024 `llm_usage` + `LlmUsageStore`/`LlmUsageSink`；`LlmCognitiveExtractor`
+  上报 tokens/耗时/成功失败；`memory_cost_status` 聚合。
+- `ContextStore` 扩展反馈/成本；mcp-server 装配 `StoreUsageSink`。
+- `crates/llm/tests/real_model_eval.rs`：真实模型冒烟（ignored，env gated）。
+- 工具数 43→45；迁移数 22→24；README/权威表/ADR-017 同步。
+
+**验证**
+- `cargo test --workspace`（反馈/成本/缓存失效/上下文）。
+- `cargo clippy --workspace --all-targets -- -D warnings`、`cargo build --release --workspace`。
+- 真实模型冒烟未在本机执行（无真实端点）；CI 默认跳过，需显式 env + `--ignored`。

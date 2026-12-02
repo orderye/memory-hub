@@ -1,6 +1,6 @@
 //! MCP 工具执行器与双模输出生成
 //!
-//! 43 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
+//! 45 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
 //! **备份**（backup_create/backup_list/restore）、**整合**（integrate_scan/
 //! integration_list/integration_resolve），外加命名空间共享（grant/revoke）。
 //!
@@ -378,6 +378,8 @@ impl ToolDispatcher {
             "memory_page_get" => self.memory_page_get(auth, arguments).await,
             // ===== Injected Context（P3）=====
             "memory_context_get" => self.memory_context_get(auth, arguments).await,
+            "memory_context_feedback" => self.memory_context_feedback(auth, arguments).await,
+            "memory_cost_status" => self.memory_cost_status(auth, arguments).await,
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }

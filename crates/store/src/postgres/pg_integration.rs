@@ -1219,3 +1219,59 @@ async fn pg_context_cache_roundtrip() {
         .unwrap()
         .is_none());
 }
+
+/// P3：上下文反馈与 LLM 成本事件的 PostgreSQL 往返。
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_context_feedback_and_llm_usage_roundtrip() {
+    let store = store().await;
+    let ns = "it-ns-context-ops";
+    store
+        .ensure_namespace(ns, &AgentId::from("it-agent"))
+        .await
+        .unwrap();
+    let now = Utc::now();
+    store
+        .record_context_feedback(&ContextFeedback {
+            id: Uuid::new_v4(),
+            namespace: ns.to_string(),
+            agent_id: "it-agent".into(),
+            context_id: Uuid::new_v4(),
+            memory_id: None,
+            used: true,
+            note: Some("ok".into()),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let stats = store
+        .context_feedback_stats(ns, now - chrono::Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(stats.total, 1);
+    assert_eq!(stats.used, 1);
+
+    store
+        .record_llm_usage(&LlmUsageEvent {
+            id: Uuid::new_v4(),
+            namespace: ns.to_string(),
+            agent_id: "it-agent".into(),
+            operation: "cognitive_chat_propose".into(),
+            model: "test-model".into(),
+            prompt_tokens: 10,
+            completion_tokens: 4,
+            latency_ms: 12,
+            ok: true,
+            error_code: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let usage = store
+        .llm_usage_stats(ns, now - chrono::Duration::days(1), 5)
+        .await
+        .unwrap();
+    assert_eq!(usage.calls, 1);
+    assert_eq!(usage.prompt_tokens, 10);
+    assert_eq!(usage.recent.len(), 1);
+}

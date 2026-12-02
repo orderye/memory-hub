@@ -6,13 +6,14 @@
 use crate::domain::{
     BackupRecord, ChatCognitiveInput, CodingRevision, CodingThread, CognitiveCandidate,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, ContextCacheEntry,
-    DreamRun, DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus,
-    ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence,
-    MemoryExperience, MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind,
-    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
-    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
-    ProposalStatus, Scored, TaskStatus,
+    ContextFeedback, ContextFeedbackStats, DreamRun, DreamSessionSummary, DreamTranscript,
+    EvidenceSourceKind, ExperienceStatus, ExperienceVersion, IntegrationProposal, LlmUsageEvent,
+    LlmUsageStats, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter,
+    MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryTask,
+    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
+    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
+    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus, ProposalStatus, Scored,
+    TaskStatus,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -518,12 +519,56 @@ pub trait ContextCacheStore: Send + Sync {
 
     async fn put_context_cache(&self, entry: &ContextCacheEntry) -> Result<()>;
 
+    /// 删除命名空间的缓存；`agent_id=None` 表示该命名空间全部 Agent。
+    async fn delete_context_cache(&self, namespace: &str, agent_id: Option<&str>) -> Result<usize>;
+
     async fn purge_expired_context_cache(&self, now: DateTime<Utc>) -> Result<usize>;
 }
 
-/// ContextService 所需的存储能力组合（页面/记忆/授权/提案/缓存）。
-pub trait ContextStore: PageStore + CognitiveProposalStore + ContextCacheStore {}
-impl<T: PageStore + CognitiveProposalStore + ContextCacheStore> ContextStore for T {}
+/// 上下文使用反馈存储。
+#[async_trait]
+pub trait ContextFeedbackStore: Send + Sync {
+    async fn record_context_feedback(&self, feedback: &ContextFeedback) -> Result<()>;
+
+    async fn context_feedback_stats(
+        &self,
+        namespace: &str,
+        since: DateTime<Utc>,
+    ) -> Result<ContextFeedbackStats>;
+}
+
+/// LLM 调用成本存储。
+#[async_trait]
+pub trait LlmUsageStore: Send + Sync {
+    async fn record_llm_usage(&self, event: &LlmUsageEvent) -> Result<()>;
+
+    async fn llm_usage_stats(
+        &self,
+        namespace: &str,
+        since: DateTime<Utc>,
+        recent_limit: usize,
+    ) -> Result<LlmUsageStats>;
+}
+
+/// LLM 调用方使用的上报接口（同步路径不阻塞：失败只记日志）。
+#[async_trait]
+pub trait LlmUsageSink: Send + Sync {
+    async fn record(&self, event: LlmUsageEvent);
+}
+
+/// ContextService 所需的存储能力组合（页面/记忆/授权/提案/缓存/反馈/成本）。
+pub trait ContextStore:
+    PageStore + CognitiveProposalStore + ContextCacheStore + ContextFeedbackStore + LlmUsageStore
+{
+}
+impl<T> ContextStore for T where
+    T: PageStore
+        + CognitiveProposalStore
+        + ContextCacheStore
+        + ContextFeedbackStore
+        + LlmUsageStore
+{
+}
 
 /// PageService 所需的存储能力组合。
 pub trait PageStore: MemoryPageStore + MemoryStore + GrantStore {}

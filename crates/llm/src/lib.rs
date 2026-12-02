@@ -16,13 +16,16 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use common::{AppConfig, HubError, Result};
 use mem_core::{
-    ChatCognitiveExtractor, ChatCognitiveInput, CognitiveCandidate, CognitiveLayer, MemoryScene,
+    ChatCognitiveExtractor, ChatCognitiveInput, CognitiveCandidate, CognitiveLayer, LlmUsageEvent,
+    LlmUsageSink, MemoryScene,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tracing::{warn, Instrument};
+use uuid::Uuid;
 
 /// 单次抽取最多接受的候选数（防止模型输出膨胀）
 const MAX_CANDIDATES: usize = 20;
@@ -56,6 +59,7 @@ pub struct LlmCognitiveExtractor {
     api_key: Option<SecretString>,
     client: reqwest::Client,
     max_tokens: usize,
+    usage_sink: Option<Arc<dyn LlmUsageSink>>,
 }
 
 impl LlmCognitiveExtractor {
@@ -97,7 +101,42 @@ impl LlmCognitiveExtractor {
                 .map(|k| SecretString::new(k.into())),
             client,
             max_tokens,
+            usage_sink: None,
         })
+    }
+
+    /// 注入 LLM 调用成本上报（失败只记日志，不影响抽取）
+    pub fn with_usage_sink(mut self, sink: Arc<dyn LlmUsageSink>) -> Self {
+        self.usage_sink = Some(sink);
+        self
+    }
+
+    async fn report_usage(
+        &self,
+        input: &ChatCognitiveInput,
+        started: Instant,
+        ok: bool,
+        usage: Option<ChatUsage>,
+        error_code: Option<&str>,
+    ) {
+        let Some(sink) = &self.usage_sink else {
+            return;
+        };
+        let usage = usage.unwrap_or_default();
+        sink.record(LlmUsageEvent {
+            id: Uuid::new_v4(),
+            namespace: input.namespace.clone(),
+            agent_id: "cognitive".to_string(),
+            operation: "cognitive_chat_propose".to_string(),
+            model: self.model.clone(),
+            prompt_tokens: usage.prompt_tokens.unwrap_or(0).max(0),
+            completion_tokens: usage.completion_tokens.unwrap_or(0).max(0),
+            latency_ms: started.elapsed().as_millis() as i64,
+            ok,
+            error_code: error_code.map(str::to_string),
+            created_at: chrono::Utc::now(),
+        })
+        .await;
     }
 
     /// 从 `AppConfig` 构造；模式不是 `llm` 时由调用方决定是否调用。
@@ -259,11 +298,19 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
             req = req.bearer_auth(key.expose_secret());
         }
 
-        let resp = req
+        let started = Instant::now();
+        let resp = match req
             .send()
             .instrument(tracing::debug_span!("llm_chat_completion"))
             .await
-            .map_err(|_| HubError::Unavailable)?;
+        {
+            Ok(r) => r,
+            Err(_) => {
+                self.report_usage(input, started, false, None, Some("network"))
+                    .await;
+                return Err(HubError::Unavailable);
+            }
+        };
         let status = resp.status();
         let text = resp.text().await.map_err(|_| HubError::Unavailable)?;
         if !status.is_success() {
@@ -273,11 +320,14 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
                 body_len = text.len().min(ERROR_BODY_LIMIT),
                 "LLM 请求返回非成功状态"
             );
+            self.report_usage(input, started, false, None, Some("http_status"))
+                .await;
             return Err(HubError::Unavailable);
         }
 
         let parsed: ChatResponse = serde_json::from_str(&text)
             .map_err(|e| HubError::Internal(anyhow::anyhow!("LLM 响应不是合法 JSON: {}", e)))?;
+        let usage = parsed.usage.clone();
         let content = parsed
             .choices
             .into_iter()
@@ -286,7 +336,9 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
             .ok_or_else(|| {
                 HubError::Internal(anyhow::anyhow!("LLM 响应缺少 choices[0].message.content"))
             })?;
-        Self::parse_candidates(&content)
+        let candidates = Self::parse_candidates(&content)?;
+        self.report_usage(input, started, true, usage, None).await;
+        Ok(candidates)
     }
 }
 
@@ -294,6 +346,16 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
 struct ChatResponse {
     #[serde(default)]
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct ChatUsage {
+    #[serde(default)]
+    prompt_tokens: Option<i64>,
+    #[serde(default)]
+    completion_tokens: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,5 +555,62 @@ mod tests {
         let out = ex.extract_candidates(&input()).await.unwrap();
         assert_eq!(out.len(), MAX_CANDIDATES);
         assert!(!out.iter().any(|c| c.content.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct Sink(Arc<Mutex<Vec<LlmUsageEvent>>>);
+
+    #[async_trait]
+    impl LlmUsageSink for Sink {
+        async fn record(&self, event: LlmUsageEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    use async_trait::async_trait;
+
+    #[tokio::test]
+    async fn reports_usage_tokens() {
+        let server = wiremock::MockServer::start().await;
+        let body = serde_json::json!({
+            "choices": [{ "message": { "content": "{\"candidates\":[]}" } }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 3 }
+        });
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ex = LlmCognitiveExtractor::new(
+            format!("{}/v1/chat/completions", server.uri()),
+            "test-model",
+            None,
+            5_000,
+            512,
+        )
+        .unwrap()
+        .with_usage_sink(Arc::new(Sink(events.clone())));
+        let input = ChatCognitiveInput {
+            namespace: "ns".into(),
+            session_id: "s".into(),
+            messages: vec![mem_core::ChatMessage {
+                role: mem_core::ChatRole::User,
+                content: "hello".into(),
+                timestamp: None,
+            }],
+            occurred_at: None,
+        };
+        ex.extract_candidates(&input).await.unwrap();
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].ok);
+        assert_eq!(events[0].prompt_tokens, 12);
+        assert_eq!(events[0].completion_tokens, 3);
+        assert_eq!(events[0].model, "test-model");
     }
 }

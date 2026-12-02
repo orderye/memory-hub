@@ -8,7 +8,7 @@
 [![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
-[![MCP](https://img.shields.io/badge/MCP-43%20tools-purple.svg)](https://modelcontextprotocol.io/)
+[![MCP](https://img.shields.io/badge/MCP-45%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![M8ven Score](https://m8ven.ai/badge/mcp/orderye/memory-hub)](https://m8ven.ai/mcp/orderye/memory-hub?s=readme)
@@ -33,7 +33,7 @@
 - [四、记忆是怎么组织的](#四记忆是怎么组织的)
 - [五、检索是怎么工作的](#五检索是怎么工作的)
 - [六、安全与可靠性](#六安全与可靠性)
-- [七、MCP 工具清单（43 个）](#七mcp-工具清单43-个)
+- [七、MCP 工具清单（45 个）](#七mcp-工具清单45-个)
 - [八、项目结构](#八项目结构)
 - [九、开发、测试与质量门禁](#九开发测试与质量门禁)
 - [十、已知限制与下一步](#十已知限制与下一步)
@@ -65,7 +65,7 @@
 
 | 进程 | 对外形态 | 它管什么（打个比方） |
 | :--- | :--- | :--- |
-| **`mcp-server`** | HTTP `:3000`（`/mcp` Streamable HTTP、`/sse` 旧版 SSE），也支持 stdio | 图书馆前台：接收记忆读写与检索请求，对外提供 43 个 MCP 工具 |
+| **`mcp-server`** | HTTP `:3000`（`/mcp` Streamable HTTP、`/sse` 旧版 SSE），也支持 stdio | 图书馆前台：接收记忆读写与检索请求，对外提供 45 个 MCP 工具 |
 | **`auth-server`** | HTTP `:8080`，带网页控制台 | 门卫 + 办证处：注册账户、登记 Agent、发令牌（OAuth 2.1） |
 | **`backup-worker`** | 后台常驻 + 定时任务 | 夜班管理员：定时做备份快照、清理过期记忆、离线扫描重复与冲突 |
 | **PostgreSQL 15 + pgvector** | 数据文件 | 仓库本体（本地开发可以换成纯内存模式，重启即失忆，仅用于调试） |
@@ -89,7 +89,7 @@ flowchart TD
 
     subgraph Hub["mcp-server :3000"]
         Guard["鉴权与账户隔离检查"]
-        Tools["43 个工具路由"]
+        Tools["45 个工具路由"]
         Engines["认知引擎组<br/>对话 / 经验 / 代码 / 整合"]
         Search["混合检索引擎"]
         Guard --> Tools --> Engines
@@ -270,7 +270,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" \
 
 ### 接入 MCP 客户端：三种传输方式（Stdio / Streamable HTTP / SSE）
 
-MCP 客户端（Cherry Studio、Claude Desktop、Cursor、Cline、ZCode 等）添加服务器时都要选一种传输方式，本服务三种都支持，跑的是同一套 43 个工具，区别只在"JSON-RPC 帧怎么走"：
+MCP 客户端（Cherry Studio、Claude Desktop、Cursor、Cline、ZCode 等）添加服务器时都要选一种传输方式，本服务三种都支持，跑的是同一套 45 个工具，区别只在"JSON-RPC 帧怎么走"：
 
 | 客户端里的选项 | 地址 / 启动方式 | 什么时候用 |
 | :--- | :--- | :--- |
@@ -596,9 +596,9 @@ HUB_EMBED_MODEL=bge-m3
 
 ---
 
-## 七、MCP 工具清单（43 个）
+## 七、MCP 工具清单（45 个）
 
-`memory_*` 18 个基础盘 + 2 个 Dreaming + 2 个主题页 + 1 个上下文 = 23 个，`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理；共 43 个。
+`memory_*` 18 个基础盘 + 2 个 Dreaming + 2 个主题页 + 3 个上下文/成本 = 25 个，`cognitive_*` / `working_*` / `coding_*` 15 个是认知增强，`memory_collection_*` 5 个是集合治理；共 45 个。
 
 ### 1. 基础存取（4 个）
 
@@ -643,7 +643,7 @@ HUB_EMBED_MODEL=bge-m3
 | `memory_grant` | `memory:admin` | 把自己的命名空间授权给别的 Agent |
 | `memory_revoke` | `memory:admin` | 撤销授权，立即生效 |
 
-### 6. 认知增强与治理（25 个）
+### 6. 认知增强与治理（27 个）
 
 | 工具 | 权限 | 干什么 |
 | :--- | :--- | :--- |
@@ -672,6 +672,8 @@ HUB_EMBED_MODEL=bge-m3
 | `memory_pages_list` | `memory:read` | 列出主题页（派生视图，可按状态过滤） |
 | `memory_page_get` | `memory:read` | 读取单页正文与链接的 memory id |
 | `memory_context_get` | `memory:read` | 新会话开头取少量必读记忆 + 主题索引；按 token 预算裁剪 |
+| `memory_context_feedback` | `memory:write` | 记录上下文/记忆是否被使用，供质量评估与排序 |
+| `memory_cost_status` | `memory:read` | LLM 成本与上下文使用反馈面板（tokens/失败/最近调用） |
 
 ---
 
@@ -704,7 +706,7 @@ HUB_EMBED_MODEL=bge-m3
     ├── authz/                  # 鉴权：HS256 验签、受众校验、受保护资源元数据
     ├── auth-core/              # OAuth 原语：PKCE S256、令牌家族轮换、Argon2
     ├── auth-web/               # 授权服务：DCR、OAuth 端点、账户控制台
-    ├── mcp/                    # MCP 协议层：43 个工具 Schema（tools/ 按域拆分）、HTTP / SSE / stdio 传输（transport/）、生态适配拦截层（adapter/）
+    ├── mcp/                    # MCP 协议层：45 个工具 Schema（tools/ 按域拆分）、HTTP / SSE / stdio 传输（transport/）、生态适配拦截层（adapter/）
     ├── worker/                 # 后台任务：定时快照、过期清理、离线扫描；embedded 内嵌调度（两进程部署复用同一份作业）
     └── bins/                   # 三个可独立部署的二进制
         ├── mcp-server/
@@ -823,6 +825,9 @@ docker compose -f docker-compose.lite.yml up -d --build    # Lite
 14. **经验提炼与反馈的语义已变更**：`working_experience_distill` 只产出 `candidate`；`working_experience_feedback`
     只调反馈分、不再接受 `status` 参数。需要"立即可复用"的调用方应显式调用
     `working_experience_transition(action="verify")`，并满足来源与验证门槛。
+15. **P3 成本面板目前只统计 mcp-server 的 LLM 抽取**：`memory_cost_status` 的
+    tokens/调用数来自 `llm_usage` 事件；worker 内 Dreaming 的模型调用尚未注入
+    `LlmUsageSink`，后续统一接入。
 
 ---
 

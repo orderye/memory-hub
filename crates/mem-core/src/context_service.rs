@@ -6,14 +6,17 @@
 //! - **预算硬上限**：按近似 token 裁剪，`must_know` 优先，页面索引次之；
 //! - **短 TTL 缓存**：可按 `refresh` 立即重建；缓存不是事实源。
 
-use crate::access::ensure_read;
+use crate::access::{ensure_read, ensure_write};
 use crate::account_scope::scope_name;
-use crate::domain::{CognitiveProposalStatus, MemoryEntry, MemoryStatus, PageStatus};
+use crate::domain::{
+    CognitiveProposalStatus, ContextFeedback, MemoryEntry, MemoryStatus, PageStatus,
+};
 use crate::infra::{AccessChecker, ContextStore};
 use chrono::Utc;
 use common::{AuthCtx, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// 默认注入预算（token 近似值）
 pub const DEFAULT_CONTEXT_BUDGET_TOKENS: usize = 2_000;
@@ -103,6 +106,70 @@ impl ContextService {
             }
         }
         Ok(payload)
+    }
+
+    /// 记录调用方是否使用了注入的上下文/记忆。
+    pub async fn record_feedback(
+        &self,
+        auth: &AuthCtx,
+        namespace: &str,
+        context_id: Uuid,
+        memory_ids: &[Uuid],
+        used: bool,
+        note: Option<String>,
+    ) -> Result<usize> {
+        crate::access::validate_namespace(namespace)?;
+        ensure_write(self.access.as_deref(), auth, namespace).await?;
+        let internal = scope_name(&auth.account_id, namespace);
+        let now = Utc::now();
+        let targets: Vec<Option<Uuid>> = if memory_ids.is_empty() {
+            vec![None]
+        } else {
+            memory_ids.iter().copied().map(Some).collect()
+        };
+        for memory_id in &targets {
+            self.store
+                .record_context_feedback(&ContextFeedback {
+                    id: Uuid::new_v4(),
+                    namespace: internal.clone(),
+                    agent_id: auth.agent_id.clone(),
+                    context_id,
+                    memory_id: *memory_id,
+                    used,
+                    note: note.clone(),
+                    created_at: now,
+                })
+                .await?;
+        }
+        Ok(targets.len())
+    }
+
+    /// 成本/反馈面板：最近 N 天 LLM tokens、调用数与上下文使用反馈。
+    pub async fn cost_status(
+        &self,
+        auth: &AuthCtx,
+        namespace: &str,
+        since_days: u32,
+        recent_limit: usize,
+    ) -> Result<Value> {
+        crate::access::validate_namespace(namespace)?;
+        ensure_read(self.access.as_deref(), auth, namespace).await?;
+        let internal = scope_name(&auth.account_id, namespace);
+        let since = Utc::now() - chrono::Duration::days(i64::from(since_days.clamp(1, 90)));
+        let mut usage = self
+            .store
+            .llm_usage_stats(&internal, since, recent_limit.clamp(1, 50))
+            .await?;
+        for event in &mut usage.recent {
+            event.namespace = namespace.to_string();
+        }
+        let feedback = self.store.context_feedback_stats(&internal, since).await?;
+        Ok(json!({
+            "namespace": namespace,
+            "since_days": since_days.clamp(1, 90),
+            "usage": usage,
+            "feedback": feedback,
+        }))
     }
 
     async fn build(
@@ -223,6 +290,7 @@ impl ContextService {
         let total_pages = self.store.count_pages(internal, None).await?;
 
         Ok(json!({
+            "context_id": Uuid::new_v4(),
             "namespace": namespace,
             "budget_tokens": budget,
             "must_know": must_know,

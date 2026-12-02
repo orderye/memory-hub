@@ -10,13 +10,14 @@ use common::{AccountId, AgentId, HubError, Result};
 use mem_core::{
     AccountRecord, BackupRecord, CodingRevision, CodingStore, CodingThread,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, ContextCacheEntry,
-    DreamRun, DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceStatus,
-    ExperienceVersion, IntegrationProposal, MemoryCollection, MemoryEntry, MemoryEvidence,
-    MemoryExperience, MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind,
-    MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace,
-    NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript,
-    NewEvidence, NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask,
-    PageStatus, ProposalStatus, Scored, SessionRecord, TaskStatus, VersionChange,
+    ContextFeedback, ContextFeedbackStats, DreamRun, DreamSessionSummary, DreamTranscript,
+    EvidenceSourceKind, ExperienceStatus, ExperienceVersion, IntegrationProposal, LlmUsageEvent,
+    LlmUsageStats, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter,
+    MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryStats, MemoryStatus,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
+    ProposalStatus, Scored, SessionRecord, TaskStatus, VersionChange,
 };
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -60,6 +61,10 @@ pub struct InMemoryHubStore {
     page_links: RwLock<BTreeMap<(Uuid, Uuid, String), MemoryPageLink>>,
     /// Injected Context 缓存：(namespace, agent_id) → entry
     context_cache: RwLock<BTreeMap<(Namespace, String), ContextCacheEntry>>,
+    /// 上下文使用反馈
+    context_feedback: RwLock<Vec<ContextFeedback>>,
+    /// LLM 成本事件
+    llm_usage: RwLock<Vec<LlmUsageEvent>>,
 }
 
 /// 内部账户记录（含口令散列）
@@ -225,6 +230,7 @@ mod backup;
 mod coding;
 mod collections;
 mod context_cache;
+mod context_ops;
 mod dreaming;
 mod integration;
 mod memory;

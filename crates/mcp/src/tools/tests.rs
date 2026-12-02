@@ -2183,7 +2183,7 @@ async fn test_page_rebuild_and_read_service() {
 /// P3：注入上下文只取稳定 active 记忆，缓存 TTL 生效，refresh 可重建。
 #[tokio::test]
 async fn test_context_service_builds_budgeted_context_and_cache() {
-    use mem_core::{ContextService, MemoryStore, PageService};
+    use mem_core::{ContextService, LlmUsageStore, MemoryStore, PageService};
 
     let store = Arc::new(InMemoryHubStore::new());
     let now = chrono::Utc::now();
@@ -2247,7 +2247,7 @@ async fn test_context_service_builds_budgeted_context_and_cache() {
     let auth = AuthCtx {
         agent_id: "agent-a".into(),
         account_id: common::BOOTSTRAP_ACCOUNT_ID,
-        scopes: vec![Scope::Read],
+        scopes: vec![Scope::Read, Scope::Write],
         acl: Default::default(),
     };
     let svc = ContextService::new(store.clone(), 60)
@@ -2284,4 +2284,105 @@ async fn test_context_service_builds_budgeted_context_and_cache() {
     let fresh = svc.get(&auth, "ctx", Some(8000), true).await.unwrap();
     assert_eq!(fresh["budget_tokens"], 8000);
     assert_eq!(fresh["must_know"].as_array().unwrap().len(), 2);
+
+    // 反馈与成本面板
+    let context_id: uuid::Uuid = first["context_id"].as_str().unwrap().parse().unwrap();
+    svc.record_feedback(&auth, "ctx", context_id, &[active.id], true, None)
+        .await
+        .unwrap();
+    store
+        .record_llm_usage(&mem_core::LlmUsageEvent {
+            id: uuid::Uuid::new_v4(),
+            namespace: ns.clone(),
+            agent_id: "agent-a".into(),
+            operation: "cognitive_chat_propose".into(),
+            model: "test-model".into(),
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            latency_ms: 50,
+            ok: true,
+            error_code: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let status = svc.cost_status(&auth, "ctx", 30, 10).await.unwrap();
+    assert_eq!(status["feedback"]["used"], 1);
+    assert_eq!(status["usage"]["calls"], 1);
+    assert_eq!(status["usage"]["prompt_tokens"], 100);
+}
+
+/// P3 运营化：memory 写入后 Injected Context 缓存必须失效。
+#[tokio::test]
+async fn test_memory_write_invalidates_context_cache() {
+    use mem_core::{ContextService, DefaultMemoryService, MemoryService, PutRequest};
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let access = Arc::new(mem_core::GrantChecker::new(store.clone()));
+    let memory = DefaultMemoryService::new(
+        store.clone(),
+        Arc::new(mem_core::TestEmbedder::default()),
+        access.clone(),
+    )
+    .with_context_cache(store.clone());
+    let context = ContextService::new(store.clone(), 60).with_access(access);
+    let auth = AuthCtx {
+        agent_id: "agent-a".into(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write],
+        acl: Default::default(),
+    };
+    let internal = format!("{}/cache-ns", common::BOOTSTRAP_ACCOUNT_ID);
+    store
+        .ensure_namespace(&internal, &"agent-a".to_string())
+        .await
+        .unwrap();
+    store
+        .grant(&mem_core::NamespaceGrantRecord {
+            namespace: internal,
+            agent_id: "agent-a".into(),
+            can_read: true,
+            can_write: true,
+            granted_by: "agent-a".into(),
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let first = context
+        .get(&auth, "cache-ns", Some(500), false)
+        .await
+        .unwrap();
+    assert!(first["must_know"].as_array().unwrap().is_empty());
+
+    memory
+        .put(
+            &auth,
+            PutRequest {
+                namespace: "cache-ns".into(),
+                key: None,
+                kind: mem_core::MemoryKind::Preference,
+                content: "以后回答先给结论".into(),
+                tags: vec![],
+                metadata: serde_json::json!({}),
+                confidence: 0.99,
+                ttl_seconds: None,
+                scene: None,
+                layer: None,
+                valid_from: None,
+                valid_until: None,
+                occurred_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let second = context
+        .get(&auth, "cache-ns", Some(500), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        second["must_know"].as_array().unwrap().len(),
+        1,
+        "写入后不应返回旧缓存"
+    );
 }

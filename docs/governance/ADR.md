@@ -323,3 +323,20 @@
 - `index.active_memories` 与 `must_know` 使用同一口径（active + 时间有效，受扫描上限约束）。
 - `ContextCacheEntry.agent_id` 改为非 Option，PG 的 `text not null` 与内存后端一致；
   命名空间在入口先 `validate_namespace`。
+
+
+## ADR-017 P3 运营化：缓存失效、反馈与成本面板
+
+- **日期**：2026-12-02
+- **批次**：Dreaming 方案 P3 运营化
+- **背景**：P3 只有 TTL 缓存与静态上下文，没有写入失效、使用反馈、LLM 成本可观测，
+  也没有真实模型冒烟。
+- **决策**：
+  1. `ContextCacheStore::delete_context_cache`；记忆 put/update/delete 成功后失效该命名空间；
+     Dreaming（mcp-server 装配）产出后同样失效；缓存失败只 WARN；
+  2. 迁移 023 `memory_context_feedback` + `memory_context_feedback` 工具：记录上下文/记忆是否被使用；
+  3. 迁移 024 `llm_usage` + `LlmUsageSink`：每次 LLM 调用记录 model/tokens/耗时/成功失败；
+     `memory_cost_status` 聚合 tokens、调用数、失败数与反馈；
+  4. `crates/llm/tests/real_model_eval.rs` 提供真实端点冒烟（`#[ignore]`，需显式 env）。
+- **影响**：工具数 43→45；迁移数 22→24；成本/反馈数据默认不进备份。
+- **机器把关**：上下文反馈/成本单测、PG roundtrip、缓存失效测试、真实模型 ignored 冒烟。

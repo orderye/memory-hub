@@ -502,6 +502,57 @@ pub struct MemoryPageLink {
     pub added_at: DateTime<Utc>,
 }
 
+/// 上下文使用反馈（用于评估注入内容是否真的有用）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContextFeedback {
+    pub id: Uuid,
+    pub namespace: Namespace,
+    pub agent_id: AgentId,
+    pub context_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_id: Option<Uuid>,
+    pub used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 上下文使用反馈聚合
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextFeedbackStats {
+    pub total: usize,
+    pub used: usize,
+    pub unused: usize,
+}
+
+/// LLM 调用成本事件（按调用记录，供成本面板聚合）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmUsageEvent {
+    pub id: Uuid,
+    pub namespace: Namespace,
+    pub agent_id: AgentId,
+    pub operation: String,
+    pub model: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub latency_ms: i64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// LLM 成本聚合
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LlmUsageStats {
+    pub calls: usize,
+    pub ok_calls: usize,
+    pub failed_calls: usize,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub recent: Vec<LlmUsageEvent>,
+}
+
 /// Injected Context 缓存条目（派生数据，可随时重算）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextCacheEntry {

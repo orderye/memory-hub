@@ -54,6 +54,18 @@ impl ContextCacheStore for PostgresHubStore {
         Ok(())
     }
 
+    async fn delete_context_cache(&self, namespace: &str, agent_id: Option<&str>) -> Result<usize> {
+        let result = sqlx::query(
+            "delete from memory_context_cache where namespace = $1 and ($2::text is null or agent_id = $2)",
+        )
+        .bind(namespace)
+        .bind(agent_id)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(result.rows_affected() as usize)
+    }
+
     async fn purge_expired_context_cache(&self, now: DateTime<Utc>) -> Result<usize> {
         let result = sqlx::query("delete from memory_context_cache where expires_at <= $1")
             .bind(now)

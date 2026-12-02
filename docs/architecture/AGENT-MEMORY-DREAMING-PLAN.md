@@ -427,7 +427,7 @@ sequenceDiagram
 - **实施记录**：迁移 021、`MemoryPageStore/PageStore`、`PageService`、
   `memory_pages_list/get` 已落地；P2 先用确定性标签分组，模型综合留 P3。
 
-### P3 — Injected Context + 评估（1–2 批）✅ 已实施
+### P3 — Injected Context + 评估（1–2 批）✅ 已实施（含运营化）
 
 **目标**：新会话开头拿少量上下文。
 
@@ -437,7 +437,11 @@ sequenceDiagram
 - 评估：`dreaming_eval`（note precision/recall、错误 supersede 率、注入 token、成本/会话）。
 - 验收：默认预算下 `must_know` 有内容且不超限；无权限命名空间 fail closed。
 - **实施记录**：迁移 022、`ContextService`、`memory_context_get` 已落地；
-  缓存 TTL 60s、`refresh` 可重建；模型综合留后续。
+  缓存 TTL 60s、`refresh` 可重建；运营化补了写入失效、使用反馈、LLM 成本面板与
+  真实模型 ignored 冒烟。模型综合留后续。
+- **运营化记录**：`memory_context_feedback`、`memory_cost_status`、迁移 023/024、
+  写入/ Dreaming 后缓存失效、`real_model_eval` 冒烟已落地；worker 内 Dreaming 的
+  LLM 成本上报仍待统一接入。
 
 ### 总工期建议
 

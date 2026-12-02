@@ -140,6 +140,8 @@ pub struct DefaultMemoryService {
     access: Arc<dyn AccessChecker>,
     clock: Arc<dyn Clock>,
     retriever: Option<Arc<dyn Retriever>>,
+    /// Injected Context 缓存：写入/归档后失效，避免用户看到旧快照
+    context_cache: Option<Arc<dyn crate::infra::ContextCacheStore>>,
 }
 
 impl DefaultMemoryService {
@@ -154,6 +156,24 @@ impl DefaultMemoryService {
             access,
             clock: Arc::new(SystemClock),
             retriever: None,
+            context_cache: None,
+        }
+    }
+
+    pub fn with_context_cache(mut self, cache: Arc<dyn crate::infra::ContextCacheStore>) -> Self {
+        self.context_cache = Some(cache);
+        self
+    }
+
+    async fn invalidate_context_cache(&self, auth: &AuthCtx, namespace: &str) {
+        let Some(cache) = &self.context_cache else {
+            return;
+        };
+        let internal = scope_name(&auth.account_id, namespace);
+        match cache.delete_context_cache(&internal, None).await {
+            Ok(0) => {}
+            Ok(n) => tracing::debug!(namespace, invalidated = n, "Injected Context 缓存已失效"),
+            Err(e) => tracing::warn!(error = %e, namespace, "Injected Context 缓存失效失败"),
         }
     }
 
@@ -329,6 +349,7 @@ impl MemoryService for DefaultMemoryService {
                     let saved = store
                         .revise(&updated, expected, VersionChange::Updated)
                         .await?;
+                    self.invalidate_context_cache(auth, &req.namespace).await;
                     return Ok(saved);
                 }
             }
@@ -363,6 +384,7 @@ impl MemoryService for DefaultMemoryService {
             occurred_at: req.occurred_at,
         };
         let saved = store.insert_initial(&entry).await?;
+        self.invalidate_context_cache(auth, &req.namespace).await;
         Ok(saved)
     }
 
@@ -474,6 +496,7 @@ impl MemoryService for DefaultMemoryService {
         let saved = store
             .revise(&entry, expected, VersionChange::Updated)
             .await?;
+        self.invalidate_context_cache(auth, namespace).await;
         Ok(saved)
     }
 
@@ -495,6 +518,7 @@ impl MemoryService for DefaultMemoryService {
         store
             .revise(&entry, expected, VersionChange::Archived)
             .await?;
+        self.invalidate_context_cache(auth, namespace).await;
         Ok(())
     }
 

@@ -1,6 +1,6 @@
 //! MCP 工具 JSON Schema 规范定义
 //!
-//! 43 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
+//! 45 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
 //! 与 Agent 记忆集合治理。
 //! 每个 schema 都关闭 `additionalProperties` 并给出边界约束——
 //! 这是与调用方 Agent 的契约：schema 之外的字段一律拒绝。
@@ -162,7 +162,7 @@ fn collection_filter_schema() -> Value {
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// 全局缓存：43 个 ToolDefinition 仅构建一次
+/// 全局缓存：45 个 ToolDefinition 仅构建一次
 static TOOL_DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
 
 /// 全局缓存：工具名 → 作用域的快速查找表
@@ -922,6 +922,50 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "memory_context_feedback",
+            description: "记录 Injected Context 中的记忆是否被实际使用；用于评估注入质量、调排序与成本面板。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace", "context_id", "used"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "context_id": { "type": "string", "format": "uuid" },
+                    "memory_ids": {
+                        "type": "array",
+                        "items": { "type": "string", "format": "uuid" },
+                        "description": "本次实际使用的记忆 id；省略则记录整段上下文"
+                    },
+                    "used": { "type": "boolean", "description": "上下文/记忆是否被实际使用" },
+                    "note": { "type": "string", "maxLength": 2048 }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "memory_cost_status",
+            description: "成本与上下文使用反馈面板：最近 N 天 LLM 调用数、tokens、失败数、最近调用与反馈统计。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "required": ["namespace"],
+                "additionalProperties": false,
+                "properties": {
+                    "namespace": ns_prop(),
+                    "since_days": { "type": "integer", "minimum": 1, "maximum": 90, "default": 30 },
+                    "recent_limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
+                }
+            }),
+        },
         // ===== 认知增强：对话提炼与提案审核 =====
         ToolDefinition {
             name: "cognitive_chat_propose",
@@ -1509,8 +1553,8 @@ mod tests {
         let defs = get_tool_definitions();
         assert_eq!(
             defs.len(),
-            43,
-            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming + 2 个主题页 + 1 个上下文工具"
+            45,
+            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming + 2 个主题页 + 3 个上下文/成本工具"
         );
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
@@ -1563,6 +1607,8 @@ mod tests {
             "memory_pages_list",
             "memory_page_get",
             "memory_context_get",
+            "memory_context_feedback",
+            "memory_cost_status",
         ] {
             assert!(names.contains(&expected), "认知增强工具缺少: {}", expected);
         }

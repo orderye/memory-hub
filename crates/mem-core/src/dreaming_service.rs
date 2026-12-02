@@ -15,7 +15,7 @@ use crate::domain::{
     ChatCognitiveInput, ChatMessage, CognitiveProposalRecord, CognitiveProposalStatus, DreamRun,
     DreamRunStatus, EvidenceSourceKind, MemoryScene, NewEvidence,
 };
-use crate::infra::{ChatCognitiveExtractor, DreamingStore, PageStore};
+use crate::infra::{ChatCognitiveExtractor, ContextCacheStore, DreamingStore, PageStore};
 use crate::page_service::PageService;
 use crate::redaction::EVIDENCE_EXCERPT_MAX_CHARS;
 use chrono::{DateTime, Utc};
@@ -33,6 +33,8 @@ pub struct DreamingService {
     evidence_retention_days: u32,
     /// P2：主题页存储（None = 只回放、不建页）
     pages: Option<Arc<dyn PageStore>>,
+    /// P3：上下文缓存（重放产出新记忆/页面后失效）
+    context_cache: Option<Arc<dyn ContextCacheStore>>,
 }
 
 impl DreamingService {
@@ -52,12 +54,18 @@ impl DreamingService {
             max_notes_per_session: max_notes_per_session.max(1),
             evidence_retention_days,
             pages: None,
+            context_cache: None,
         }
     }
 
     /// 注入主题页存储；回放结束后按标签重建 draft 页面。
     pub fn with_pages(mut self, pages: Arc<dyn PageStore>) -> Self {
         self.pages = Some(pages);
+        self
+    }
+
+    pub fn with_context_cache(mut self, cache: Arc<dyn ContextCacheStore>) -> Self {
+        self.context_cache = Some(cache);
         self
     }
 
@@ -280,6 +288,12 @@ impl DreamingService {
                     run.error = Some(format!("主题页重建失败: {}", e));
                     run.status = DreamRunStatus::Partial;
                 }
+            }
+        }
+
+        if let Some(cache) = &self.context_cache {
+            if let Err(e) = cache.delete_context_cache(namespace, None).await {
+                tracing::warn!(error = %e, "Dreaming 后失效 Injected Context 缓存失败");
             }
         }
 

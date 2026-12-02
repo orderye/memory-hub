@@ -17,16 +17,17 @@ use common::{AccountId, AgentId, HubError, Result};
 use mem_core::{
     AccountRecord, BackupRecord, ChatRole, CodeChangeKind, CodingRevision, CodingStore,
     CodingThread, CognitiveLayer, CognitiveProposalRecord, CognitiveProposalStatus,
-    CollectionBinding, CollectionStore, ContextCacheEntry, ContextCacheStore, DreamRun,
-    DreamRunStatus, DreamRunStore, DreamSessionSummary, DreamTranscript, DreamTranscriptStore,
-    EvidenceSourceKind, EvidenceStore, ExperienceChangeKind, ExperienceStatus, ExperienceStore,
-    ExperienceVersion, IntegrationKind, IntegrationProposal, MemoryCollection, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage, MemoryPageLink,
-    MemoryPageStore, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStatus, MemoryTask,
-    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
-    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus, ProposalStatus,
-    RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
+    CollectionBinding, CollectionStore, ContextCacheEntry, ContextCacheStore, ContextFeedback,
+    ContextFeedbackStats, ContextFeedbackStore, DreamRun, DreamRunStatus, DreamRunStore,
+    DreamSessionSummary, DreamTranscript, DreamTranscriptStore, EvidenceSourceKind, EvidenceStore,
+    ExperienceChangeKind, ExperienceStatus, ExperienceStore, ExperienceVersion, IntegrationKind,
+    IntegrationProposal, LlmUsageEvent, LlmUsageStats, LlmUsageStore, MemoryCollection,
+    MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage,
+    MemoryPageLink, MemoryPageStore, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStatus,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
+    ProposalStatus, RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
 };
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions, PgRow};
 use sqlx::{Connection as _, Row};
@@ -252,6 +253,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
     (
         "20261202000022_context_cache",
         include_str!("../../migrations/20261202000022_context_cache.sql"),
+    ),
+    (
+        "20261202000023_context_feedback",
+        include_str!("../../migrations/20261202000023_context_feedback.sql"),
+    ),
+    (
+        "20261202000024_llm_usage",
+        include_str!("../../migrations/20261202000024_llm_usage.sql"),
     ),
 ];
 
@@ -1244,6 +1253,7 @@ mod backup;
 mod coding;
 mod collections;
 mod context_cache;
+mod context_ops;
 mod dreaming;
 mod integration;
 mod memory;

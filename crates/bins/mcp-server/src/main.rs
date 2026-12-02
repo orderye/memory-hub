@@ -156,7 +156,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let retriever = Arc::new(retriever);
     let memory_service = Arc::new(
         DefaultMemoryService::new(store.clone(), embedder.clone(), access.clone())
-            .with_retriever(retriever),
+            .with_retriever(retriever)
+            .with_context_cache(context_store.clone()),
     );
     let backup_service = Arc::new(DefaultBackupService::new(store.clone(), access.clone()));
     // 整合模式来自配置：默认纯本地规则整合，不会因为配置了检索 embedding 就自动启用向量整合
@@ -233,7 +234,10 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                     endpoint = cfg.llm_endpoint.as_deref().unwrap_or(""),
                     "认知抽取器使用真实 LLM：会话正文将发往配置的端点"
                 );
-                Some(Arc::new(llm::LlmCognitiveExtractor::from_config(&cfg)?))
+                Some(Arc::new(
+                    llm::LlmCognitiveExtractor::from_config(&cfg)?
+                        .with_usage_sink(Arc::new(StoreUsageSink(context_store.clone()))),
+                ))
             }
         };
     let transcript_sink = (cfg.dreaming_enabled && cfg.dreaming_transcripts == "ephemeral")
@@ -265,7 +269,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                     cfg.dreaming_max_notes_per_session,
                     cfg.evidence_retention_days,
                 )
-                .with_pages(page_store.clone()),
+                .with_pages(page_store.clone())
+                .with_context_cache(context_store.clone()),
             )
         })
     } else {
@@ -463,6 +468,18 @@ async fn build_store(
     let pages: Arc<dyn mem_core::PageStore> = memory.clone();
     let context: Arc<dyn mem_core::ContextStore> = memory.clone();
     Ok((memory, dreaming, transcripts, pages, context, None))
+}
+
+/// LLM 成本事件落到存储；失败只 WARN，不影响抽取。
+struct StoreUsageSink(Arc<dyn mem_core::ContextStore>);
+
+#[async_trait]
+impl mem_core::LlmUsageSink for StoreUsageSink {
+    async fn record(&self, event: mem_core::LlmUsageEvent) {
+        if let Err(e) = self.0.record_llm_usage(&event).await {
+            tracing::warn!(error = %e, "LLM 成本事件写入失败");
+        }
+    }
 }
 
 /// Bearer 令牌 → AuthCtx 的内省器（离线验签，无需回调授权服务器）

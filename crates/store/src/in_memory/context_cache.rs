@@ -23,6 +23,13 @@ impl mem_core::ContextCacheStore for InMemoryHubStore {
         Ok(())
     }
 
+    async fn delete_context_cache(&self, namespace: &str, agent_id: Option<&str>) -> Result<usize> {
+        let mut w = self.context_cache.write().unwrap();
+        let before = w.len();
+        w.retain(|(ns, agent), _| ns != namespace || agent_id.map(|a| a != agent).unwrap_or(false));
+        Ok(before - w.len())
+    }
+
     async fn purge_expired_context_cache(&self, now: DateTime<Utc>) -> Result<usize> {
         let mut w = self.context_cache.write().unwrap();
         let before = w.len();

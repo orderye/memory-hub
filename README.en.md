@@ -8,7 +8,7 @@
 [![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
-[![MCP](https://img.shields.io/badge/MCP-43%20tools-purple.svg)](https://modelcontextprotocol.io/)
+[![MCP](https://img.shields.io/badge/MCP-45%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
@@ -32,7 +32,7 @@ On the inside it takes care of four things — **storage, backup, consolidation,
 - [4. How memories are organized](#4-how-memories-are-organized)
 - [5. How retrieval works](#5-how-retrieval-works)
 - [6. Security and reliability](#6-security-and-reliability)
-- [7. The MCP tool surface (43 tools)](#7-the-mcp-tool-surface-43-tools)
+- [7. The MCP tool surface (45 tools)](#7-the-mcp-tool-surface-45-tools)
 - [8. Project layout](#8-project-layout)
 - [9. Development, testing and quality gates](#9-development-testing-and-quality-gates)
 - [10. Known limitations and what's next](#10-known-limitations-and-whats-next)
@@ -90,7 +90,7 @@ flowchart TD
 
     subgraph Hub["mcp-server :3000"]
         Guard["Auth and account isolation checks"]
-        Tools["43 tool routes"]
+        Tools["45 tool routes"]
         Engines["Cognitive engines<br/>chat / working / coding / consolidation"]
         Search["Hybrid retrieval engine"]
         Guard --> Tools --> Engines
@@ -273,7 +273,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" \
 
 ### Connecting MCP clients: three transports (Stdio / Streamable HTTP / SSE)
 
-MCP clients (Cherry Studio, Claude Desktop, Cursor, Cline, ZCode, ...) all ask you to pick a transport when adding a server. All three are supported here, running the same 43 tools — only the way JSON-RPC frames travel differs:
+MCP clients (Cherry Studio, Claude Desktop, Cursor, Cline, ZCode, ...) all ask you to pick a transport when adding a server. All three are supported here, running the same 45 tools — only the way JSON-RPC frames travel differs:
 
 | Client option | Address / how it starts | When to use it |
 | :--- | :--- | :--- |
@@ -592,9 +592,9 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 
 ---
 
-## 7. The MCP tool surface (43 tools)
+## 7. The MCP tool surface (45 tools)
 
-18 base `memory_*` tools + 2 Dreaming + 2 topic-page + 1 context tool = 23; 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance; 43 total.
+18 base `memory_*` tools + 2 Dreaming + 2 topic-page + 3 context/cost tools = 25; 15 `cognitive_*` / `working_*` / `coding_*` tools are the cognitive layer; 5 `memory_collection_*` tools cover collection governance; 45 total.
 
 ### 1. Basic storage (4)
 
@@ -639,7 +639,7 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 | `memory_grant` | `memory:admin` | Grant one of your namespaces to another agent |
 | `memory_revoke` | `memory:admin` | Revoke a grant, effective immediately |
 
-### 6. Cognitive layer and governance (25)
+### 6. Cognitive layer and governance (27)
 
 | Tool | Scope | What it does |
 | :--- | :--- | :--- |
@@ -668,6 +668,8 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 | `memory_pages_list` | `memory:read` | List topic pages (derived view; filter by status) |
 | `memory_page_get` | `memory:read` | Read one page and the linked memory ids |
 | `memory_context_get` | `memory:read` | Fetch a small must-know memory set + topic index for a new session; budgeted |
+| `memory_context_feedback` | `memory:write` | Record whether the injected context/memories were actually used |
+| `memory_cost_status` | `memory:read` | LLM cost and context-usage feedback dashboard (tokens/failures/recent calls) |
 
 ---
 
@@ -700,7 +702,7 @@ A standard Rust workspace, layered by responsibility:
     ├── authz/                  # Authorization: HS256 verification, audience checks, protected-resource metadata
     ├── auth-core/              # OAuth primitives: PKCE S256, token-family rotation, Argon2
     ├── auth-web/               # Authorization server: DCR, OAuth endpoints, account console
-    ├── mcp/                    # MCP protocol layer: schemas for 43 tools (tools/, split by domain), HTTP / SSE / stdio transport (transport/), ecosystem adapter interceptor layer (adapter/)
+    ├── mcp/                    # MCP protocol layer: schemas for 45 tools (tools/, split by domain), HTTP / SSE / stdio transport (transport/), ecosystem adapter interceptor layer (adapter/)
     ├── worker/                 # Background jobs: scheduled snapshots, expiry cleanup, offline scans; embedded scheduling (embedded, shared with the two-process shape)
     └── bins/                   # Three independently deployable binaries
         ├── mcp-server/
