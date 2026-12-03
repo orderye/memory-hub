@@ -15,7 +15,7 @@
 //! 租约跳过不推进游标，单作业失败只记录不退出。
 
 use crate::lease::JobLease;
-use crate::{BackupJob, DreamJob, EvidenceRetentionJob, IntegrationScanJob};
+use crate::{BackupJob, DreamJob, EvaMaintenanceJob, EvidenceRetentionJob, IntegrationScanJob};
 use common::cron::CronSchedule;
 use common::{AppConfig, HubError, RateLimitStore, Result};
 use mem_core::{
@@ -40,6 +40,7 @@ pub struct EmbeddedJobs {
     backup_job: BackupJob,
     integration_job: IntegrationScanJob,
     evidence_job: EvidenceRetentionJob,
+    eva_job: EvaMaintenanceJob,
     dream_job: Option<DreamJob>,
     schedule: CronSchedule,
     dream_schedule: Option<CronSchedule>,
@@ -169,12 +170,13 @@ impl EmbeddedJobs {
             ),
             integration_job,
             evidence_job: {
-                let job = EvidenceRetentionJob::new(store, WORKER_ID);
+                let job = EvidenceRetentionJob::new(store.clone(), WORKER_ID);
                 match transcript_store {
                     Some(ts) => job.with_dream_transcripts(ts),
                     None => job,
                 }
             },
+            eva_job: EvaMaintenanceJob::new(store, WORKER_ID),
             dream_job,
             schedule,
             dream_schedule,
@@ -193,6 +195,7 @@ impl EmbeddedJobs {
             self.backup_job = self.backup_job.with_lease(lease.clone());
             self.integration_job = self.integration_job.with_lease(lease.clone());
             self.evidence_job = self.evidence_job.with_lease(lease.clone());
+            self.eva_job = self.eva_job.with_lease(lease.clone());
             if let Some(dream) = self.dream_job.take() {
                 self.dream_job = Some(dream.with_lease(lease));
             }
@@ -208,6 +211,7 @@ impl EmbeddedJobs {
     ) -> Result<serde_json::Value> {
         let archived = self.integration_job.expire_stale(now).await?;
         let purged = self.evidence_job.run_once(now).await?;
+        let eva = self.eva_job.run_once(now).await?;
         let scan = self.integration_job.run_once(now).await?;
         let dream = match &self.dream_job {
             Some(job) => Some(job.run_once(now).await?),
@@ -220,6 +224,7 @@ impl EmbeddedJobs {
             "executed_at": now.to_rfc3339(),
             "expired_archived": archived,
             "evidence_purged": purged,
+            "eva_maintenance": eva,
             "integration": {
                 "scanned": scan.scanned,
                 "proposals": scan.proposals,
@@ -248,6 +253,7 @@ impl EmbeddedJobs {
             backup_job,
             integration_job,
             evidence_job,
+            eva_job,
             dream_job,
             schedule,
             dream_schedule,
@@ -364,6 +370,9 @@ impl EmbeddedJobs {
                         last_scan = now;
                     }
                     Err(e) => error!(error = %e, "整合扫描失败（下个 tick 重试）"),
+                }
+                if let Err(e) = eva_job.run_once(now).await {
+                    error!(error = %e, "Eva 周期维护失败（下个 tick 重试）");
                 }
             }
 
