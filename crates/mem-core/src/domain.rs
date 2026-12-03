@@ -1643,6 +1643,21 @@ pub struct MemoryEntry {
     /// 客观事件发生时间
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurred_at: Option<DateTime<Utc>>,
+    /// 来源可信度分级（`AC-05`）
+    #[serde(default)]
+    pub provenance: Provenance,
+    /// 置顶豁免衰减标记（`FC-05`）
+    #[serde(default)]
+    pub pinned: bool,
+    /// 最近一次有效访问时间（用于遗忘曲线，异步写回）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_accessed_at: Option<DateTime<Utc>>,
+    /// 跨天有效唤醒次数（`FC-04`）
+    #[serde(default)]
+    pub spaced_access_count: u32,
+    /// 温冷分层标签（`L0` / `L1` / `L2` / `L3`）
+    #[serde(default)]
+    pub retention_tier: RetentionTier,
 }
 
 impl MemoryEntry {
@@ -1690,6 +1705,8 @@ pub struct NewMemory {
     pub valid_from: Option<DateTime<Utc>>,
     pub valid_until: Option<DateTime<Utc>>,
     pub occurred_at: Option<DateTime<Utc>>,
+    pub provenance: Option<Provenance>,
+    pub pinned: Option<bool>,
 }
 
 /// 记忆修订补丁（只改显式提供的字段）
@@ -1707,6 +1724,7 @@ pub struct MemoryPatch {
     pub valid_from: Option<DateTime<Utc>>,
     pub valid_until: Option<DateTime<Utc>>,
     pub occurred_at: Option<DateTime<Utc>>,
+    pub pinned: Option<bool>,
 }
 
 /// 记忆版本历史（每次内容修订追加一条，支撑备份与审计）
@@ -1763,6 +1781,10 @@ pub struct MemoryFilter {
     /// 游标分页：updated_at + id 复合键之前
     pub before: Option<(DateTime<Utc>, Uuid)>,
     pub limit: Option<usize>,
+    /// 分层检索范围（默认 `HotWarm` 仅扫 L0+L1）
+    pub tier_scope: Option<TierScope>,
+    /// 是否包含已归档记忆（L3）
+    pub include_archived: bool,
 }
 
 /// 分页结果
@@ -2487,4 +2509,309 @@ mod tests {
             validate_cognitive_candidate(&cognitive_candidate("服务使用 PostgreSQL 15")).is_ok()
         );
     }
+}
+
+// ===== Eva Phase 1 领域类型 =====
+
+/// 记忆来源可信度分级（`AC-05`，与经验状态机的 candidate 解耦）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    #[default]
+    UserStated,
+    ToolVerified,
+    ModelInferred,
+}
+
+impl Provenance {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Provenance::UserStated => "user_stated",
+            Provenance::ToolVerified => "tool_verified",
+            Provenance::ModelInferred => "model_inferred",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "user_stated" => Some(Provenance::UserStated),
+            "tool_verified" => Some(Provenance::ToolVerified),
+            "model_inferred" => Some(Provenance::ModelInferred),
+            _ => None,
+        }
+    }
+
+    pub fn all() -> &'static [Provenance] {
+        &[
+            Provenance::UserStated,
+            Provenance::ToolVerified,
+            Provenance::ModelInferred,
+        ]
+    }
+}
+
+/// 记忆温冷分层（`FC-07`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RetentionTier {
+    L0,
+    #[default]
+    L1,
+    L2,
+    L3,
+}
+
+impl RetentionTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RetentionTier::L0 => "L0",
+            RetentionTier::L1 => "L1",
+            RetentionTier::L2 => "L2",
+            RetentionTier::L3 => "L3",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "L0" | "l0" => Some(RetentionTier::L0),
+            "L1" | "l1" => Some(RetentionTier::L1),
+            "L2" | "l2" => Some(RetentionTier::L2),
+            "L3" | "l3" => Some(RetentionTier::L3),
+            _ => None,
+        }
+    }
+}
+
+/// 分层检索范围（`FC-08`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TierScope {
+    #[default]
+    HotWarm,
+    AllActive,
+}
+
+impl TierScope {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TierScope::HotWarm => "hot_warm",
+            TierScope::AllActive => "all_active",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "hot_warm" => Some(TierScope::HotWarm),
+            "all_active" => Some(TierScope::AllActive),
+            _ => None,
+        }
+    }
+
+    pub fn all() -> &'static [TierScope] {
+        &[TierScope::HotWarm, TierScope::AllActive]
+    }
+}
+
+/// Eva 双治理模式（`BL-07`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaGovernanceMode {
+    #[default]
+    StrictApproval,
+    DelegatedAutonomy,
+}
+
+impl EvaGovernanceMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EvaGovernanceMode::StrictApproval => "strict_approval",
+            EvaGovernanceMode::DelegatedAutonomy => "delegated_autonomy",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "strict_approval" => Some(EvaGovernanceMode::StrictApproval),
+            "delegated_autonomy" => Some(EvaGovernanceMode::DelegatedAutonomy),
+            _ => None,
+        }
+    }
+}
+
+/// Eva 核心文件集合目标
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharterTarget {
+    Baseline,
+    AntiCorruption,
+    Agent,
+    Redaction,
+    ForgettingCurve,
+}
+
+impl CharterTarget {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CharterTarget::Baseline => "baseline",
+            CharterTarget::AntiCorruption => "anti_corruption",
+            CharterTarget::Agent => "agent",
+            CharterTarget::Redaction => "redaction",
+            CharterTarget::ForgettingCurve => "forgetting_curve",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "baseline" => Some(CharterTarget::Baseline),
+            "anti_corruption" => Some(CharterTarget::AntiCorruption),
+            "agent" => Some(CharterTarget::Agent),
+            "redaction" => Some(CharterTarget::Redaction),
+            "forgetting_curve" => Some(CharterTarget::ForgettingCurve),
+            _ => None,
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            CharterTarget::Baseline | CharterTarget::AntiCorruption
+        )
+    }
+
+    pub fn all() -> &'static [CharterTarget] {
+        &[
+            CharterTarget::Baseline,
+            CharterTarget::AntiCorruption,
+            CharterTarget::Agent,
+            CharterTarget::Redaction,
+            CharterTarget::ForgettingCurve,
+        ]
+    }
+
+    pub fn mutable_targets() -> &'static [CharterTarget] {
+        &[
+            CharterTarget::Agent,
+            CharterTarget::Redaction,
+            CharterTarget::ForgettingCurve,
+        ]
+    }
+}
+
+/// 账户级治理模式持久化记录
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaGovernanceRecord {
+    pub account_id: String,
+    pub mode: EvaGovernanceMode,
+    pub initialized_by: String,
+    pub initialized_at: DateTime<Utc>,
+    pub updated_by: String,
+    pub updated_at: DateTime<Utc>,
+    pub reason: String,
+}
+
+/// 受控规程版本记录
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaCharterVersion {
+    pub id: Uuid,
+    pub account_id: String,
+    pub target: CharterTarget,
+    pub version: i32,
+    pub content: String,
+    pub sha256: String,
+    pub policy_yaml: Option<String>,
+    pub reason: String,
+    pub status: String,
+    pub parent_version_id: Option<Uuid>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 待审批事项状态
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl EvaApprovalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EvaApprovalStatus::Pending => "pending",
+            EvaApprovalStatus::Approved => "approved",
+            EvaApprovalStatus::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "pending" => Some(EvaApprovalStatus::Pending),
+            "approved" => Some(EvaApprovalStatus::Approved),
+            "rejected" => Some(EvaApprovalStatus::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// 待审批事项类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaApprovalKind {
+    CharterUpdate,
+    StandingTool,
+    MemoryBatch,
+    RestoreReplace,
+}
+
+impl EvaApprovalKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EvaApprovalKind::CharterUpdate => "charter_update",
+            EvaApprovalKind::StandingTool => "standing_tool",
+            EvaApprovalKind::MemoryBatch => "memory_batch",
+            EvaApprovalKind::RestoreReplace => "restore_replace",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "charter_update" => Some(EvaApprovalKind::CharterUpdate),
+            "standing_tool" => Some(EvaApprovalKind::StandingTool),
+            "memory_batch" => Some(EvaApprovalKind::MemoryBatch),
+            "restore_replace" => Some(EvaApprovalKind::RestoreReplace),
+            _ => None,
+        }
+    }
+}
+
+/// 人类待审批队列条目
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaPendingApproval {
+    pub id: Uuid,
+    pub account_id: String,
+    pub kind: EvaApprovalKind,
+    pub target: String,
+    pub payload: serde_json::Value,
+    pub review_report: Option<serde_json::Value>,
+    pub status: EvaApprovalStatus,
+    pub requested_by: String,
+    pub created_at: DateTime<Utc>,
+    pub resolved_by: Option<String>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolution_note: Option<String>,
+}
+
+/// Eva 工具与治理审计日志
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaAuditLog {
+    pub id: Uuid,
+    pub account_id: String,
+    pub session_id: Option<String>,
+    pub agent_id: String,
+    pub client_info: Option<String>,
+    pub tool_name: String,
+    pub status: String,
+    pub duration_ms: i64,
+    pub affected_ids: Option<serde_json::Value>,
+    pub created_at: DateTime<Utc>,
 }

@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::{ChatMessage, ChatRole, EvidenceSourceKind, NewEvidence};
+use crate::domain::{
+    ChatMessage, ChatRole, EvidenceSourceKind, NewEvidence, Provenance, RetentionTier,
+};
 use crate::infra::*;
 use crate::testing::{MockChatCognitiveExtractor, TestHubStore};
 
@@ -206,6 +208,11 @@ async fn test_fact_evolution_supersedes() {
             valid_from: Some(Utc::now() - chrono::Duration::days(10)),
             valid_until: None,
             occurred_at: Some(Utc::now() - chrono::Duration::days(10)),
+            provenance: Provenance::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: RetentionTier::default(),
         })
         .await
         .unwrap();
@@ -299,6 +306,11 @@ async fn test_supersedes_secondary_write_failure_does_not_fail_main_flow() {
             valid_from: Some(Utc::now() - chrono::Duration::days(10)),
             valid_until: None,
             occurred_at: Some(Utc::now() - chrono::Duration::days(10)),
+            provenance: Provenance::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: RetentionTier::default(),
         })
         .await
         .unwrap();
@@ -450,6 +462,11 @@ async fn test_expired_intention_excluded_from_active() {
         valid_from: Some(now - chrono::Duration::days(5)),
         valid_until: Some(now - chrono::Duration::hours(2)), // 已过期
         occurred_at: Some(now - chrono::Duration::days(5)),
+        provenance: Provenance::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: RetentionTier::default(),
     };
     store.insert(&expired).await.unwrap();
 
@@ -477,6 +494,11 @@ async fn test_expired_intention_excluded_from_active() {
         valid_from: Some(now),
         valid_until: Some(now + chrono::Duration::days(30)), // 未来到期
         occurred_at: Some(now),
+        provenance: Provenance::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: RetentionTier::default(),
     };
     store.insert(&active).await.unwrap();
 
@@ -816,6 +838,11 @@ async fn test_unrelated_tech_mentions_do_not_supersede() {
             valid_from: Some(now - chrono::Duration::days(10)),
             valid_until: None,
             occurred_at: Some(now - chrono::Duration::days(10)),
+            provenance: Provenance::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: RetentionTier::default(),
         })
         .await
         .unwrap();
@@ -912,6 +939,11 @@ async fn test_supersedes_target_picks_latest_matching_entry() {
         valid_from: Some(now - chrono::Duration::days(days_ago)),
         valid_until: None,
         occurred_at: Some(now - chrono::Duration::days(days_ago)),
+        provenance: Provenance::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: RetentionTier::default(),
     };
     let older = store
         .insert_initial(&mk(30, "旧款数据库为 MySQL 5.7"))

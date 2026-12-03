@@ -63,6 +63,10 @@ pub struct PutRequest {
     pub valid_until: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurred_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::domain::Provenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
 }
 
 fn default_confidence() -> f32 {
@@ -382,6 +386,19 @@ impl MemoryService for DefaultMemoryService {
             valid_from: req.valid_from,
             valid_until: req.valid_until,
             occurred_at: req.occurred_at,
+            provenance: req.provenance.unwrap_or_default(),
+            pinned: req.pinned.unwrap_or(false),
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: if req.pinned.unwrap_or(false)
+                || matches!(
+                    req.layer,
+                    Some(CognitiveLayer::Identity) | Some(CognitiveLayer::Schema)
+                ) {
+                crate::domain::RetentionTier::L0
+            } else {
+                crate::domain::RetentionTier::L1
+            },
         };
         let saved = store.insert_initial(&entry).await?;
         self.invalidate_context_cache(auth, &req.namespace).await;
@@ -533,6 +550,19 @@ impl MemoryService for DefaultMemoryService {
         // 检索器直接在存储上按命名空间键工作：查询前作用域化、返回后剥离
         q.namespace = scope_name(&auth.account_id, &q.namespace);
         let mut rows = retriever.search(auth, &q).await?;
+        let hot_warm_only = !q.include_archived
+            && matches!(
+                q.tier_scope.unwrap_or(crate::domain::TierScope::HotWarm),
+                crate::domain::TierScope::HotWarm
+            );
+        if hot_warm_only {
+            rows.retain(|s| {
+                matches!(
+                    s.item.retention_tier,
+                    crate::domain::RetentionTier::L0 | crate::domain::RetentionTier::L1
+                )
+            });
+        }
         for s in &mut rows {
             s.item.namespace = unscope_name(&auth.account_id, &s.item.namespace);
         }
@@ -559,6 +589,8 @@ impl MemoryService for DefaultMemoryService {
             valid_at: req.valid_at,
             before,
             limit: Some(limit + 1),
+            tier_scope: None,
+            include_archived: false,
         };
         let mut items = self.scoped(auth).list(&filter).await?;
         let has_more = items.len() > limit;
@@ -730,6 +762,8 @@ mod tests {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: None,
+            pinned: None,
         }
     }
 

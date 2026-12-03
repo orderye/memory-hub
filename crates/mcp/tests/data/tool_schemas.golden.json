@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 45,
+  "tool_count": 48,
   "tools": [
     {
       "destructive": false,
@@ -439,6 +439,104 @@
       "required": [
         "proposal_id",
         "decision"
+      ],
+      "required_scope": "memory:write"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "client_info": {
+            "description": "客户端自报模型/环境标识（仅用于审计观测，不作授权依据）",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "eva_bootstrap",
+      "open_world": false,
+      "read_only": true,
+      "required": [],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "target": {
+            "description": "核心文件目标",
+            "enum": [
+              "baseline",
+              "anti_corruption",
+              "agent",
+              "redaction",
+              "forgetting_curve"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      },
+      "name": "eva_charter_get",
+      "open_world": false,
+      "read_only": true,
+      "required": [
+        "target"
+      ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "修订后的完整规程文本（与 rollback_to_version 二选一）",
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "description": "本次修订或回滚原因",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rollback_to_version": {
+            "description": "回滚到指定历史版本号",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "target": {
+            "description": "可修订规程目标（只读宪法不可修改）",
+            "enum": [
+              "agent",
+              "redaction",
+              "forgetting_curve"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "eva_charter_update",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "target",
+        "reason"
       ],
       "required_scope": "memory:write"
     },
@@ -1468,6 +1566,19 @@
             "pattern": "^[a-z0-9._*-]+$",
             "type": "string"
           },
+          "pinned": {
+            "description": "置顶豁免衰减标记（可选）",
+            "type": "boolean"
+          },
+          "provenance": {
+            "description": "来源可信度分级（user_stated / tool_verified / model_inferred）",
+            "enum": [
+              "user_stated",
+              "tool_verified",
+              "model_inferred"
+            ],
+            "type": "string"
+          },
           "tags": {
             "items": {
               "maxLength": 64,
@@ -1651,6 +1762,14 @@
             "maxItems": 32,
             "type": "array"
           },
+          "tier_scope": {
+            "description": "分层检索范围：hot_warm（默认，仅扫 L0+L1）| all_active（穿透 L2 冷层）",
+            "enum": [
+              "hot_warm",
+              "all_active"
+            ],
+            "type": "string"
+          },
           "top_k": {
             "default": 10,
             "maximum": 100,
@@ -1742,6 +1861,10 @@
             "minLength": 1,
             "pattern": "^[a-z0-9._*-]+$",
             "type": "string"
+          },
+          "pinned": {
+            "description": "置顶豁免衰减标记（可选）",
+            "type": "boolean"
           },
           "tags": {
             "items": {

@@ -666,6 +666,18 @@ impl ChatCognitiveService {
             valid_from: candidate.valid_from.or(candidate.occurred_at),
             valid_until: candidate.valid_until,
             occurred_at: candidate.occurred_at.or(Some(now)),
+            provenance: crate::domain::Provenance::ModelInferred,
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: if matches!(
+                candidate.layer,
+                CognitiveLayer::Identity | CognitiveLayer::Schema
+            ) {
+                crate::domain::RetentionTier::L0
+            } else {
+                crate::domain::RetentionTier::L1
+            },
         };
 
         // 1. 原子写入记忆条目与初始版本历史

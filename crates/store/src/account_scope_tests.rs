@@ -42,6 +42,11 @@ fn entry(ns: &str, agent: &str, content: &str) -> MemoryEntry {
         valid_from: None,
         valid_until: None,
         occurred_at: None,
+        provenance: Default::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: Default::default(),
     }
 }
 

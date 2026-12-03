@@ -103,6 +103,41 @@ pub async fn handle_jsonrpc_ext(
                 }
             }
 
+            // 2.5 Eva Bootstrap Gate（开启时，未过 eva_bootstrap 的会话禁止调用非只读工具）
+            let session_key = headers
+                .and_then(|h| h.get("mcp-session-id"))
+                .and_then(|v| v.to_str().ok())
+                .map(|s| format!("{}:{}", auth.account_id, s))
+                .unwrap_or_else(|| format!("{}:{}", auth.account_id, auth.agent_id));
+            if state.bootstrap_gate_enabled && name != "eva_bootstrap" && !is_read_only_tool(name) {
+                let is_bootstrapped = state
+                    .bootstrapped_sessions
+                    .read()
+                    .unwrap()
+                    .contains(&session_key);
+                if !is_bootstrapped {
+                    let res = ToolCallResult {
+                        is_error: true,
+                        structured_content: Some(json!({
+                            "code": "HUB_EVA_BOOTSTRAP_REQUIRED",
+                            "message_zh": "未完成 Eva 强制引导：请先调用 eva_bootstrap 校验核心文件指纹并加载上下文",
+                            "message_en": "Eva bootstrap required before mutating operations: call eva_bootstrap first",
+                            "retryable": true,
+                        })),
+                        content: vec![McpContentItem::Text {
+                            text: serde_json::json!({
+                                "code": "HUB_EVA_BOOTSTRAP_REQUIRED",
+                                "message_zh": "未完成 Eva 强制引导：请先调用 eva_bootstrap 校验核心文件指纹并加载上下文",
+                                "retryable": true
+                            })
+                            .to_string(),
+                        }],
+                    };
+                    let payload = serde_json::to_value(&res).unwrap_or(Value::Null);
+                    return JsonRpcResponse::ok(id, payload);
+                }
+            }
+
             // 3. 拦截器前置钩子 (中间层介入点)
             if let Some(interceptor) = &state.interceptor {
                 let mut args = arguments.clone();
@@ -135,6 +170,13 @@ pub async fn handle_jsonrpc_ext(
 
             // 4. 标准核心分发执行 (原有代码 100% 保持原样)
             let result: ToolCallResult = state.dispatcher.dispatch(auth, name, arguments).await;
+            if name == "eva_bootstrap" && !result.is_error {
+                state
+                    .bootstrapped_sessions
+                    .write()
+                    .unwrap()
+                    .insert(session_key);
+            }
             let payload = serde_json::to_value(&result).unwrap_or(Value::Null);
             JsonRpcResponse::ok(id, payload)
         }

@@ -148,6 +148,8 @@ pub struct ToolDispatcher {
     pub pages: Option<Arc<mem_core::PageService>>,
     /// Injected Context 服务（None = 未装配；memory_context_get 返回不可用）
     pub context: Option<Arc<mem_core::ContextService>>,
+    /// Eva 核心服务（None = 按严格默认装配）
+    pub eva: Option<Arc<mem_core::EvaService>>,
     /// 整合健康度统计缓存：`(account, namespace) → (写入时刻, 响应)`
     ///
     /// 放在 `Arc<Mutex<..>>` 里是因为 `ToolDispatcher` 会被克隆分发；
@@ -223,6 +225,7 @@ impl ToolDispatcher {
             dreaming: None,
             pages: None,
             context: None,
+            eva: None,
             stats_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -294,6 +297,12 @@ impl ToolDispatcher {
     /// 注入 Injected Context 服务
     pub fn with_context(mut self, context: Arc<mem_core::ContextService>) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    /// 注入 Eva 核心服务
+    pub fn with_eva(mut self, eva: Arc<mem_core::EvaService>) -> Self {
+        self.eva = Some(eva);
         self
     }
 
@@ -380,6 +389,10 @@ impl ToolDispatcher {
             "memory_context_get" => self.memory_context_get(auth, arguments).await,
             "memory_context_feedback" => self.memory_context_feedback(auth, arguments).await,
             "memory_cost_status" => self.memory_cost_status(auth, arguments).await,
+            // ===== Eva 核心引导与受控规程（Phase 1）=====
+            "eva_bootstrap" => self.eva_bootstrap(auth, arguments).await,
+            "eva_charter_get" => self.eva_charter_get(auth, arguments).await,
+            "eva_charter_update" => self.eva_charter_update(auth, arguments).await,
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }
@@ -394,6 +407,7 @@ mod cognitive;
 mod collections;
 mod context;
 mod dreaming;
+mod eva;
 mod integration;
 mod memory;
 mod pages;

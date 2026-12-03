@@ -262,6 +262,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "20261202000024_llm_usage",
         include_str!("../../migrations/20261202000024_llm_usage.sql"),
     ),
+    (
+        "20261203000025_eva_phase1",
+        include_str!("../../migrations/20261203000025_eva_phase1.sql"),
+    ),
 ];
 
 /// PostgreSQL 四合一存储
@@ -789,6 +793,14 @@ impl PostgresHubStore {
         let valid_from: Option<DateTime<Utc>> = r.try_get("valid_from").pg()?;
         let valid_until: Option<DateTime<Utc>> = r.try_get("valid_until").pg()?;
         let occurred_at: Option<DateTime<Utc>> = r.try_get("occurred_at").pg()?;
+        let provenance_str: String = r.try_get("provenance").pg()?;
+        let provenance = mem_core::Provenance::parse(&provenance_str).unwrap_or_default();
+        let pinned: bool = r.try_get("pinned").pg()?;
+        let last_accessed_at: Option<DateTime<Utc>> = r.try_get("last_accessed_at").pg()?;
+        let spaced_access_count: i32 = r.try_get("spaced_access_count").pg()?;
+        let retention_tier_str: String = r.try_get("retention_tier").pg()?;
+        let retention_tier =
+            mem_core::RetentionTier::parse(&retention_tier_str).unwrap_or_default();
 
         Ok(MemoryEntry {
             id: r.try_get("id").pg()?,
@@ -813,6 +825,11 @@ impl PostgresHubStore {
             valid_from,
             valid_until,
             occurred_at,
+            provenance,
+            pinned,
+            last_accessed_at,
+            spaced_access_count: spaced_access_count.max(0) as u32,
+            retention_tier,
         })
     }
 
@@ -1041,7 +1058,9 @@ impl PostgresHubStore {
               confidence = $11, status = $12, version = $13, expires_at = $14,
               merged_into = $15, updated_at = $16, tsv_tokens = $17,
               fts_retokenize_pending = false,
-              scene = $18, layer = $19, valid_from = $20, valid_until = $21, occurred_at = $22
+              scene = $18, layer = $19, valid_from = $20, valid_until = $21, occurred_at = $22,
+              provenance = $23, pinned = $24, last_accessed_at = $25, spaced_access_count = $26,
+              retention_tier = $27
             where namespace = $1 and id = $2{guard}
             "#,
         );
@@ -1067,7 +1086,12 @@ impl PostgresHubStore {
             .bind(entry.layer.map(|l| l.as_str()))
             .bind(entry.valid_from)
             .bind(entry.valid_until)
-            .bind(entry.occurred_at);
+            .bind(entry.occurred_at)
+            .bind(entry.provenance.as_str())
+            .bind(entry.pinned)
+            .bind(entry.last_accessed_at)
+            .bind(entry.spaced_access_count as i32)
+            .bind(entry.retention_tier.as_str());
         if let Some(v) = expected_version {
             query = query.bind(v);
         }
@@ -1139,6 +1163,11 @@ impl PostgresHubStore {
             .bind(entry.valid_from)
             .bind(entry.valid_until)
             .bind(entry.occurred_at)
+            .bind(entry.provenance.as_str())
+            .bind(entry.pinned)
+            .bind(entry.last_accessed_at)
+            .bind(entry.spaced_access_count as i32)
+            .bind(entry.retention_tier.as_str())
             .execute(&mut *conn)
             .await
             .pg()?;
@@ -1219,16 +1248,18 @@ impl PostgresHubStore {
         "id, namespace, key, kind, content, tags, metadata, \
          embedding_model, source_agent, confidence, status, \
          version, expires_at, merged_into, created_at, updated_at, \
-         scene, layer, valid_from, valid_until, occurred_at";
+         scene, layer, valid_from, valid_until, occurred_at, \
+         provenance, pinned, last_accessed_at, spaced_access_count, retention_tier";
 
     /// 新条目 INSERT：`insert` 与 `insert_initial` 共用同一列清单与参数顺序
     const MEMORY_INSERT_SQL: &'static str = r#"
         insert into memories
           (id, namespace, key, kind, content, tags, metadata, embedding, embedding_model,
            source_agent, confidence, status, version, expires_at, merged_into,
-           created_at, updated_at, tsv_tokens, scene, layer, valid_from, valid_until, occurred_at)
+           created_at, updated_at, tsv_tokens, scene, layer, valid_from, valid_until, occurred_at,
+           provenance, pinned, last_accessed_at, spaced_access_count, retention_tier)
         values
-          ($1, $2, $3, $4, $5, $6, $7, $8::vector, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+          ($1, $2, $3, $4, $5, $6, $7, $8::vector, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
         "#;
 
     /// `coding_revisions` 全列清单（INSERT / RETURNING / SELECT 共用）
@@ -1255,6 +1286,7 @@ mod collections;
 mod context_cache;
 mod context_ops;
 mod dreaming;
+mod eva;
 mod integration;
 mod memory;
 mod pages;

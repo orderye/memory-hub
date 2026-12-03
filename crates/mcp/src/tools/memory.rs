@@ -52,6 +52,8 @@ impl ToolDispatcher {
             valid_until: Option<chrono::DateTime<chrono::Utc>>,
             #[serde(default)]
             occurred_at: Option<chrono::DateTime<chrono::Utc>>,
+            #[serde(default)]
+            pinned: Option<bool>,
         }
         match serde_json::from_value::<Req>(args) {
             Ok(req) => {
@@ -67,6 +69,7 @@ impl ToolDispatcher {
                     valid_from: req.valid_from,
                     valid_until: req.valid_until,
                     occurred_at: req.occurred_at,
+                    pinned: req.pinned,
                 };
                 match self
                     .memory
@@ -129,6 +132,8 @@ impl ToolDispatcher {
             valid_at: Option<chrono::DateTime<chrono::Utc>>,
             #[serde(default)]
             include_superseded: bool,
+            #[serde(default)]
+            tier_scope: Option<mem_core::domain::TierScope>,
         }
         fn default_top_k() -> usize {
             10
@@ -186,6 +191,7 @@ impl ToolDispatcher {
                 },
                 valid_at: req.valid_at,
                 include_superseded: req.include_superseded,
+                tier_scope: req.tier_scope,
             };
             match self.memory.search(auth, q).await {
                 Ok(results) => {

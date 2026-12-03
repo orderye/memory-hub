@@ -150,6 +150,19 @@ pub struct McpTransportState {
     pub interceptor: Option<Arc<dyn crate::ToolInterceptor>>,
     /// 运行能力报告（语义能力是否就绪等）
     pub capabilities: Arc<CapabilityReport>,
+    /// 是否启用 Eva Bootstrap Gate（未过 eva_bootstrap 前拦截非只读工具）
+    pub bootstrap_gate_enabled: bool,
+    /// 已完成引导的会话键（`account_id:agent_id` 或 `session_id`）
+    pub bootstrapped_sessions: std::sync::RwLock<std::collections::HashSet<String>>,
+}
+
+/// 判断工具是否属于只读工具（未引导前允许放行）
+pub fn is_read_only_tool(tool: &str) -> bool {
+    get_tool_definitions()
+        .iter()
+        .find(|d| d.name == tool)
+        .map(|d| d.read_only)
+        .unwrap_or(false)
 }
 
 /// 运行能力报告

@@ -828,6 +828,11 @@ fn build_dataset() -> Dataset {
                 valid_from,
                 valid_until,
                 occurred_at,
+                provenance: Default::default(),
+                pinned: false,
+                last_accessed_at: None,
+                spaced_access_count: 0,
+                retention_tier: Default::default(),
             },
         });
     };
@@ -1636,6 +1641,7 @@ async fn run_bench(
             layer: q.layer,
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
+            tier_scope: None,
         };
         let start = Instant::now();
         let results = retriever.search(&auth, &query).await?;
@@ -2529,6 +2535,7 @@ async fn test_business_constraint_gate() {
             layer: q.layer,
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
+            tier_scope: None,
         };
         let results = retriever.search(&auth, &query).await.expect("检索失败");
 
@@ -2871,6 +2878,7 @@ async fn test_retrieval_bench_postgres() {
             layer: q.layer,
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
+            tier_scope: None,
         };
         let start = Instant::now();
         let results = retriever.search(&auth, &query).await.expect("检索失败");

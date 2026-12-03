@@ -312,6 +312,14 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }
+    let eva_mode = mem_core::EvaGovernanceMode::parse(&cfg.eva_governance_mode).unwrap_or_default();
+    let has_reviewer_llm =
+        cfg.cognitive_extractor == "llm" && cfg.llm_endpoint.is_some() && cfg.llm_model.is_some();
+    dispatcher = dispatcher.with_eva(Arc::new(mem_core::EvaService::new(
+        store.clone(),
+        eva_mode,
+        has_reviewer_llm,
+    )));
     let dispatcher = Arc::new(dispatcher);
 
     // ===== 鉴权 =====
@@ -376,6 +384,8 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
                 threshold_calibrated: cfg.consolidation_embed_min_similarity.is_some(),
             },
         }),
+        bootstrap_gate_enabled: cfg.eva_bootstrap_gate,
+        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
     };
 
     // ===== 启动方式 =====

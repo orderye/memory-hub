@@ -121,6 +121,11 @@ pub fn oauth_router(state: AsWebState) -> Router {
         .route("/console/agents", post(handle_console_register_agent))
         .route("/console/agents/status", post(handle_console_agent_status))
         .route("/console/grants/revoke", post(handle_console_grant_revoke))
+        .route("/console/eva/mode", post(console::handle_console_eva_mode))
+        .route(
+            "/console/eva/approvals/resolve",
+            post(console::handle_console_eva_approval_resolve),
+        )
         .route(
             "/console/accounts/status",
             post(handle_console_account_status),

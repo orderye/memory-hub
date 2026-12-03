@@ -65,6 +65,11 @@ pub struct InMemoryHubStore {
     context_feedback: RwLock<Vec<ContextFeedback>>,
     /// LLM 成本事件
     llm_usage: RwLock<Vec<LlmUsageEvent>>,
+    /// Eva Phase 1 治理与规程存储
+    eva_governance_modes: RwLock<BTreeMap<String, mem_core::EvaGovernanceRecord>>,
+    eva_charter_versions: RwLock<Vec<mem_core::EvaCharterVersion>>,
+    eva_pending_approvals: RwLock<BTreeMap<Uuid, mem_core::EvaPendingApproval>>,
+    eva_audit_logs: RwLock<Vec<mem_core::EvaAuditLog>>,
 }
 
 /// 内部账户记录（含口令散列）
@@ -232,6 +237,7 @@ mod collections;
 mod context_cache;
 mod context_ops;
 mod dreaming;
+mod eva;
 mod integration;
 mod memory;
 mod pages;

@@ -314,6 +314,10 @@ pub struct TestHubStore {
     pub coding_revisions: RwLock<HashMap<(String, Uuid), CodingRevision>>,
     pub collections: RwLock<Vec<MemoryCollection>>,
     pub collection_bindings: RwLock<Vec<CollectionBinding>>,
+    pub eva_governance_modes: RwLock<HashMap<String, crate::domain::EvaGovernanceRecord>>,
+    pub eva_charter_versions: RwLock<Vec<crate::domain::EvaCharterVersion>>,
+    pub eva_pending_approvals: RwLock<HashMap<Uuid, crate::domain::EvaPendingApproval>>,
+    pub eva_audit_logs: RwLock<Vec<crate::domain::EvaAuditLog>>,
     /// 错误注入：置位后 add_relation 一律失败（测试次要写失败时的降级行为）
     pub fail_add_relation: std::sync::atomic::AtomicBool,
     /// 错误注入：置位后 revise 一律失败（测试 supersedes 封堵失败不拖垮主流程）
@@ -361,6 +365,11 @@ impl TestHubStore {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: crate::domain::Provenance::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: crate::domain::RetentionTier::default(),
         };
         self.items
             .write()
@@ -1843,6 +1852,148 @@ impl CollectionStore for TestHubStore {
             .unwrap()
             .iter()
             .any(|b| b.collection_id == collection_id && b.agent_id == *agent_id))
+    }
+}
+
+#[async_trait]
+impl crate::infra::EvaStore for TestHubStore {
+    async fn get_governance_mode(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<crate::domain::EvaGovernanceRecord>> {
+        Ok(self
+            .eva_governance_modes
+            .read()
+            .unwrap()
+            .get(account_id)
+            .cloned())
+    }
+
+    async fn upsert_governance_mode(
+        &self,
+        record: &crate::domain::EvaGovernanceRecord,
+    ) -> Result<()> {
+        self.eva_governance_modes
+            .write()
+            .unwrap()
+            .insert(record.account_id.clone(), record.clone());
+        Ok(())
+    }
+
+    async fn get_active_charter_version(
+        &self,
+        account_id: &str,
+        target: crate::domain::CharterTarget,
+    ) -> Result<Option<crate::domain::EvaCharterVersion>> {
+        Ok(self
+            .eva_charter_versions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|v| v.account_id == account_id && v.target == target && v.status == "active")
+            .max_by_key(|v| v.version)
+            .cloned())
+    }
+
+    async fn list_charter_versions(
+        &self,
+        account_id: &str,
+        target: crate::domain::CharterTarget,
+    ) -> Result<Vec<crate::domain::EvaCharterVersion>> {
+        let mut out: Vec<_> = self
+            .eva_charter_versions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|v| v.account_id == account_id && v.target == target)
+            .cloned()
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.version));
+        Ok(out)
+    }
+
+    async fn insert_charter_version(
+        &self,
+        version: &crate::domain::EvaCharterVersion,
+    ) -> Result<()> {
+        self.eva_charter_versions
+            .write()
+            .unwrap()
+            .push(version.clone());
+        Ok(())
+    }
+
+    async fn activate_charter_version(
+        &self,
+        old_id: Uuid,
+        new_version: &crate::domain::EvaCharterVersion,
+    ) -> Result<()> {
+        let mut guard = self.eva_charter_versions.write().unwrap();
+        for v in guard.iter_mut() {
+            if v.id == old_id {
+                v.status = "superseded".to_string();
+            }
+        }
+        guard.push(new_version.clone());
+        Ok(())
+    }
+
+    async fn insert_pending_approval(
+        &self,
+        approval: &crate::domain::EvaPendingApproval,
+    ) -> Result<()> {
+        self.eva_pending_approvals
+            .write()
+            .unwrap()
+            .insert(approval.id, approval.clone());
+        Ok(())
+    }
+
+    async fn get_pending_approval(
+        &self,
+        account_id: &str,
+        id: Uuid,
+    ) -> Result<Option<crate::domain::EvaPendingApproval>> {
+        Ok(self
+            .eva_pending_approvals
+            .read()
+            .unwrap()
+            .get(&id)
+            .filter(|a| a.account_id == account_id)
+            .cloned())
+    }
+
+    async fn list_pending_approvals(
+        &self,
+        account_id: &str,
+        status: Option<crate::domain::EvaApprovalStatus>,
+    ) -> Result<Vec<crate::domain::EvaPendingApproval>> {
+        let mut out: Vec<_> = self
+            .eva_pending_approvals
+            .read()
+            .unwrap()
+            .values()
+            .filter(|a| a.account_id == account_id && status.is_none_or(|s| a.status == s))
+            .cloned()
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        Ok(out)
+    }
+
+    async fn update_pending_approval(
+        &self,
+        approval: &crate::domain::EvaPendingApproval,
+    ) -> Result<()> {
+        self.eva_pending_approvals
+            .write()
+            .unwrap()
+            .insert(approval.id, approval.clone());
+        Ok(())
+    }
+
+    async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {
+        self.eva_audit_logs.write().unwrap().push(log.clone());
+        Ok(())
     }
 }
 

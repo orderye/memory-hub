@@ -861,6 +861,7 @@ pub trait MemoryHubStore:
     + ExperienceStore
     + CodingStore
     + CollectionStore
+    + EvaStore
 {
 }
 
@@ -876,7 +877,8 @@ impl<
             + TaskStore
             + ExperienceStore
             + CodingStore
-            + CollectionStore,
+            + CollectionStore
+            + EvaStore,
     > MemoryHubStore for T
 {
 }
@@ -1072,4 +1074,65 @@ pub trait ChatCognitiveExtractor: Send + Sync {
         &self,
         input: &ChatCognitiveInput,
     ) -> Result<Vec<CognitiveCandidate>>;
+}
+
+/// Eva 治理与规程版本存储（Phase 1）
+#[async_trait]
+pub trait EvaStore: Send + Sync {
+    async fn get_governance_mode(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<crate::domain::EvaGovernanceRecord>>;
+
+    async fn upsert_governance_mode(
+        &self,
+        record: &crate::domain::EvaGovernanceRecord,
+    ) -> Result<()>;
+
+    async fn get_active_charter_version(
+        &self,
+        account_id: &str,
+        target: crate::domain::CharterTarget,
+    ) -> Result<Option<crate::domain::EvaCharterVersion>>;
+
+    async fn list_charter_versions(
+        &self,
+        account_id: &str,
+        target: crate::domain::CharterTarget,
+    ) -> Result<Vec<crate::domain::EvaCharterVersion>>;
+
+    async fn insert_charter_version(
+        &self,
+        version: &crate::domain::EvaCharterVersion,
+    ) -> Result<()>;
+
+    async fn activate_charter_version(
+        &self,
+        old_id: uuid::Uuid,
+        new_version: &crate::domain::EvaCharterVersion,
+    ) -> Result<()>;
+
+    async fn insert_pending_approval(
+        &self,
+        approval: &crate::domain::EvaPendingApproval,
+    ) -> Result<()>;
+
+    async fn get_pending_approval(
+        &self,
+        account_id: &str,
+        id: uuid::Uuid,
+    ) -> Result<Option<crate::domain::EvaPendingApproval>>;
+
+    async fn list_pending_approvals(
+        &self,
+        account_id: &str,
+        status: Option<crate::domain::EvaApprovalStatus>,
+    ) -> Result<Vec<crate::domain::EvaPendingApproval>>;
+
+    async fn update_pending_approval(
+        &self,
+        approval: &crate::domain::EvaPendingApproval,
+    ) -> Result<()>;
+
+    async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()>;
 }

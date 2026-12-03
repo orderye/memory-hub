@@ -29,6 +29,7 @@ pub mod context_service;
 pub mod credential;
 pub mod domain;
 pub mod dreaming_service;
+pub mod eva;
 pub mod fingerprint;
 pub mod infra;
 pub mod integration_service;
@@ -69,31 +70,37 @@ pub use context_service::{
 pub use domain::{
     is_intention_active, is_speculative_intention, validate_coding_revision,
     validate_cognitive_candidate, validate_experience_candidate, BackupRecord, BackupSummary,
-    ChatCognitiveInput, ChatMessage, ChatRole, CodeChangeKind, CodingRevision, CodingThread,
-    CognitiveCandidate, CognitiveGovernanceMode, CognitiveLayer, CognitivePolicy,
+    CharterTarget, ChatCognitiveInput, ChatMessage, ChatRole, CodeChangeKind, CodingRevision,
+    CodingThread, CognitiveCandidate, CognitiveGovernanceMode, CognitiveLayer, CognitivePolicy,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, CollectionFilter,
     ContextCacheEntry, ContextFeedback, ContextFeedbackStats, DreamRun, DreamRunStatus,
-    DreamSessionSummary, DreamTranscript, EvidenceSourceKind, ExperienceCandidate,
-    ExperienceChangeKind, ExperienceStatus, ExperienceTransition, ExperienceVersion,
-    IntegrationKind, IntegrationProposal, LlmUsageEvent, LlmUsageStats, MemoryCollection,
-    MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage,
-    MemoryPageLink, MemoryPatch, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStats,
-    MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
-    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
-    NewExperienceVersion, NewMemory, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, Page,
-    PageStatus, ProposalStatus, ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot,
-    Scored, TaskStatus, UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
+    DreamSessionSummary, DreamTranscript, EvaApprovalKind, EvaApprovalStatus, EvaAuditLog,
+    EvaCharterVersion, EvaGovernanceMode, EvaGovernanceRecord, EvaPendingApproval,
+    EvidenceSourceKind, ExperienceCandidate, ExperienceChangeKind, ExperienceStatus,
+    ExperienceTransition, ExperienceVersion, IntegrationKind, IntegrationProposal, LlmUsageEvent,
+    LlmUsageStats, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter,
+    MemoryKind, MemoryPage, MemoryPageLink, MemoryPatch, MemoryRelation, MemoryRelationKind,
+    MemoryScene, MemoryStats, MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion,
+    Namespace, NamespaceGrantRecord, NamespaceInfo, NewCodingRevision, NewCodingThread,
+    NewDreamTranscript, NewEvidence, NewExperienceVersion, NewMemory, NewMemoryExperience,
+    NewMemoryRelation, NewMemoryTask, Page, PageStatus, ProposalStatus, Provenance,
+    ResolvedCollection, RestoreMode, RestoreReport, RestoreSnapshot, RetentionTier, Scored,
+    TaskStatus, TierScope, UpsertCollectionRequest, VersionChange, MAX_COLLECTION_NAMESPACES,
 };
 pub use dreaming_service::DreamingService;
+pub use eva::{
+    CharterSummaryItem, CharterUpdateOutcome, EvaBootstrapResult, EvaService,
+    ForgettingCurvePolicy, RedactionPolicy,
+};
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
 pub use infra::{
     AccessChecker, AccountRecord, AccountStore, AgentRecord, AgentRegistration, AgentStore,
     BackupStore, ChatCognitiveExtractor, Clock, CodingStore, CognitiveProposalStore,
     CollectionStore, ContextCacheStore, ContextFeedbackStore, ContextStore, CreateProposalOutcome,
-    DreamRunStore, DreamTranscriptStore, DreamingStore, Embedder, EvidenceStore, ExperienceStore,
-    GrantStore, IntegrationStore, LlmUsageSink, LlmUsageStore, MemoryHubStore, MemoryPageStore,
-    MemoryStore, PageStore, RelationStore, Retriever, SessionRecord, SystemClock, TaskStore,
-    TokenIntrospector,
+    DreamRunStore, DreamTranscriptStore, DreamingStore, Embedder, EvaStore, EvidenceStore,
+    ExperienceStore, GrantStore, IntegrationStore, LlmUsageSink, LlmUsageStore, MemoryHubStore,
+    MemoryPageStore, MemoryStore, PageStore, RelationStore, Retriever, SessionRecord, SystemClock,
+    TaskStore, TokenIntrospector,
 };
 pub use integration_service::{
     IntegrationService, ResolveAction, ResolveRequest, ScanReport, ScanRequest,

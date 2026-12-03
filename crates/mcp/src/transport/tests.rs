@@ -65,6 +65,8 @@ fn state_with_limiter(limiter: Option<Arc<RateLimiter>>) -> McpTransportState {
         rate_limiter: limiter,
         interceptor: None,
         capabilities: Arc::new(CapabilityReport::default()),
+        bootstrap_gate_enabled: false,
+        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
     }
 }
 
@@ -920,4 +922,65 @@ async fn first_sse_frame_from_stream(stream: &mut axum::body::BodyDataStream) ->
         .expect("SSE 流不应结束")
         .expect("SSE 流不应出错");
     String::from_utf8(chunk.to_vec()).expect("SSE 帧必须是 UTF-8")
+}
+
+#[tokio::test]
+async fn test_eva_bootstrap_gate_blocks_write_until_bootstrapped() {
+    let mut s = state();
+    s.bootstrap_gate_enabled = true;
+    let auth = ctx();
+
+    // 1. 未引导前允许只读查询（eva_charter_get）
+    let list_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_charter_get",
+            "arguments": { "target": "baseline" }
+        })),
+    };
+    let list_resp = handle_jsonrpc(&s, Some(&auth), list_req).await;
+    assert_eq!(list_resp.result.unwrap()["isError"], json!(false));
+
+    // 2. 未引导前写入被拦截，返回 HUB_EVA_BOOTSTRAP_REQUIRED
+    let put_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "ns",
+                "kind": "fact",
+                "content": "test"
+            }
+        })),
+    };
+    let blocked = handle_jsonrpc(&s, Some(&auth), put_req.clone()).await;
+    let blocked_res = blocked.result.unwrap();
+    assert_eq!(blocked_res["isError"], json!(true));
+    assert_eq!(
+        blocked_res["structuredContent"]["code"],
+        json!("HUB_EVA_BOOTSTRAP_REQUIRED")
+    );
+
+    // 3. 调用 eva_bootstrap 完成引导
+    let boot_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(3)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_bootstrap",
+            "arguments": { "client_info": "test-client" }
+        })),
+    };
+    let boot_resp = handle_jsonrpc(&s, Some(&auth), boot_req).await;
+    let boot_res = boot_resp.result.unwrap();
+    assert_eq!(boot_res["isError"], json!(false));
+    assert_eq!(boot_res["structuredContent"]["integrity_ok"], json!(true));
+
+    // 4. 引导后写入放行
+    let put_resp = handle_jsonrpc(&s, Some(&auth), put_req).await;
+    assert_eq!(put_resp.result.unwrap()["isError"], json!(false));
 }

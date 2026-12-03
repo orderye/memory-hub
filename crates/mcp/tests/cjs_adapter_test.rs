@@ -74,6 +74,8 @@ fn create_test_state(config: CjsAdapterConfig) -> McpTransportState {
         rate_limiter: None,
         interceptor: Some(interceptor),
         capabilities: Arc::new(mcp::transport::CapabilityReport::default()),
+        bootstrap_gate_enabled: false,
+        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
     }
 }
 

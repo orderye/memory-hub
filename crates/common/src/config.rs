@@ -132,6 +132,12 @@ pub struct AppConfig {
     /// Injected Context 缓存 TTL（秒；0 = 不缓存）
     pub context_cache_ttl_s: u64,
 
+    // ===== Eva 核心治理（Phase 1）=====
+    /// 部署默认治理模式：`strict_approval` | `delegated_autonomy`
+    pub eva_governance_mode: String,
+    /// 是否启用 MCP Bootstrap Gate（未过 eva_bootstrap 前拦截写与动态工具创建）
+    pub eva_bootstrap_gate: bool,
+
     // ===== 监听地址 =====
     pub mcp_bind: SocketAddr,
     pub auth_bind: SocketAddr,
@@ -369,6 +375,8 @@ impl Default for AppConfig {
             dreaming_max_sessions_per_run: 50,
             dreaming_max_notes_per_session: 10,
             context_cache_ttl_s: 60,
+            eva_governance_mode: "strict_approval".to_string(),
+            eva_bootstrap_gate: true,
             mcp_bind: "0.0.0.0:3000".parse().unwrap(),
             auth_bind: "0.0.0.0:8080".parse().unwrap(),
             token_secret: "dev-only-insecure-secret".to_string(),
@@ -484,6 +492,9 @@ impl AppConfig {
             cfg.dreaming_max_notes_per_session,
         )?;
         cfg.context_cache_ttl_s = parse_u64("HUB_CONTEXT_CACHE_TTL_S", cfg.context_cache_ttl_s)?;
+        cfg.eva_governance_mode =
+            var_or("HUB_EVA_GOVERNANCE_MODE", &cfg.eva_governance_mode).to_lowercase();
+        cfg.eva_bootstrap_gate = parse_bool("HUB_EVA_BOOTSTRAP_GATE", cfg.eva_bootstrap_gate)?;
 
         cfg.mcp_bind = parse_addr("HUB_MCP_BIND", "0.0.0.0:3000")?;
         cfg.auth_bind = parse_addr("AUTH_BIND", "0.0.0.0:8080")?;
@@ -790,6 +801,15 @@ impl AppConfig {
         }
         if self.context_cache_ttl_s > 3_600 {
             anyhow::bail!("HUB_CONTEXT_CACHE_TTL_S 不得超过 3600 秒");
+        }
+        if !matches!(
+            self.eva_governance_mode.as_str(),
+            "strict_approval" | "delegated_autonomy"
+        ) {
+            anyhow::bail!(
+                "HUB_EVA_GOVERNANCE_MODE 非法: {}（仅支持 strict_approval 或 delegated_autonomy）",
+                self.eva_governance_mode
+            );
         }
         if self.consolidation_embed_top_k == 0 || self.consolidation_embed_top_k > 200 {
             anyhow::bail!("HUB_CONSOLIDATION_EMBED_TOP_K 必须落在 [1,200]");

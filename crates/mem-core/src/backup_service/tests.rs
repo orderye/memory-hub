@@ -7,7 +7,7 @@ use crate::domain::{
     EvidenceSourceKind, ExperienceStatus, IntegrationProposal, MemoryEvidence, MemoryFilter,
     MemoryKind, MemoryRelation, MemoryRelationKind, MemoryStatus, MemoryVersion,
     NamespaceGrantRecord, NamespaceInfo, NewEvidence, NewMemoryRelation, ProposalStatus,
-    TaskStatus,
+    Provenance, RetentionTier, TaskStatus,
 };
 use crate::infra::{BackupStore, Embedder, EvidenceStore, GrantStore, MemoryStore, RelationStore};
 use crate::testing::{TestEmbedder, TestHubStore};
@@ -1487,6 +1487,11 @@ async fn test_backup_replace_purge_safety_backup_and_rollback() {
         valid_from: None,
         valid_until: None,
         occurred_at: None,
+        provenance: Provenance::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: RetentionTier::default(),
     };
     let checksum = DefaultBackupService::checksum_v1(std::slice::from_ref(&new_entry));
     let snapshot_backup = BackupRecord {
@@ -2182,6 +2187,81 @@ async fn test_restore_counts_partial_failures_and_continues() {
         }
         async fn delete_revision(&self, namespace: &str, id: Uuid) -> Result<()> {
             self.inner.delete_revision(namespace, id).await
+        }
+    }
+    #[async_trait::async_trait]
+    impl crate::infra::EvaStore for FailingRelationStore {
+        async fn get_governance_mode(
+            &self,
+            account_id: &str,
+        ) -> Result<Option<crate::domain::EvaGovernanceRecord>> {
+            self.inner.get_governance_mode(account_id).await
+        }
+        async fn upsert_governance_mode(
+            &self,
+            record: &crate::domain::EvaGovernanceRecord,
+        ) -> Result<()> {
+            self.inner.upsert_governance_mode(record).await
+        }
+        async fn get_active_charter_version(
+            &self,
+            account_id: &str,
+            target: crate::domain::CharterTarget,
+        ) -> Result<Option<crate::domain::EvaCharterVersion>> {
+            self.inner
+                .get_active_charter_version(account_id, target)
+                .await
+        }
+        async fn list_charter_versions(
+            &self,
+            account_id: &str,
+            target: crate::domain::CharterTarget,
+        ) -> Result<Vec<crate::domain::EvaCharterVersion>> {
+            self.inner.list_charter_versions(account_id, target).await
+        }
+        async fn insert_charter_version(
+            &self,
+            version: &crate::domain::EvaCharterVersion,
+        ) -> Result<()> {
+            self.inner.insert_charter_version(version).await
+        }
+        async fn activate_charter_version(
+            &self,
+            old_id: Uuid,
+            new_version: &crate::domain::EvaCharterVersion,
+        ) -> Result<()> {
+            self.inner
+                .activate_charter_version(old_id, new_version)
+                .await
+        }
+        async fn insert_pending_approval(
+            &self,
+            approval: &crate::domain::EvaPendingApproval,
+        ) -> Result<()> {
+            self.inner.insert_pending_approval(approval).await
+        }
+        async fn get_pending_approval(
+            &self,
+            account_id: &str,
+            id: Uuid,
+        ) -> Result<Option<crate::domain::EvaPendingApproval>> {
+            self.inner.get_pending_approval(account_id, id).await
+        }
+        async fn list_pending_approvals(
+            &self,
+            account_id: &str,
+            status: Option<crate::domain::EvaApprovalStatus>,
+        ) -> Result<Vec<crate::domain::EvaPendingApproval>> {
+            self.inner.list_pending_approvals(account_id, status).await
+        }
+        async fn update_pending_approval(
+            &self,
+            approval: &crate::domain::EvaPendingApproval,
+        ) -> Result<()> {
+            self.inner.update_pending_approval(approval).await
+        }
+        async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {
+            self.inner.insert_audit_log(log).await
         }
     }
 

@@ -42,11 +42,11 @@ pub struct ToolsCapability {
 }
 
 /// 服务使用说明（下发给调用方 Agent）
-pub const SERVER_INSTRUCTIONS: &str = "多智能体长期记忆服务。所有记忆按命名空间（namespace）隔离，\
-首次写入某命名空间的 Agent 自动成为其 owner。调用流程：写入用 memory_put（同 namespace+key 为 upsert）；\
-读取用 memory_get / memory_search / memory_list；修订用 memory_update；停止使用用 memory_delete（归档）。\
-管理操作（memory_backup_create / memory_restore / memory_grant / memory_revoke / memory_dream_run）需要 memory:admin 作用域。\
-多 Agent 并发写入产生的重复与冲突由 memory_integrate_scan 识别、memory_integration_resolve 裁决。";
+pub const SERVER_INSTRUCTIONS: &str = "你正在接入 Memory Hub 并以 Eva（理性共生的数字协作者）身份运行。\
+所有记忆按账户与命名空间（namespace）隔离，首次写入某命名空间的 Agent 自动成为其 owner。\
+【强制引导】新会话执行任何写入、归档或规程修订前，必须先调用 eva_bootstrap 完成核心文件指纹校验并加载当前治理模式与热核上下文；需要完整条款时按需调用 eva_charter_get。\
+【日常调用】写入用 memory_put；分层检索用 memory_search（默认仅扫热/温层，必要时传 tier_scope=\"all_active\" 穿透冷层）；\
+读取用 memory_get / memory_list；修订用 memory_update；软归档用 memory_delete（无物理删除）。";
 
 /// 处理 `server/discover` 或 `initialize`
 pub fn handle_discover() -> ServerDiscoverResponse {
@@ -111,8 +111,8 @@ mod tests {
         let list = tools["tools"].as_array().expect("tools 应为数组");
         assert_eq!(
             list.len(),
-            45,
-            "应暴露全部 45 个工具（18 基础 + 15 认知 + 5 集合治理 + 2 Dreaming + 2 主题页 + 3 上下文/成本）"
+            48,
+            "应暴露全部 48 个工具（45 原工具 + 3 Eva 引导与规程工具）"
         );
         assert!(list.iter().any(|t| t["name"] == "memory_put"));
         assert!(list.iter().any(|t| t["name"] == "memory_search"));

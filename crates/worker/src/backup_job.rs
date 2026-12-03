@@ -249,6 +249,11 @@ mod tests {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: Default::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: Default::default(),
         };
         store.insert_initial(&entry).await.unwrap();
 
@@ -276,6 +281,11 @@ mod tests {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: Default::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: Default::default(),
         };
         store.insert_initial(&entry_b).await.unwrap();
 

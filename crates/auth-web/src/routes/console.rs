@@ -154,9 +154,70 @@ pub(super) async fn handle_console(State(s): State<AsWebState>, headers: HeaderM
   <h2>授权</h2>
   <table><thead><tr><th>命名空间</th><th>Agent</th><th>权限</th><th>授予人</th><th>操作</th></tr></thead><tbody>{grant_rows}</tbody></table>
 
+  {eva_section}
   {admin_section}"#,
             username = esc(&account.username),
             account_id = account.id,
+            eva_section = {
+                let eva = mem_core::EvaService::new(
+                    store.clone(),
+                    mem_core::EvaGovernanceMode::StrictApproval,
+                    false,
+                );
+                let acct_str = account.id.to_string();
+                let (mode, initialized) = eva
+                    .effective_governance_mode(&acct_str)
+                    .await
+                    .unwrap_or((mem_core::EvaGovernanceMode::StrictApproval, false));
+                let approvals = eva
+                    .list_pending_approvals(&acct_str, Some(mem_core::EvaApprovalStatus::Pending))
+                    .await
+                    .unwrap_or_default();
+                let mut app_rows = String::new();
+                for ap in &approvals {
+                    app_rows.push_str(&format!(
+                        r#"<tr><td><code>{id}</code></td><td>{kind}</td><td><code>{target}</code></td><td>{by}</td><td>{at}</td>
+<td><form method="post" action="/console/eva/approvals/resolve" style="display:inline"><input type="hidden" name="approval_id" value="{id}"><input type="hidden" name="approve" value="true"><button class="mini">批准</button></form>
+<form method="post" action="/console/eva/approvals/resolve" style="display:inline"><input type="hidden" name="approval_id" value="{id}"><input type="hidden" name="approve" value="false"><button class="mini">驳回</button></form></td></tr>"#,
+                        id = ap.id,
+                        kind = esc(ap.kind.as_str()),
+                        target = esc(&ap.target),
+                        by = esc(&ap.requested_by),
+                        at = ap.created_at.format("%Y-%m-%d %H:%M"),
+                    ));
+                }
+                if app_rows.is_empty() {
+                    app_rows.push_str(
+                        r#"<tr><td colspan="6" style="color:#888">暂无待审批事项</td></tr>"#,
+                    );
+                }
+                let next_mode = if mode == mem_core::EvaGovernanceMode::StrictApproval {
+                    "delegated_autonomy"
+                } else {
+                    "strict_approval"
+                };
+                let next_label = if mode == mem_core::EvaGovernanceMode::StrictApproval {
+                    "切换为一次授权自治模式 (delegated_autonomy)"
+                } else {
+                    "切换回谨慎审批模式 (strict_approval)"
+                };
+                format!(
+                    r#"<h2>Eva 核心治理（人类主权控制台）</h2>
+  <p>当前治理模式：<code>{mode}</code>（{init_state}）</p>
+  <form method="post" action="/console/eva/mode" style="margin-bottom:12px">
+    <input type="hidden" name="mode" value="{next_mode}">
+    <input type="text" name="reason" placeholder="切换/确认原因（可选）" style="width:260px">
+    <button class="mini">{next_label}</button>
+  </form>
+  <table><thead><tr><th>ID</th><th>类型</th><th>目标</th><th>申请人</th><th>时间</th><th>操作</th></tr></thead><tbody>{app_rows}</tbody></table>"#,
+                    mode = esc(mode.as_str()),
+                    init_state = if initialized {
+                        "已初始化确认"
+                    } else {
+                        "未初始化（默认谨慎模式）"
+                    },
+                )
+            },
         ),
     )
 }
@@ -342,6 +403,87 @@ pub(super) async fn handle_console_account_status(
         .await
     {
         Ok(()) => redirect("/console"),
+        Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConsoleEvaModeForm {
+    pub mode: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// POST /console/eva/mode：初始化或切换本账户的 Eva 治理模式（仅人类控制台可调用）
+pub(super) async fn handle_console_eva_mode(
+    State(s): State<AsWebState>,
+    headers: HeaderMap,
+    Form(form): Form<ConsoleEvaModeForm>,
+) -> Response {
+    if !origin_allowed(&s, &headers) {
+        return (StatusCode::FORBIDDEN, "Origin 不被允许").into_response();
+    }
+    let Some(account) = session_required(&s, &headers, "/console").await else {
+        return login_redirect(&s);
+    };
+    let Some(mode) = mem_core::EvaGovernanceMode::parse(&form.mode) else {
+        return (StatusCode::BAD_REQUEST, "无效的治理模式").into_response();
+    };
+    let eva = mem_core::EvaService::new(
+        s.oauth.store(),
+        mem_core::EvaGovernanceMode::StrictApproval,
+        false,
+    );
+    let reason = if form.reason.trim().is_empty() {
+        "控制台人工切换".to_string()
+    } else {
+        form.reason.trim().to_string()
+    };
+    match eva
+        .set_governance_mode(&account.id.to_string(), mode, &account.username, &reason)
+        .await
+    {
+        Ok(_) => redirect("/console"),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConsoleEvaApprovalForm {
+    pub approval_id: uuid::Uuid,
+    pub approve: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// POST /console/eva/approvals/resolve：批准或驳回 Eva 待审批事项
+pub(super) async fn handle_console_eva_approval_resolve(
+    State(s): State<AsWebState>,
+    headers: HeaderMap,
+    Form(form): Form<ConsoleEvaApprovalForm>,
+) -> Response {
+    if !origin_allowed(&s, &headers) {
+        return (StatusCode::FORBIDDEN, "Origin 不被允许").into_response();
+    }
+    let Some(account) = session_required(&s, &headers, "/console").await else {
+        return login_redirect(&s);
+    };
+    let eva = mem_core::EvaService::new(
+        s.oauth.store(),
+        mem_core::EvaGovernanceMode::StrictApproval,
+        false,
+    );
+    match eva
+        .resolve_pending_approval(
+            &account.id.to_string(),
+            form.approval_id,
+            form.approve,
+            &account.username,
+            form.note.trim(),
+        )
+        .await
+    {
+        Ok(_) => redirect("/console"),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }

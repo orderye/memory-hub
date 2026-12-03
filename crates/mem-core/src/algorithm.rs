@@ -501,6 +501,9 @@ pub struct SearchQuery {
     /// 是否返回已失效（superseded）的旧事实以供演化回溯
     #[serde(default)]
     pub include_superseded: bool,
+    /// 分层检索范围（`hot_warm` 默认仅扫 L0+L1；`all_active` 穿透 L2 冷层）
+    #[serde(default)]
+    pub tier_scope: Option<crate::domain::TierScope>,
 }
 
 #[cfg(test)]

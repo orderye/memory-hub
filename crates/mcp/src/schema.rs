@@ -70,6 +70,24 @@ fn code_change_values() -> Vec<&'static str> {
         mem_core::CodeChangeKind::as_str,
     )
 }
+fn provenance_values() -> Vec<&'static str> {
+    domain_values(mem_core::Provenance::all(), mem_core::Provenance::as_str)
+}
+fn tier_scope_values() -> Vec<&'static str> {
+    domain_values(mem_core::TierScope::all(), mem_core::TierScope::as_str)
+}
+fn charter_target_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::CharterTarget::all(),
+        mem_core::CharterTarget::as_str,
+    )
+}
+fn mutable_charter_target_values() -> Vec<&'static str> {
+    domain_values(
+        mem_core::CharterTarget::mutable_targets(),
+        mem_core::CharterTarget::as_str,
+    )
+}
 fn consolidation_mode_values() -> Vec<&'static str> {
     common::ConsolidationMode::all()
         .iter()
@@ -219,6 +237,15 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "type": "integer",
                         "minimum": 0,
                         "description": "生存秒数；0 或省略表示不过期。到期由 worker 自动归档"
+                    },
+                    "provenance": {
+                        "type": "string",
+                        "enum": provenance_values(),
+                        "description": "来源可信度分级（user_stated / tool_verified / model_inferred）"
+                    },
+                    "pinned": {
+                        "type": "boolean",
+                        "description": "置顶豁免衰减标记（可选）"
                     }
                 }
             }),
@@ -266,6 +293,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "namespace": ns_prop(),
                     "id": { "type": "string", "format": "uuid" },
                     "content": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                    "pinned": { "type": "boolean", "description": "置顶豁免衰减标记（可选）" },
                     "kind": { "enum": kind_values() },
                     "tags": {
                         "type": "array",
@@ -372,6 +400,11 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "type": "boolean",
                         "default": false,
                         "description": "是否包含已失效（superseded）的旧事实"
+                    },
+                    "tier_scope": {
+                        "type": "string",
+                        "enum": tier_scope_values(),
+                        "description": "分层检索范围：hot_warm（默认，仅扫 L0+L1）| all_active（穿透 L2 冷层）"
                     }
                 }
             }),
@@ -1540,6 +1573,84 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "eva_bootstrap",
+            description: "Eva 会话强制引导闸门：校验核心文件集合指纹，返回 Eva 身份、当前治理模式与摘要上下文。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "client_info": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "description": "客户端自报模型/环境标识（仅用于审计观测，不作授权依据）"
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "eva_charter_get",
+            description: "读取 Eva 核心文件集合（《准线》《防腐》《Agent》《脱敏》《遗忘曲线》）全文与版本历史。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "required": ["target"],
+                "additionalProperties": false,
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": charter_target_values(),
+                        "description": "核心文件目标"
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "eva_charter_update",
+            description: "修订或回滚受控规程（agent / redaction / forgetting_curve），经防弱化门禁后按双治理模式分流生效或进入人工审批队列。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["target", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": mutable_charter_target_values(),
+                        "description": "可修订规程目标（只读宪法不可修改）"
+                    },
+                    "content": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "修订后的完整规程文本（与 rollback_to_version 二选一）"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512,
+                        "description": "本次修订或回滚原因"
+                    },
+                    "rollback_to_version": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "回滚到指定历史版本号"
+                    }
+                }
+            }),
+        },
     ]
     })
 }
@@ -1553,8 +1664,8 @@ mod tests {
         let defs = get_tool_definitions();
         assert_eq!(
             defs.len(),
-            45,
-            "共应有 18 个基础工具 + 15 个认知工具 + 5 个集合治理工具 + 2 个 Dreaming + 2 个主题页 + 3 个上下文/成本工具"
+            48,
+            "共应有 45 个原工具 + 3 个 Eva 引导/规程工具"
         );
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留

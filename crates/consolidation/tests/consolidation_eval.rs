@@ -496,6 +496,11 @@ fn build_entry(ns: &str, spec: &EntrySpec, now: DateTime<Utc>) -> MemoryEntry {
         valid_from: spec.valid_from,
         valid_until: spec.valid_until,
         occurred_at: None,
+        provenance: Default::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: Default::default(),
     }
 }
 

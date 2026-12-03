@@ -2119,6 +2119,11 @@ async fn test_page_rebuild_and_read_service() {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: Default::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: Default::default(),
         };
         e.content = format!("{content} {i}");
         store.insert(&e).await.unwrap();
@@ -2227,6 +2232,11 @@ async fn test_context_service_builds_budgeted_context_and_cache() {
             valid_from: None,
             valid_until: None,
             occurred_at: None,
+            provenance: Default::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: Default::default(),
         };
     let active = memory(
         uuid::Uuid::new_v4(),
@@ -2371,6 +2381,8 @@ async fn test_memory_write_invalidates_context_cache() {
                 valid_from: None,
                 valid_until: None,
                 occurred_at: None,
+                provenance: None,
+                pinned: None,
             },
         )
         .await
