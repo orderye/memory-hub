@@ -3,7 +3,8 @@ use async_trait::async_trait;
 use common::{HubError, Result};
 use mem_core::{
     CharterTarget, EvaApprovalKind, EvaApprovalStatus, EvaAuditLog, EvaCharterVersion,
-    EvaGovernanceMode, EvaGovernanceRecord, EvaPendingApproval, EvaStore,
+    EvaDynamicTool, EvaGovernanceMode, EvaGovernanceRecord, EvaPendingApproval, EvaStore,
+    EvaToolReview, EvaToolVersion, ReviewItemResult, StandingToolStatus,
 };
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -302,5 +303,269 @@ impl EvaStore for PostgresHubStore {
         .await
         .pg()?;
         Ok(())
+    }
+
+    async fn upsert_dynamic_tool(&self, t: &EvaDynamicTool) -> Result<()> {
+        sqlx::query(
+            "insert into eva_dynamic_tools \
+             (id, account_id, name, active_version, origin, status, call_count, fail_count, last_called_at, created_by, created_at, updated_at) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             on conflict (account_id, name) do update set \
+             active_version = excluded.active_version, status = excluded.status, updated_at = excluded.updated_at",
+        )
+        .bind(t.id)
+        .bind(&t.account_id)
+        .bind(&t.name)
+        .bind(&t.active_version)
+        .bind(&t.origin)
+        .bind(t.status.as_str())
+        .bind(t.call_count)
+        .bind(t.fail_count)
+        .bind(t.last_called_at)
+        .bind(&t.created_by)
+        .bind(t.created_at)
+        .bind(t.updated_at)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(())
+    }
+
+    async fn get_dynamic_tool(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<Option<EvaDynamicTool>> {
+        let row = sqlx::query(
+            "select id, account_id, name, active_version, origin, status, call_count, fail_count, \
+             last_called_at, created_by, created_at, updated_at \
+             from eva_dynamic_tools where account_id = $1 and name = $2",
+        )
+        .bind(account_id)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await
+        .pg()?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let status_str: String = r.try_get("status").pg()?;
+        let status = StandingToolStatus::parse(&status_str).unwrap_or_default();
+        Ok(Some(EvaDynamicTool {
+            id: r.try_get("id").pg()?,
+            account_id: r.try_get("account_id").pg()?,
+            name: r.try_get("name").pg()?,
+            active_version: r.try_get("active_version").pg()?,
+            origin: r.try_get("origin").pg()?,
+            status,
+            call_count: r.try_get("call_count").pg()?,
+            fail_count: r.try_get("fail_count").pg()?,
+            last_called_at: r.try_get("last_called_at").pg()?,
+            created_by: r.try_get("created_by").pg()?,
+            created_at: r.try_get("created_at").pg()?,
+            updated_at: r.try_get("updated_at").pg()?,
+        }))
+    }
+
+    async fn list_dynamic_tools(&self, account_id: &str) -> Result<Vec<EvaDynamicTool>> {
+        let rows = sqlx::query(
+            "select id, account_id, name, active_version, origin, status, call_count, fail_count, \
+             last_called_at, created_by, created_at, updated_at \
+             from eva_dynamic_tools where account_id = $1 order by name asc",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        rows.iter()
+            .map(|r| {
+                let status_str: String = r.try_get("status").pg()?;
+                let status = StandingToolStatus::parse(&status_str).unwrap_or_default();
+                Ok(EvaDynamicTool {
+                    id: r.try_get("id").pg()?,
+                    account_id: r.try_get("account_id").pg()?,
+                    name: r.try_get("name").pg()?,
+                    active_version: r.try_get("active_version").pg()?,
+                    origin: r.try_get("origin").pg()?,
+                    status,
+                    call_count: r.try_get("call_count").pg()?,
+                    fail_count: r.try_get("fail_count").pg()?,
+                    last_called_at: r.try_get("last_called_at").pg()?,
+                    created_by: r.try_get("created_by").pg()?,
+                    created_at: r.try_get("created_at").pg()?,
+                    updated_at: r.try_get("updated_at").pg()?,
+                })
+            })
+            .collect()
+    }
+
+    async fn record_dynamic_tool_call(&self, account_id: &str, name: &str, ok: bool) -> Result<()> {
+        sqlx::query(
+            "update eva_dynamic_tools \
+             set call_count = call_count + 1, \
+                 fail_count = fail_count + case when $3 then 0 else 1 end, \
+                 last_called_at = now() \
+             where account_id = $1 and name = $2",
+        )
+        .bind(account_id)
+        .bind(name)
+        .bind(ok)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(())
+    }
+
+    async fn insert_tool_version(&self, v: &EvaToolVersion) -> Result<()> {
+        sqlx::query(
+            "insert into eva_tool_versions \
+             (id, tool_id, account_id, name, version, description, input_schema, pipeline_def, test_cases, status, created_by, created_at) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(v.id)
+        .bind(v.tool_id)
+        .bind(&v.account_id)
+        .bind(&v.name)
+        .bind(&v.version)
+        .bind(&v.description)
+        .bind(&v.input_schema)
+        .bind(&v.pipeline_def)
+        .bind(&v.test_cases)
+        .bind(&v.status)
+        .bind(&v.created_by)
+        .bind(v.created_at)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(())
+    }
+
+    async fn get_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<EvaToolVersion>> {
+        let row = sqlx::query(
+            "select id, tool_id, account_id, name, version, description, input_schema, pipeline_def, \
+             test_cases, status, created_by, created_at \
+             from eva_tool_versions where account_id = $1 and name = $2 and version = $3 \
+             order by created_at desc limit 1",
+        )
+        .bind(account_id)
+        .bind(name)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .pg()?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        Ok(Some(EvaToolVersion {
+            id: r.try_get("id").pg()?,
+            tool_id: r.try_get("tool_id").pg()?,
+            account_id: r.try_get("account_id").pg()?,
+            name: r.try_get("name").pg()?,
+            version: r.try_get("version").pg()?,
+            description: r.try_get("description").pg()?,
+            input_schema: r.try_get("input_schema").pg()?,
+            pipeline_def: r.try_get("pipeline_def").pg()?,
+            test_cases: r.try_get("test_cases").pg()?,
+            status: r.try_get("status").pg()?,
+            created_by: r.try_get("created_by").pg()?,
+            created_at: r.try_get("created_at").pg()?,
+        }))
+    }
+
+    async fn activate_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.pg()?;
+        sqlx::query(
+            "update eva_tool_versions set status = 'superseded' \
+             where account_id = $1 and name = $2 and status = 'active'",
+        )
+        .bind(account_id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .pg()?;
+        sqlx::query(
+            "update eva_tool_versions set status = 'active' \
+             where account_id = $1 and name = $2 and version = $3",
+        )
+        .bind(account_id)
+        .bind(name)
+        .bind(version)
+        .execute(&mut *tx)
+        .await
+        .pg()?;
+        tx.commit().await.pg()?;
+        Ok(())
+    }
+
+    async fn insert_tool_review(&self, rev: &EvaToolReview) -> Result<()> {
+        let items_json = serde_json::to_value(&rev.review_items).unwrap_or_default();
+        sqlx::query(
+            "insert into eva_tool_reviews \
+             (id, account_id, target_kind, target_name, version, deterministic_passed, dry_run_passed, review_items, verdict, reviewer_kind, created_at) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(rev.id)
+        .bind(&rev.account_id)
+        .bind(&rev.target_kind)
+        .bind(&rev.target_name)
+        .bind(&rev.version)
+        .bind(rev.deterministic_passed)
+        .bind(rev.dry_run_passed)
+        .bind(items_json)
+        .bind(&rev.verdict)
+        .bind(&rev.reviewer_kind)
+        .bind(rev.created_at)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(())
+    }
+
+    async fn list_tool_reviews(
+        &self,
+        account_id: &str,
+        target_name: Option<&str>,
+    ) -> Result<Vec<EvaToolReview>> {
+        let rows = sqlx::query(
+            "select id, account_id, target_kind, target_name, version, deterministic_passed, \
+             dry_run_passed, review_items, verdict, reviewer_kind, created_at \
+             from eva_tool_reviews where account_id = $1 and ($2::text is null or target_name = $2) \
+             order by created_at desc",
+        )
+        .bind(account_id)
+        .bind(target_name)
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        rows.iter()
+            .map(|r| {
+                let items_val: serde_json::Value = r.try_get("review_items").pg()?;
+                let review_items: Vec<ReviewItemResult> =
+                    serde_json::from_value(items_val).unwrap_or_default();
+                Ok(EvaToolReview {
+                    id: r.try_get("id").pg()?,
+                    account_id: r.try_get("account_id").pg()?,
+                    target_kind: r.try_get("target_kind").pg()?,
+                    target_name: r.try_get("target_name").pg()?,
+                    version: r.try_get("version").pg()?,
+                    deterministic_passed: r.try_get("deterministic_passed").pg()?,
+                    dry_run_passed: r.try_get("dry_run_passed").pg()?,
+                    review_items,
+                    verdict: r.try_get("verdict").pg()?,
+                    reviewer_kind: r.try_get("reviewer_kind").pg()?,
+                    created_at: r.try_get("created_at").pg()?,
+                })
+            })
+            .collect()
     }
 }

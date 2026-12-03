@@ -266,6 +266,10 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "20261203000025_eva_phase1",
         include_str!("../../migrations/20261203000025_eva_phase1.sql"),
     ),
+    (
+        "20261203000026_eva_standing_tools",
+        include_str!("../../migrations/20261203000026_eva_standing_tools.sql"),
+    ),
 ];
 
 /// PostgreSQL 四合一存储

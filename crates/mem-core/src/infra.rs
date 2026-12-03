@@ -1135,4 +1135,44 @@ pub trait EvaStore: Send + Sync {
     ) -> Result<()>;
 
     async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()>;
+
+    // ===== Phase 3: 常态工具注册表、版本与评审记录 =====
+    async fn upsert_dynamic_tool(&self, tool: &crate::domain::EvaDynamicTool) -> Result<()>;
+
+    async fn get_dynamic_tool(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<Option<crate::domain::EvaDynamicTool>>;
+
+    async fn list_dynamic_tools(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaDynamicTool>>;
+
+    async fn record_dynamic_tool_call(&self, account_id: &str, name: &str, ok: bool) -> Result<()>;
+
+    async fn insert_tool_version(&self, version: &crate::domain::EvaToolVersion) -> Result<()>;
+
+    async fn get_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<crate::domain::EvaToolVersion>>;
+
+    async fn activate_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<()>;
+
+    async fn insert_tool_review(&self, review: &crate::domain::EvaToolReview) -> Result<()>;
+
+    async fn list_tool_reviews(
+        &self,
+        account_id: &str,
+        target_name: Option<&str>,
+    ) -> Result<Vec<crate::domain::EvaToolReview>>;
 }

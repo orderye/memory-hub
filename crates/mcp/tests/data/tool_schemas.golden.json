@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 51,
+  "tool_count": 53,
   "tools": [
     {
       "destructive": false,
@@ -553,6 +553,128 @@
       "read_only": true,
       "required": [],
       "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "govern",
+            "description": "govern=评审准入；deprecate/suspend/retire=生命周期退场",
+            "enum": [
+              "govern",
+              "deprecate",
+              "suspend",
+              "retire"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 3,
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
+      "name": "eva_tool_standing_govern",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "name",
+        "version"
+      ],
+      "required_scope": "memory:write"
+    },
+    {
+      "destructive": false,
+      "idempotent": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "name": {
+            "description": "<domain>_<action> 蛇形命名，禁止占用保留前缀",
+            "maxLength": 64,
+            "minLength": 3,
+            "type": "string"
+          },
+          "output": {},
+          "steps": {
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "test_cases": {
+            "items": {
+              "properties": {
+                "expect_error": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "input": {
+                  "type": "object"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "input"
+              ],
+              "type": "object"
+            },
+            "maxItems": 20,
+            "minItems": 3,
+            "type": "array"
+          },
+          "version": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "version",
+          "input_schema",
+          "steps",
+          "test_cases"
+        ],
+        "type": "object"
+      },
+      "name": "eva_tool_standing_submit",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "name",
+        "description",
+        "version",
+        "input_schema",
+        "steps",
+        "test_cases"
+      ],
+      "required_scope": "memory:write"
     },
     {
       "destructive": false,

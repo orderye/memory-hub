@@ -2815,3 +2815,103 @@ pub struct EvaAuditLog {
     pub affected_ids: Option<serde_json::Value>,
     pub created_at: DateTime<Utc>,
 }
+
+/// 常态工具状态（`AC-09`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandingToolStatus {
+    #[default]
+    Active,
+    Deprecated,
+    Suspended,
+    Retired,
+}
+
+impl StandingToolStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            StandingToolStatus::Active => "active",
+            StandingToolStatus::Deprecated => "deprecated",
+            StandingToolStatus::Suspended => "suspended",
+            StandingToolStatus::Retired => "retired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim() {
+            "active" => Some(StandingToolStatus::Active),
+            "deprecated" => Some(StandingToolStatus::Deprecated),
+            "suspended" => Some(StandingToolStatus::Suspended),
+            "retired" => Some(StandingToolStatus::Retired),
+            _ => None,
+        }
+    }
+}
+
+/// 常态工具干跑测试样例（`AC-12` 第 4 项）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StandingToolTestCase {
+    pub name: String,
+    pub input: serde_json::Value,
+    #[serde(default)]
+    pub expect_error: bool,
+}
+
+/// 动态常态工具注册表记录
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaDynamicTool {
+    pub id: Uuid,
+    pub account_id: String,
+    pub name: String,
+    pub active_version: String,
+    pub origin: String,
+    pub status: StandingToolStatus,
+    pub call_count: i64,
+    pub fail_count: i64,
+    pub last_called_at: Option<DateTime<Utc>>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 常态工具版本快照
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaToolVersion {
+    pub id: Uuid,
+    pub tool_id: Uuid,
+    pub account_id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub input_schema: serde_json::Value,
+    pub pipeline_def: serde_json::Value,
+    pub test_cases: serde_json::Value,
+    pub status: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// 12 项独立评审单条打分项（`ANTI_CORRUPTION.md` §4）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewItemResult {
+    pub item_id: u8,
+    pub status: String,
+    pub clause_ref: String,
+    pub reason: String,
+}
+
+/// 独立评审记录
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvaToolReview {
+    pub id: Uuid,
+    pub account_id: String,
+    pub target_kind: String,
+    pub target_name: String,
+    pub version: String,
+    pub deterministic_passed: bool,
+    pub dry_run_passed: bool,
+    pub review_items: Vec<ReviewItemResult>,
+    pub verdict: String,
+    pub reviewer_kind: String,
+    pub created_at: DateTime<Utc>,
+}

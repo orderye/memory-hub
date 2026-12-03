@@ -1401,6 +1401,94 @@ impl<S: crate::infra::EvaStore + ?Sized> crate::infra::EvaStore for AccountScope
         }
         self.inner.insert_audit_log(log).await
     }
+
+    async fn upsert_dynamic_tool(&self, tool: &crate::domain::EvaDynamicTool) -> Result<()> {
+        if tool.account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.upsert_dynamic_tool(tool).await
+    }
+
+    async fn get_dynamic_tool(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<Option<crate::domain::EvaDynamicTool>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.get_dynamic_tool(account_id, name).await
+    }
+
+    async fn list_dynamic_tools(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaDynamicTool>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.list_dynamic_tools(account_id).await
+    }
+
+    async fn record_dynamic_tool_call(&self, account_id: &str, name: &str, ok: bool) -> Result<()> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner
+            .record_dynamic_tool_call(account_id, name, ok)
+            .await
+    }
+
+    async fn insert_tool_version(&self, version: &crate::domain::EvaToolVersion) -> Result<()> {
+        if version.account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.insert_tool_version(version).await
+    }
+
+    async fn get_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<crate::domain::EvaToolVersion>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.get_tool_version(account_id, name, version).await
+    }
+
+    async fn activate_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<()> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner
+            .activate_tool_version(account_id, name, version)
+            .await
+    }
+
+    async fn insert_tool_review(&self, review: &crate::domain::EvaToolReview) -> Result<()> {
+        if review.account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.insert_tool_review(review).await
+    }
+
+    async fn list_tool_reviews(
+        &self,
+        account_id: &str,
+        target_name: Option<&str>,
+    ) -> Result<Vec<crate::domain::EvaToolReview>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.list_tool_reviews(account_id, target_name).await
+    }
 }
 
 #[cfg(test)]

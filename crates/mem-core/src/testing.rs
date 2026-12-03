@@ -318,6 +318,9 @@ pub struct TestHubStore {
     pub eva_charter_versions: RwLock<Vec<crate::domain::EvaCharterVersion>>,
     pub eva_pending_approvals: RwLock<HashMap<Uuid, crate::domain::EvaPendingApproval>>,
     pub eva_audit_logs: RwLock<Vec<crate::domain::EvaAuditLog>>,
+    pub eva_dynamic_tools: RwLock<HashMap<(String, String), crate::domain::EvaDynamicTool>>,
+    pub eva_tool_versions: RwLock<Vec<crate::domain::EvaToolVersion>>,
+    pub eva_tool_reviews: RwLock<Vec<crate::domain::EvaToolReview>>,
     /// 错误注入：置位后 add_relation 一律失败（测试次要写失败时的降级行为）
     pub fail_add_relation: std::sync::atomic::AtomicBool,
     /// 错误注入：置位后 revise 一律失败（测试 supersedes 封堵失败不拖垮主流程）
@@ -1994,6 +1997,125 @@ impl crate::infra::EvaStore for TestHubStore {
     async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {
         self.eva_audit_logs.write().unwrap().push(log.clone());
         Ok(())
+    }
+
+    async fn upsert_dynamic_tool(&self, tool: &crate::domain::EvaDynamicTool) -> Result<()> {
+        self.eva_dynamic_tools
+            .write()
+            .unwrap()
+            .insert((tool.account_id.clone(), tool.name.clone()), tool.clone());
+        Ok(())
+    }
+
+    async fn get_dynamic_tool(
+        &self,
+        account_id: &str,
+        name: &str,
+    ) -> Result<Option<crate::domain::EvaDynamicTool>> {
+        Ok(self
+            .eva_dynamic_tools
+            .read()
+            .unwrap()
+            .get(&(account_id.to_string(), name.to_string()))
+            .cloned())
+    }
+
+    async fn list_dynamic_tools(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaDynamicTool>> {
+        let mut out: Vec<_> = self
+            .eva_dynamic_tools
+            .read()
+            .unwrap()
+            .values()
+            .filter(|t| t.account_id == account_id)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    async fn record_dynamic_tool_call(&self, account_id: &str, name: &str, ok: bool) -> Result<()> {
+        if let Some(t) = self
+            .eva_dynamic_tools
+            .write()
+            .unwrap()
+            .get_mut(&(account_id.to_string(), name.to_string()))
+        {
+            t.call_count += 1;
+            if !ok {
+                t.fail_count += 1;
+            }
+            t.last_called_at = Some(Utc::now());
+        }
+        Ok(())
+    }
+
+    async fn insert_tool_version(&self, version: &crate::domain::EvaToolVersion) -> Result<()> {
+        self.eva_tool_versions
+            .write()
+            .unwrap()
+            .push(version.clone());
+        Ok(())
+    }
+
+    async fn get_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<crate::domain::EvaToolVersion>> {
+        Ok(self
+            .eva_tool_versions
+            .read()
+            .unwrap()
+            .iter()
+            .find(|v| v.account_id == account_id && v.name == name && v.version == version)
+            .cloned())
+    }
+
+    async fn activate_tool_version(
+        &self,
+        account_id: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<()> {
+        let mut guard = self.eva_tool_versions.write().unwrap();
+        for v in guard.iter_mut() {
+            if v.account_id == account_id && v.name == name {
+                if v.version == version {
+                    v.status = "active".to_string();
+                } else if v.status == "active" {
+                    v.status = "superseded".to_string();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn insert_tool_review(&self, review: &crate::domain::EvaToolReview) -> Result<()> {
+        self.eva_tool_reviews.write().unwrap().push(review.clone());
+        Ok(())
+    }
+
+    async fn list_tool_reviews(
+        &self,
+        account_id: &str,
+        target_name: Option<&str>,
+    ) -> Result<Vec<crate::domain::EvaToolReview>> {
+        let mut out: Vec<_> = self
+            .eva_tool_reviews
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r.account_id == account_id && target_name.is_none_or(|n| r.target_name == n)
+            })
+            .cloned()
+            .collect();
+        out.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        Ok(out)
     }
 }
 

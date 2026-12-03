@@ -70,6 +70,9 @@ pub struct InMemoryHubStore {
     eva_charter_versions: RwLock<Vec<mem_core::EvaCharterVersion>>,
     eva_pending_approvals: RwLock<BTreeMap<Uuid, mem_core::EvaPendingApproval>>,
     eva_audit_logs: RwLock<Vec<mem_core::EvaAuditLog>>,
+    eva_dynamic_tools: RwLock<BTreeMap<(String, String), mem_core::EvaDynamicTool>>,
+    eva_tool_versions: RwLock<Vec<mem_core::EvaToolVersion>>,
+    eva_tool_reviews: RwLock<Vec<mem_core::EvaToolReview>>,
 }
 
 /// 内部账户记录（含口令散列）

@@ -424,8 +424,14 @@ impl ToolDispatcher {
                 self.eva_tool_temp_dispose(auth, session_key, arguments)
                     .await
             }
+            "eva_tool_standing_submit" => self.eva_tool_standing_submit(auth, arguments).await,
+            "eva_tool_standing_govern" => {
+                self.eva_tool_standing_govern(auth, session_key, arguments)
+                    .await
+            }
             other => {
-                ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
+                self.execute_standing_tool(auth, session_key, other, arguments)
+                    .await
             }
         }
     }

@@ -1106,3 +1106,263 @@ async fn test_eva_temp_tool_declarative_pipeline_lifecycle_and_isolation() {
         .unwrap();
     assert_eq!(res2["isError"], json!(true));
 }
+
+struct MockCharterReviewer {
+    pass: bool,
+}
+
+#[async_trait::async_trait]
+impl mem_core::CharterReviewer for MockCharterReviewer {
+    async fn review_standing_tool(
+        &self,
+        _def: &mem_core::PipelineDef,
+        _dry_run_summary: &str,
+    ) -> common::Result<Vec<mem_core::ReviewItemResult>> {
+        let status = if self.pass { "PASS" } else { "FAIL" };
+        Ok((1..=12)
+            .map(|id| mem_core::ReviewItemResult {
+                item_id: id,
+                status: status.to_string(),
+                clause_ref: "BL-05,AC-12".to_string(),
+                reason: "mock review".to_string(),
+            })
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn test_eva_standing_tool_governance_strict_vs_delegated_and_reject() {
+    let store = Arc::new(InMemoryHubStore::new());
+    let access = Arc::new(GrantChecker::new(store.clone()));
+    let embedder = Arc::new(mem_core::TestEmbedder::default());
+    let retriever = Arc::new(retrieval::HybridRetriever::new(
+        store.clone() as Arc<dyn mem_core::MemoryStore>,
+        embedder.clone(),
+        100,
+        100,
+        [0.5, 0.2, 0.1, 0.1, 0.1],
+        0.7,
+        500,
+    ));
+    let memory = Arc::new(
+        mem_core::DefaultMemoryService::new(store.clone(), embedder, access.clone())
+            .with_retriever(retriever),
+    );
+    let eva_svc = Arc::new(
+        mem_core::EvaService::new(
+            store.clone(),
+            mem_core::EvaGovernanceMode::StrictApproval,
+            true,
+        )
+        .with_reviewer(Arc::new(MockCharterReviewer { pass: true })),
+    );
+    let dispatcher = Arc::new(
+        ToolDispatcher::new(
+            memory,
+            Arc::new(DefaultBackupService::new(store.clone(), access.clone())),
+            Arc::new(DefaultIntegrationService::new(
+                store.clone(),
+                access,
+                0.92,
+                100,
+            )),
+            store.clone(),
+        )
+        .with_eva(eva_svc.clone()),
+    );
+    let s = McpTransportState {
+        dispatcher,
+        introspector: Arc::new(StubIntrospector),
+        allowed_origins: vec![],
+        max_request_bytes: 65536,
+        rate_limiter: None,
+        interceptor: None,
+        capabilities: Arc::new(CapabilityReport::default()),
+        bootstrap_gate_enabled: false,
+        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+    };
+    let auth = ctx();
+    let acct = auth.account_id.to_string();
+
+    // 先写入一条记忆供 dry-run 与调用使用
+    let put_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "memory_put",
+            "arguments": { "namespace": "ns-p3", "kind": "fact", "content": "standing tool works" }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), put_req)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+
+    // 1. 提交常态工具（<3 样例应拒绝）
+    let bad_submit = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_submit",
+            "arguments": {
+                "name": "ns_count_facts",
+                "description": "count facts",
+                "version": "1.0.0",
+                "input_schema": { "type": "object", "properties": { "ns": { "type": "string" } } },
+                "steps": [{ "id": "listed", "call": "memory_list", "args": { "namespace": "{{input.ns}}" } }],
+                "test_cases": [{ "name": "ok", "input": { "ns": "ns-p3" } }]
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), bad_submit)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(true)
+    );
+
+    // 2. 合法提交（3 类干跑样例）
+    let submit_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(3)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_submit",
+            "arguments": {
+                "name": "ns_count_facts",
+                "description": "count facts in namespace",
+                "version": "1.0.0",
+                "input_schema": { "type": "object", "properties": { "ns": { "type": "string" } } },
+                "steps": [
+                    { "id": "listed", "call": "memory_list", "args": { "namespace": "{{input.ns}}" } },
+                    { "id": "cnt", "op": "count", "from": "listed.items" }
+                ],
+                "output": { "total": "{{cnt}}" },
+                "test_cases": [
+                    { "name": "normal", "input": { "ns": "ns-p3" }, "expect_error": false },
+                    { "name": "empty_ns", "input": { "ns": "" }, "expect_error": true },
+                    { "name": "other_ns_denied", "input": { "ns": "unowned-ns" }, "expect_error": true }
+                ]
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), submit_req)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+
+    // 3. 谨慎模式下 govern -> PENDING_HUMAN，人类批准后方可调用
+    let gov_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(4)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_govern",
+            "arguments": { "name": "ns_count_facts", "version": "1.0.0" }
+        })),
+    };
+    let gov_res = handle_jsonrpc(&s, Some(&auth), gov_req)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(gov_res["isError"], json!(false));
+    assert_eq!(
+        gov_res["structuredContent"]["verdict"],
+        json!("PENDING_HUMAN")
+    );
+    let approval_id = uuid::Uuid::parse_str(
+        gov_res["structuredContent"]["approval_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+
+    eva_svc
+        .resolve_pending_approval(&acct, approval_id, true, "human-owner", "approved")
+        .await
+        .unwrap();
+
+    // 调用新准许的常态工具
+    let call_standing = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(5)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "ns_count_facts",
+            "arguments": { "ns": "ns-p3" }
+        })),
+    };
+    let call_res = handle_jsonrpc(&s, Some(&auth), call_standing)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(call_res["isError"], json!(false));
+    assert_eq!(call_res["structuredContent"]["total"], json!(1));
+
+    // 4. 切换为一次授权自治模式 -> 提交新常态工具自动生效，无需人类审批
+    eva_svc
+        .set_governance_mode(
+            &acct,
+            mem_core::EvaGovernanceMode::DelegatedAutonomy,
+            "human-owner",
+            "delegate",
+        )
+        .await
+        .unwrap();
+    let submit_auto = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(6)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_submit",
+            "arguments": {
+                "name": "ns_count_auto",
+                "description": "auto approved count",
+                "version": "1.0.0",
+                "input_schema": { "type": "object", "properties": { "ns": { "type": "string" } } },
+                "steps": [
+                    { "id": "listed", "call": "memory_list", "args": { "namespace": "{{input.ns}}" } },
+                    { "id": "cnt", "op": "count", "from": "listed.items" }
+                ],
+                "output": { "total": "{{cnt}}" },
+                "test_cases": [
+                    { "name": "normal", "input": { "ns": "ns-p3" }, "expect_error": false },
+                    { "name": "empty_ns", "input": { "ns": "" }, "expect_error": true },
+                    { "name": "denied_ns", "input": { "ns": "unowned-ns" }, "expect_error": true }
+                ]
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), submit_auto)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+    let gov_auto = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(7)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_govern",
+            "arguments": { "name": "ns_count_auto", "version": "1.0.0" }
+        })),
+    };
+    let auto_res = handle_jsonrpc(&s, Some(&auth), gov_auto)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(auto_res["isError"], json!(false));
+    assert_eq!(auto_res["structuredContent"]["verdict"], json!("PASS"));
+    assert!(auto_res["structuredContent"]["approval_id"].is_null());
+}

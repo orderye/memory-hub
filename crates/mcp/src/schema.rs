@@ -1706,6 +1706,66 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "eva_tool_standing_submit",
+            description: "提交常态工具新增或版本更新提案（必须包含合法声明式 DAG 与至少 3 类干跑测试样例）。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "description", "version", "input_schema", "steps", "test_cases"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": { "type": "string", "minLength": 3, "maxLength": 64, "description": "<domain>_<action> 蛇形命名，禁止占用保留前缀" },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "input_schema": { "type": "object" },
+                    "steps": { "type": "array", "minItems": 1, "maxItems": 16 },
+                    "output": {},
+                    "test_cases": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 20,
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "input"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "input": { "type": "object" },
+                                "expect_error": { "type": "boolean", "default": false }
+                            }
+                        }
+                    }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "eva_tool_standing_govern",
+            description: "执行常态工具的 AC-12 机器硬检、干跑测试与 12 项独立评审，并按双治理模式自动准许或进入人工审批队列；也可用于状态降级/下线。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "version"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": { "type": "string", "minLength": 3, "maxLength": 64 },
+                    "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+                    "action": {
+                        "type": "string",
+                        "enum": ["govern", "deprecate", "suspend", "retire"],
+                        "default": "govern",
+                        "description": "govern=评审准入；deprecate/suspend/retire=生命周期退场"
+                    }
+                }
+            }),
+        },
     ]
     })
 }
@@ -1717,7 +1777,7 @@ mod tests {
     #[test]
     fn test_tool_count_and_names() {
         let defs = get_tool_definitions();
-        assert_eq!(defs.len(), 51, "共应有 45 个原工具 + 6 个 Eva 核心工具");
+        assert_eq!(defs.len(), 53, "共应有 45 个原工具 + 8 个 Eva 核心工具");
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
         for expected in [

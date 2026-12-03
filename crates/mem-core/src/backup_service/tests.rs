@@ -2263,6 +2263,63 @@ async fn test_restore_counts_partial_failures_and_continues() {
         async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {
             self.inner.insert_audit_log(log).await
         }
+        async fn upsert_dynamic_tool(&self, tool: &crate::domain::EvaDynamicTool) -> Result<()> {
+            self.inner.upsert_dynamic_tool(tool).await
+        }
+        async fn get_dynamic_tool(
+            &self,
+            account_id: &str,
+            name: &str,
+        ) -> Result<Option<crate::domain::EvaDynamicTool>> {
+            self.inner.get_dynamic_tool(account_id, name).await
+        }
+        async fn list_dynamic_tools(
+            &self,
+            account_id: &str,
+        ) -> Result<Vec<crate::domain::EvaDynamicTool>> {
+            self.inner.list_dynamic_tools(account_id).await
+        }
+        async fn record_dynamic_tool_call(
+            &self,
+            account_id: &str,
+            name: &str,
+            ok: bool,
+        ) -> Result<()> {
+            self.inner
+                .record_dynamic_tool_call(account_id, name, ok)
+                .await
+        }
+        async fn insert_tool_version(&self, version: &crate::domain::EvaToolVersion) -> Result<()> {
+            self.inner.insert_tool_version(version).await
+        }
+        async fn get_tool_version(
+            &self,
+            account_id: &str,
+            name: &str,
+            version: &str,
+        ) -> Result<Option<crate::domain::EvaToolVersion>> {
+            self.inner.get_tool_version(account_id, name, version).await
+        }
+        async fn activate_tool_version(
+            &self,
+            account_id: &str,
+            name: &str,
+            version: &str,
+        ) -> Result<()> {
+            self.inner
+                .activate_tool_version(account_id, name, version)
+                .await
+        }
+        async fn insert_tool_review(&self, review: &crate::domain::EvaToolReview) -> Result<()> {
+            self.inner.insert_tool_review(review).await
+        }
+        async fn list_tool_reviews(
+            &self,
+            account_id: &str,
+            target_name: Option<&str>,
+        ) -> Result<Vec<crate::domain::EvaToolReview>> {
+            self.inner.list_tool_reviews(account_id, target_name).await
+        }
     }
 
     let inner_store = Arc::new(FailingRelationStore {

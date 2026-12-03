@@ -112,7 +112,7 @@ impl ToolDispatcher {
 
     pub(super) async fn eva_tool_list(
         &self,
-        _auth: &AuthCtx,
+        auth: &AuthCtx,
         session_key: &str,
         args: Value,
     ) -> ToolCallResult {
@@ -132,9 +132,16 @@ impl ToolDispatcher {
             })
             .collect();
         let temp_tools = self.temp_tools.list(session_key);
+        let standing_tools = self
+            .eva_service()
+            .store()
+            .list_dynamic_tools(&auth.account_id.to_string())
+            .await
+            .unwrap_or_default();
         ToolCallResult::success(json!({
             "builtin_count": static_tools.len(),
             "builtin_tools": static_tools,
+            "standing_tools": standing_tools,
             "temp_tools": temp_tools,
         }))
     }
@@ -317,5 +324,260 @@ impl ToolDispatcher {
             };
             ToolCallResult::success(out)
         })
+    }
+
+    pub(super) async fn eva_tool_standing_submit(
+        &self,
+        auth: &AuthCtx,
+        args: Value,
+    ) -> ToolCallResult {
+        #[derive(Deserialize)]
+        struct Req {
+            name: String,
+            description: String,
+            version: String,
+            input_schema: Value,
+            steps: Vec<PipelineStep>,
+            #[serde(default)]
+            output: Value,
+            test_cases: Vec<mem_core::StandingToolTestCase>,
+        }
+        let req = match serde_json::from_value::<Req>(args) {
+            Ok(r) => r,
+            Err(e) => return invalid_args("eva_tool_standing_submit", e),
+        };
+        let def = PipelineDef {
+            name: req.name,
+            description: req.description,
+            version: req.version,
+            input_schema: req.input_schema,
+            steps: req.steps,
+            output: req.output,
+        };
+        let defs = get_tool_definitions();
+        let reserved: HashSet<&str> = defs.iter().map(|d| d.name).collect();
+        let mut allowed: HashSet<String> = defs.iter().map(|d| d.name.to_string()).collect();
+        let account_id = auth.account_id.to_string();
+        if let Ok(dynamic) = self
+            .eva_service()
+            .store()
+            .list_dynamic_tools(&account_id)
+            .await
+        {
+            for t in dynamic {
+                if t.status == mem_core::StandingToolStatus::Active {
+                    allowed.insert(t.name);
+                }
+            }
+        }
+        match mem_core::submit_standing_tool(
+            self.eva_service().store(),
+            &account_id,
+            &auth.agent_id,
+            &def,
+            &req.test_cases,
+            &reserved,
+            &allowed,
+        )
+        .await
+        {
+            Ok(out) => ToolCallResult::success(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => ToolCallResult::error(&e),
+        }
+    }
+
+    pub(super) async fn eva_tool_standing_govern(
+        &self,
+        auth: &AuthCtx,
+        session_key: &str,
+        args: Value,
+    ) -> ToolCallResult {
+        #[derive(Deserialize)]
+        struct Req {
+            name: String,
+            version: String,
+            #[serde(default = "default_action")]
+            action: String,
+        }
+        fn default_action() -> String {
+            "govern".to_string()
+        }
+        let req = match serde_json::from_value::<Req>(args) {
+            Ok(r) => r,
+            Err(e) => return invalid_args("eva_tool_standing_govern", e),
+        };
+        let account_id = auth.account_id.to_string();
+        let svc = self.eva_service();
+        let store = svc.store();
+
+        if req.action != "govern" {
+            let Some(new_status) = mem_core::StandingToolStatus::parse(match req.action.as_str() {
+                "deprecate" => "deprecated",
+                "suspend" => "suspended",
+                "retire" => "retired",
+                _ => "",
+            }) else {
+                return ToolCallResult::error(&HubError::InvalidArgument(format!(
+                    "未知 action: {}",
+                    req.action
+                )));
+            };
+            let Some(mut tool) = store
+                .get_dynamic_tool(&account_id, &req.name)
+                .await
+                .unwrap_or(None)
+            else {
+                return ToolCallResult::error(&HubError::NotFound);
+            };
+            tool.status = new_status;
+            tool.updated_at = chrono::Utc::now();
+            return match store.upsert_dynamic_tool(&tool).await {
+                Ok(()) => ToolCallResult::success(json!({
+                    "name": tool.name,
+                    "status": tool.status.as_str(),
+                })),
+                Err(e) => ToolCallResult::error(&e),
+            };
+        }
+
+        let ver = match store
+            .get_tool_version(&account_id, &req.name, &req.version)
+            .await
+        {
+            Ok(Some(v)) => v,
+            Ok(None) => return ToolCallResult::error(&HubError::NotFound),
+            Err(e) => return ToolCallResult::error(&e),
+        };
+
+        let def: PipelineDef = match serde_json::from_value(ver.pipeline_def.clone()) {
+            Ok(d) => d,
+            Err(e) => {
+                return ToolCallResult::error(&HubError::Internal(anyhow::anyhow!(
+                    "pipeline_def 解析失败: {e}"
+                )))
+            }
+        };
+        let defs = get_tool_definitions();
+        let reserved: HashSet<&str> = defs.iter().map(|d| d.name).collect();
+        let mut allowed: HashSet<String> = defs.iter().map(|d| d.name.to_string()).collect();
+        if let Ok(dynamic) = store.list_dynamic_tools(&account_id).await {
+            for t in dynamic {
+                if t.status == mem_core::StandingToolStatus::Active {
+                    allowed.insert(t.name);
+                }
+            }
+        }
+        let deterministic_ok = validate_pipeline_def(&def, false, &reserved, &allowed).is_ok();
+
+        let test_cases: Vec<mem_core::StandingToolTestCase> =
+            serde_json::from_value(ver.test_cases.clone()).unwrap_or_default();
+        let mut dry_run_ok = deterministic_ok && !test_cases.is_empty();
+        let mut summary_parts = Vec::new();
+        if deterministic_ok {
+            for tc in &test_cases {
+                let res = tokio::time::timeout(
+                    Duration::from_millis(PIPELINE_TIMEOUT_MS),
+                    self.execute_pipeline(auth, session_key, &def, tc.input.clone(), 1),
+                )
+                .await;
+                let passed = match res {
+                    Ok(r) => r.is_error == tc.expect_error,
+                    Err(_) => false,
+                };
+                if !passed {
+                    dry_run_ok = false;
+                }
+                summary_parts.push(format!(
+                    "{}:{}",
+                    tc.name,
+                    if passed { "PASS" } else { "FAIL" }
+                ));
+            }
+        }
+        let dry_run_summary = summary_parts.join(", ");
+
+        let (mode, _) = match svc.effective_governance_mode(&account_id).await {
+            Ok(m) => m,
+            Err(e) => return ToolCallResult::error(&e),
+        };
+
+        match mem_core::govern_standing_tool(
+            store,
+            &account_id,
+            &auth.agent_id,
+            mode,
+            svc.reviewer(),
+            &ver,
+            deterministic_ok,
+            dry_run_ok,
+            &dry_run_summary,
+        )
+        .await
+        {
+            Ok(out) => ToolCallResult::success(serde_json::to_value(out).unwrap_or(Value::Null)),
+            Err(e) => ToolCallResult::error(&e),
+        }
+    }
+
+    pub(super) async fn execute_standing_tool(
+        &self,
+        auth: &AuthCtx,
+        session_key: &str,
+        name: &str,
+        arguments: Value,
+    ) -> ToolCallResult {
+        let account_id = auth.account_id.to_string();
+        let svc = self.eva_service();
+        let store = svc.store();
+        let Ok(Some(tool)) = store.get_dynamic_tool(&account_id, name).await else {
+            return ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {name}")));
+        };
+        if tool.status != mem_core::StandingToolStatus::Active {
+            return ToolCallResult::error(&HubError::InvalidArgument(format!(
+                "常态工具 {name} 当前状态为 {}，不可调用",
+                tool.status.as_str()
+            )));
+        }
+        let Ok(Some(ver)) = store
+            .get_tool_version(&account_id, name, &tool.active_version)
+            .await
+        else {
+            return ToolCallResult::error(&HubError::NotFound);
+        };
+        let Ok(def) = serde_json::from_value::<PipelineDef>(ver.pipeline_def) else {
+            return ToolCallResult::error(&HubError::Internal(anyhow::anyhow!(
+                "常态工具 {name} 编排定义损坏"
+            )));
+        };
+
+        let start = std::time::Instant::now();
+        let res = match tokio::time::timeout(
+            Duration::from_millis(PIPELINE_TIMEOUT_MS),
+            self.execute_pipeline(auth, session_key, &def, arguments, 1),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => ToolCallResult::error(&HubError::InvalidArgument(format!(
+                "AC-13 配额熔断: 常态工具 {name} 执行超时"
+            ))),
+        };
+        let ok = !res.is_error;
+        let _ = store.record_dynamic_tool_call(&account_id, name, ok).await;
+        let _ = store
+            .insert_audit_log(&mem_core::EvaAuditLog {
+                id: uuid::Uuid::new_v4(),
+                account_id,
+                session_id: Some(session_key.to_string()),
+                agent_id: auth.agent_id.clone(),
+                client_info: None,
+                tool_name: name.to_string(),
+                status: if ok { "ok".into() } else { "error".into() },
+                duration_ms: start.elapsed().as_millis() as i64,
+                affected_ids: None,
+                created_at: chrono::Utc::now(),
+            })
+            .await;
+        res
     }
 }

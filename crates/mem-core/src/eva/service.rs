@@ -58,6 +58,7 @@ pub struct EvaService {
     store: Arc<dyn EvaStore>,
     default_mode: EvaGovernanceMode,
     has_reviewer_llm: bool,
+    reviewer: Option<Arc<dyn crate::eva::standing::CharterReviewer>>,
 }
 
 impl EvaService {
@@ -70,7 +71,25 @@ impl EvaService {
             store,
             default_mode,
             has_reviewer_llm,
+            reviewer: None,
         }
+    }
+
+    pub fn with_reviewer(
+        mut self,
+        reviewer: Arc<dyn crate::eva::standing::CharterReviewer>,
+    ) -> Self {
+        self.reviewer = Some(reviewer);
+        self.has_reviewer_llm = true;
+        self
+    }
+
+    pub fn store(&self) -> &Arc<dyn EvaStore> {
+        &self.store
+    }
+
+    pub fn reviewer(&self) -> Option<&Arc<dyn crate::eva::standing::CharterReviewer>> {
+        self.reviewer.as_ref()
     }
 
     /// 获取账户当前生效的治理模式（DB 优先，未初始化则回落默认 `strict_approval`）
@@ -420,6 +439,46 @@ impl EvaService {
             };
             self.store
                 .activate_charter_version(active.id, &new_rec)
+                .await?;
+        } else if approve && approval.kind == EvaApprovalKind::StandingTool {
+            let tool_id_str = approval
+                .payload
+                .get("tool_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| HubError::Internal(anyhow::anyhow!("待审批载荷缺少 tool_id")))?;
+            let tool_id = Uuid::parse_str(tool_id_str)
+                .map_err(|_| HubError::Internal(anyhow::anyhow!("tool_id 格式非法")))?;
+            let name = approval
+                .payload
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| HubError::Internal(anyhow::anyhow!("待审批载荷缺少 name")))?
+                .to_string();
+            let version = approval
+                .payload
+                .get("version")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| HubError::Internal(anyhow::anyhow!("待审批载荷缺少 version")))?
+                .to_string();
+
+            let now = Utc::now();
+            let tool = crate::domain::EvaDynamicTool {
+                id: tool_id,
+                account_id: account_id.to_string(),
+                name: name.clone(),
+                active_version: version.clone(),
+                origin: "eva_standing".to_string(),
+                status: crate::domain::StandingToolStatus::Active,
+                call_count: 0,
+                fail_count: 0,
+                last_called_at: None,
+                created_by: approval.requested_by.clone(),
+                created_at: now,
+                updated_at: now,
+            };
+            self.store.upsert_dynamic_tool(&tool).await?;
+            self.store
+                .activate_tool_version(account_id, &name, &version)
                 .await?;
         }
 

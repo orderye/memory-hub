@@ -111,8 +111,8 @@ mod tests {
         let list = tools["tools"].as_array().expect("tools 应为数组");
         assert_eq!(
             list.len(),
-            51,
-            "应暴露全部 51 个工具（45 原工具 + 6 Eva 核心工具）"
+            53,
+            "应暴露全部 53 个工具（45 原工具 + 8 Eva 核心工具）"
         );
         assert!(list.iter().any(|t| t["name"] == "memory_put"));
         assert!(list.iter().any(|t| t["name"] == "memory_search"));
