@@ -318,10 +318,12 @@ mod dispatch;
 mod http;
 mod sse;
 mod stdio;
+pub mod temp_tools;
 
 pub use dispatch::{handle_jsonrpc, handle_jsonrpc_ext, handle_raw_frame};
 pub use http::{first_text, mcp_router, tool_result_to_http};
 pub use stdio::run_stdio;
+pub use temp_tools::{SessionTempToolRegistry, TempToolEntry};
 
 #[cfg(test)]
 mod tests;

@@ -168,8 +168,11 @@ pub async fn handle_jsonrpc_ext(
                 }
             }
 
-            // 4. 标准核心分发执行 (原有代码 100% 保持原样)
-            let result: ToolCallResult = state.dispatcher.dispatch(auth, name, arguments).await;
+            // 4. 标准核心分发执行 (支持会话级临时工具 tmp_*)
+            let result: ToolCallResult = state
+                .dispatcher
+                .dispatch_in_session(auth, &session_key, name, arguments)
+                .await;
             if name == "eva_bootstrap" && !result.is_error {
                 state
                     .bootstrapped_sessions

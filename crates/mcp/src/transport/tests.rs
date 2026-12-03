@@ -984,3 +984,125 @@ async fn test_eva_bootstrap_gate_blocks_write_until_bootstrapped() {
     let put_resp = handle_jsonrpc(&s, Some(&auth), put_req).await;
     assert_eq!(put_resp.result.unwrap()["isError"], json!(false));
 }
+
+#[tokio::test]
+async fn test_eva_temp_tool_declarative_pipeline_lifecycle_and_isolation() {
+    let s = state();
+    let auth = ctx();
+
+    // 1. 先写入一条测试记忆
+    let put_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "ns-p2",
+                "kind": "fact",
+                "content": "declarative pipeline works"
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), put_req)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+
+    // 2. 尝试创建遮蔽基础工具的临时工具 -> 拒绝
+    let bad_create = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_temp_create",
+            "arguments": {
+                "name": "memory_search",
+                "description": "shadow",
+                "input_schema": { "type": "object", "properties": {} },
+                "steps": [{ "id": "s1", "call": "memory_list", "args": { "namespace": "ns-p2" } }]
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), bad_create)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(true)
+    );
+
+    // 3. 创建合法临时工具 tmp_count_ns（max_calls=1 用完即弃）
+    let create_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(3)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_temp_create",
+            "arguments": {
+                "name": "tmp_count_ns",
+                "description": "count memories in namespace",
+                "input_schema": { "type": "object", "properties": { "ns": { "type": "string" } } },
+                "steps": [
+                    { "id": "listed", "call": "memory_list", "args": { "namespace": "{{input.ns}}" } },
+                    { "id": "cnt", "op": "count", "from": "listed.items" }
+                ],
+                "output": { "total": "{{cnt}}" },
+                "max_calls": 1
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), create_req)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+
+    // 4. 其他会话不可见、不可调用（会话强隔离）
+    let mut other_auth = ctx();
+    other_auth.agent_id = "agent-b".to_string();
+    let other_call = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(4)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "tmp_count_ns",
+            "arguments": { "ns": "ns-p2" }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&other_auth), other_call)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(true)
+    );
+
+    // 5. 原会话调用成功，且第 2 次调用因 max_calls=1 自动销毁
+    let call_req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(5)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "tmp_count_ns",
+            "arguments": { "ns": "ns-p2" }
+        })),
+    };
+    let res1 = handle_jsonrpc(&s, Some(&auth), call_req.clone())
+        .await
+        .result
+        .unwrap();
+    assert_eq!(res1["isError"], json!(false));
+    assert_eq!(res1["structuredContent"]["total"], json!(1));
+
+    let res2 = handle_jsonrpc(&s, Some(&auth), call_req)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(res2["isError"], json!(true));
+}

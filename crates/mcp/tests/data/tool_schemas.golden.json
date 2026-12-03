@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 48,
+  "tool_count": 51,
   "tools": [
     {
       "destructive": false,
@@ -537,6 +537,111 @@
       "required": [
         "target",
         "reason"
+      ],
+      "required_scope": "memory:write"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "eva_tool_list",
+      "open_world": false,
+      "read_only": true,
+      "required": [],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": false,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "input_schema": {
+            "description": "合法 JSON Schema（type=object）",
+            "type": "object"
+          },
+          "max_calls": {
+            "default": 20,
+            "maximum": 20,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "description": "必须以 tmp_ 开头的蛇形工具名",
+            "maxLength": 64,
+            "minLength": 5,
+            "type": "string"
+          },
+          "output": {
+            "description": "输出模板（可选）"
+          },
+          "steps": {
+            "description": "声明式编排 DAG 步骤列表",
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "ttl_minutes": {
+            "default": 30,
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "version": {
+            "default": "1.0.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "input_schema",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "name": "eva_tool_temp_create",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "name",
+        "description",
+        "input_schema",
+        "steps"
+      ],
+      "required_scope": "memory:write"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 64,
+            "minLength": 5,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "eva_tool_temp_dispose",
+      "open_world": false,
+      "read_only": false,
+      "required": [
+        "name"
       ],
       "required_scope": "memory:write"
     },

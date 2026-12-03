@@ -1651,6 +1651,61 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "eva_tool_list",
+            description: "列举不可变基础工具、预置常态工具以及当前会话存活的临时工具（tmp_*）。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "eva_tool_temp_create",
+            description: "在当前会话创建一个用完即弃的声明式编排临时工具（必须以 tmp_ 开头，受 AC-12/AC-13 安全与配额硬检约束）。",
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name", "description", "input_schema", "steps"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": { "type": "string", "minLength": 5, "maxLength": 64, "description": "必须以 tmp_ 开头的蛇形工具名" },
+                    "description": { "type": "string", "minLength": 1, "maxLength": 512 },
+                    "version": { "type": "string", "default": "1.0.0" },
+                    "input_schema": { "type": "object", "description": "合法 JSON Schema（type=object）" },
+                    "steps": { "type": "array", "minItems": 1, "maxItems": 16, "description": "声明式编排 DAG 步骤列表" },
+                    "output": { "description": "输出模板（可选）" },
+                    "ttl_minutes": { "type": "integer", "minimum": 1, "maximum": 60, "default": 30 },
+                    "max_calls": { "type": "integer", "minimum": 1, "maximum": 20, "default": 20 }
+                }
+            }),
+        },
+        ToolDefinition {
+            name: "eva_tool_temp_dispose",
+            description: "主动销毁当前会话中指定的临时工具（tmp_*）。",
+            read_only: false,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Write,
+            input_schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": { "type": "string", "minLength": 5, "maxLength": 64 }
+                }
+            }),
+        },
     ]
     })
 }
@@ -1662,11 +1717,7 @@ mod tests {
     #[test]
     fn test_tool_count_and_names() {
         let defs = get_tool_definitions();
-        assert_eq!(
-            defs.len(),
-            48,
-            "共应有 45 个原工具 + 3 个 Eva 引导/规程工具"
-        );
+        assert_eq!(defs.len(), 51, "共应有 45 个原工具 + 6 个 Eva 核心工具");
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
         for expected in [

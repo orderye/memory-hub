@@ -150,6 +150,8 @@ pub struct ToolDispatcher {
     pub context: Option<Arc<mem_core::ContextService>>,
     /// Eva 核心服务（None = 按严格默认装配）
     pub eva: Option<Arc<mem_core::EvaService>>,
+    /// 会话级内存临时工具注册表（不落库）
+    pub temp_tools: Arc<crate::transport::SessionTempToolRegistry>,
     /// 整合健康度统计缓存：`(account, namespace) → (写入时刻, 响应)`
     ///
     /// 放在 `Arc<Mutex<..>>` 里是因为 `ToolDispatcher` 会被克隆分发；
@@ -226,6 +228,7 @@ impl ToolDispatcher {
             pages: None,
             context: None,
             eva: None,
+            temp_tools: Arc::new(crate::transport::SessionTempToolRegistry::new()),
             stats_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
@@ -332,8 +335,26 @@ impl ToolDispatcher {
         Ok(mode)
     }
 
-    /// 分发执行
+    /// 分发执行（默认使用 account_id:agent_id 作为会话键）
     pub async fn dispatch(&self, auth: &AuthCtx, name: &str, arguments: Value) -> ToolCallResult {
+        let session_key = format!("{}:{}", auth.account_id, auth.agent_id);
+        self.dispatch_in_session(auth, &session_key, name, arguments)
+            .await
+    }
+
+    /// 在指定会话上下文中分发执行（支持会话级临时工具 `tmp_*`）
+    pub async fn dispatch_in_session(
+        &self,
+        auth: &AuthCtx,
+        session_key: &str,
+        name: &str,
+        arguments: Value,
+    ) -> ToolCallResult {
+        if name.starts_with("tmp_") {
+            return self
+                .execute_temp_tool(auth, session_key, name, arguments)
+                .await;
+        }
         match name {
             "memory_put" => self.put(auth, arguments).await,
             "memory_get" => self.get(auth, arguments).await,
@@ -393,6 +414,16 @@ impl ToolDispatcher {
             "eva_bootstrap" => self.eva_bootstrap(auth, arguments).await,
             "eva_charter_get" => self.eva_charter_get(auth, arguments).await,
             "eva_charter_update" => self.eva_charter_update(auth, arguments).await,
+            // ===== Eva 临时工具与声明式编排（Phase 2）=====
+            "eva_tool_list" => self.eva_tool_list(auth, session_key, arguments).await,
+            "eva_tool_temp_create" => {
+                self.eva_tool_temp_create(auth, session_key, arguments)
+                    .await
+            }
+            "eva_tool_temp_dispose" => {
+                self.eva_tool_temp_dispose(auth, session_key, arguments)
+                    .await
+            }
             other => {
                 ToolCallResult::error(&HubError::MethodNotFound(format!("未知工具: {}", other)))
             }

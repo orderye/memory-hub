@@ -89,8 +89,12 @@ pub use domain::{
 };
 pub use dreaming_service::DreamingService;
 pub use eva::{
+    apply_transform, resolve_template, validate_dynamic_tool_name, validate_pipeline_def,
     CharterSummaryItem, CharterUpdateOutcome, EvaBootstrapResult, EvaService,
-    ForgettingCurvePolicy, RedactionPolicy,
+    ForgettingCurvePolicy, PipelineDef, PipelineStep, RedactionPolicy, TransformOp,
+    PIPELINE_MAX_DEPTH, PIPELINE_MAX_STEPS, PIPELINE_MAX_WRITES, PIPELINE_TIMEOUT_MS,
+    TEMP_TOOL_DEFAULT_TTL_MIN, TEMP_TOOL_HARD_TTL_MIN, TEMP_TOOL_MAX_ACTIVE_PER_SESSION,
+    TEMP_TOOL_MAX_CALLS,
 };
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
 pub use infra::{
