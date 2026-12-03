@@ -21,6 +21,8 @@
 
 | 类别 | 文档名称 | 核心主题与范围 | 适用对象 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
+| **Eva 核心宪法** | [`eva/BASELINE.md`](./eva/BASELINE.md) · [`eva/ANTI_CORRUPTION.md`](./eva/ANTI_CORRUPTION.md) · [`eva/AGENT.md`](./eva/AGENT.md) · [`eva/REDACTION.md`](./eva/REDACTION.md) · [`eva/FORGETTING_CURVE.md`](./eva/FORGETTING_CURVE.md) | Eva 核心文件集合（只读宪法：《准线》《防腐》；受控规程：《Agent》《脱敏》《遗忘曲线》，带机器可读 YAML 参数块与 12 项独立评审打分卡） | 全体 / Eva / 架构师 | **现行规范 (Active)** |
+| **Eva 演进方案** | [`eva/ARCHITECTURE.md`](./eva/ARCHITECTURE.md) | Eva 核心总体实施方案：45 工具微核映射（18 基础 + 7 冻结 + 28 可扩展）、MCP Bootstrap Gate、纯声明式 DAG 编排、`auth-web` 人类主权入口、双治理模式与全局参数总表 | 架构师 / Agent 执行者 | **方案 (Proposal)** |
 | **演进方案** | [`architecture/AGENT-MEMORY-DREAMING-PLAN.md`](./architecture/AGENT-MEMORY-DREAMING-PLAN.md) | 基于 Anthropic Agent Memory 四层模型（Transcripts / Notes / Representations / Injected Context）与 Dreaming 的 Memory Hub 升级方案 | 架构师 / 产品 / Agent 执行者 | **方案 (Proposal)** |
 | **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
 | **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 45 个，见根目录 README 的工具清单 |
