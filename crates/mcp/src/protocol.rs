@@ -70,8 +70,16 @@ pub fn handle_discover() -> ServerDiscoverResponse {
 
 /// 处理 `tools/list`
 pub fn handle_tools_list() -> Value {
+    handle_tools_list_with(Vec::new())
+}
+
+/// 工具清单（静态 53 个 + 账户/会话内的动态工具）。
+///
+/// `cacheScope` 必须是 `private`：清单随账户的常态工具与会话的临时工具变化，
+/// 标成 `shared` 会让中间缓存把 A 账户的工具返回给 B 账户。
+pub fn handle_tools_list_with(dynamic: Vec<Value>) -> Value {
     let defs = get_tool_definitions();
-    let tools_json: Vec<Value> = defs
+    let mut tools_json: Vec<Value> = defs
         .iter()
         .map(|d| {
             json!({
@@ -87,11 +95,12 @@ pub fn handle_tools_list() -> Value {
             })
         })
         .collect();
+    tools_json.extend(dynamic);
 
     json!({
         "tools": tools_json,
-        "ttlMs": 3600000,
-        "cacheScope": "shared"
+        "ttlMs": 60000,
+        "cacheScope": "private"
     })
 }
 

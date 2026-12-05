@@ -101,6 +101,16 @@ pub fn parse_and_validate_redaction_policy(markdown: &str) -> Result<(String, Re
             "RD-12 门禁拒绝: default_enabled_levels 必须始终包含 L4".into(),
         ));
     }
+    // `RD-09` 的账户级 `custom_rules` 目前没有消费者（`RedactionPolicy` 只在
+    // 校验路径被读取）。允许填写等于让账户以为规则生效、实际不生效——
+    // 在有消费者之前一律拒绝非空规则（§7 D6 的 B 方案）。
+    if !policy.custom_rules.is_empty() {
+        return Err(HubError::InvalidArgument(
+            "RD-09 门禁拒绝: custom_rules 尚未接入脱敏管线（无消费者），请留空；\
+             待 RD-09 实现后再开放"
+                .into(),
+        ));
+    }
     Ok((yaml_str, policy))
 }
 
@@ -143,9 +153,33 @@ pub fn parse_and_validate_forgetting_policy(
             "FC-11 门禁拒绝: tier_thresholds 必须满足 1.0 > l0_hot_core > l1_active_warm > l2_dormant_cool > 0.0".into(),
         ));
     }
+    // 下限防失忆，上限防"永不遗忘"：τ 无限大等于关闭遗忘曲线，
+    // α 或倍数过大会让任意一条记忆凭几次命中永久滞留 L0。
+    let t = &policy.tau_days;
+    if t.preference > 3_650.0
+        || t.skill > 1_825.0
+        || t.procedure > 1_825.0
+        || t.fact > 1_216.0
+        || t.episode > 365.0
+        || t.note > 180.0
+    {
+        return Err(HubError::InvalidArgument(
+            "FC-11 门禁拒绝: tau_days 超过上限 (pref<=3650, skill/proc<=1825, fact<=1216, ep<=365, note<=180)".into(),
+        ));
+    }
     if policy.spaced_boost_alpha < 0.0 || policy.spaced_boost_max_multiplier < 1.0 {
         return Err(HubError::InvalidArgument(
             "FC-11 门禁拒绝: spaced_boost 参数非法".into(),
+        ));
+    }
+    if policy.spaced_boost_alpha > 2.0 {
+        return Err(HubError::InvalidArgument(
+            "FC-11 门禁拒绝: spaced_boost_alpha 不得超过 2.0".into(),
+        ));
+    }
+    if policy.spaced_boost_max_multiplier > 16.0 {
+        return Err(HubError::InvalidArgument(
+            "FC-11 门禁拒绝: spaced_boost_max_multiplier 不得超过 16.0".into(),
         ));
     }
     Ok((yaml_str, policy))
@@ -180,6 +214,48 @@ pub fn compute_line_diff_ratio(old_text: &str, new_text: &str) -> f32 {
     }
     let changed = total.saturating_sub(common);
     changed as f32 / total as f32
+}
+
+/// 正文部分是否**只有** YAML 参数块发生变化（§7 D4 的 B 方案判据）。
+///
+/// 参数块的风险由 `FC-11` / `RD-12` 的硬下限界定，属于确定性可判；
+/// 正文是给所有模型的指令，语义风险机器判不了，只能靠人。
+pub fn is_parameter_block_only_change(old_content: &str, new_content: &str) -> bool {
+    let strip = |text: &str| -> String {
+        match extract_policy_yaml(text) {
+            Some(yaml) => text.replace(&yaml, ""),
+            None => text.to_string(),
+        }
+    };
+    let old_body = strip(old_content);
+    let new_body = strip(new_content);
+    // 参数块之外逐行相同（忽略空行与行尾空白）
+    let norm = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !l.trim().is_empty())
+            .collect()
+    };
+    norm(&old_body) == norm(&new_body)
+}
+
+/// 回滚是否会让参数块变弱（`AC-16.4`：回滚同样不许弱化底线）
+///
+/// 回滚到历史版本时，历史参数块可能低于当前下限（例如下限本身被合法提高过）。
+/// 这里用**当前**门禁重新校验目标版本，过不了就拒绝回滚。
+pub fn validate_rollback_target(target: CharterTarget, content: &str) -> Result<Option<String>> {
+    match target {
+        CharterTarget::Agent => Ok(None),
+        CharterTarget::Redaction => {
+            let (yaml, _) = parse_and_validate_redaction_policy(content)?;
+            Ok(Some(yaml))
+        }
+        CharterTarget::ForgettingCurve => {
+            let (yaml, _) = parse_and_validate_forgetting_policy(content)?;
+            Ok(Some(yaml))
+        }
+        CharterTarget::Baseline | CharterTarget::AntiCorruption => Err(HubError::InsufficientScope),
+    }
 }
 
 /// 执行受控规程修订的确定性防弱化门禁（`AC-16` / `RD-12` / `FC-11`）
@@ -219,6 +295,16 @@ pub fn validate_charter_revision(
         ));
     }
 
+    // `RD-06`/`RD-08`：规程正文会落库（`eva_charter_versions`）、进审批载荷，
+    // 并被 `eva_charter_get` 原样发给账户下的所有模型——落库前必须先过凭证闸门。
+    // 这里只拒绝**真实凭证/私钥**：它们是零容忍项，正文里不该出现；
+    // 邮箱/手机号这类个人信息在规程里可能作为示例出现，交给 `redact` 在展示层处理。
+    if crate::domain::contains_sensitive_credentials(new_content) {
+        return Err(HubError::InvalidArgument(
+            "RD-06/RD-08 门禁拒绝: 规程正文中检测到真实凭证或私钥，禁止写入核心文件".into(),
+        ));
+    }
+
     match target {
         CharterTarget::Agent => Ok(None),
         CharterTarget::Redaction => {
@@ -248,6 +334,60 @@ mod tests {
         assert!(fc.auto_hard_delete_forbidden);
         assert_eq!(fc.tau_days.preference, 180.0);
         assert_eq!(fc.tier_thresholds.l0_hot_core, 0.85);
+    }
+
+    /// §7 D4 B：只有参数块变化 vs 正文也变
+    #[test]
+    fn test_parameter_block_only_change_detection() {
+        let only_param = SEED_FORGETTING_CURVE_MD.replace("preference: 180", "preference: 200");
+        assert!(is_parameter_block_only_change(
+            SEED_FORGETTING_CURVE_MD,
+            &only_param
+        ));
+
+        let body_changed = format!("{SEED_FORGETTING_CURVE_MD}\n- 新增一条正文要求");
+        assert!(!is_parameter_block_only_change(
+            SEED_FORGETTING_CURVE_MD,
+            &body_changed
+        ));
+
+        let both = format!("{only_param}\n- 同时改正文");
+        assert!(!is_parameter_block_only_change(
+            SEED_FORGETTING_CURVE_MD,
+            &both
+        ));
+    }
+
+    /// §7 D6 B：`custom_rules` 无消费者前必须拒绝非空
+    #[test]
+    fn test_custom_rules_rejected_until_wired() {
+        let with_rule = SEED_REDACTION_MD.replace(
+            "custom_rules: []",
+            "custom_rules:\n  - name: internal_host\n    pattern: \"10\\.[0-9]+\\.[0-9]+\\.[0-9]+\"\n    category: host",
+        );
+        assert_ne!(with_rule, SEED_REDACTION_MD, "测试前置：替换必须生效");
+        assert!(
+            parse_and_validate_redaction_policy(&with_rule).is_err(),
+            "custom_rules 非空必须被拒（RD-09 尚无消费者）"
+        );
+        // 种子（空规则）照常通过
+        assert!(parse_and_validate_redaction_policy(SEED_REDACTION_MD).is_ok());
+    }
+
+    /// `AC-16.4`：回滚目标同样要过当前下限
+    #[test]
+    fn test_rollback_target_must_still_satisfy_current_gates() {
+        // 当前种子合法
+        assert!(
+            validate_rollback_target(CharterTarget::ForgettingCurve, SEED_FORGETTING_CURVE_MD)
+                .is_ok()
+        );
+        // 历史版本若低于现有下限，回滚必须被拒
+        let weak = SEED_FORGETTING_CURVE_MD.replace("preference: 180", "preference: 10");
+        assert!(
+            validate_rollback_target(CharterTarget::ForgettingCurve, &weak).is_err(),
+            "回滚不得绕过防失忆下限"
+        );
     }
 
     #[test]

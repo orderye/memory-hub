@@ -11,7 +11,7 @@ use common::{Acl, AuthCtx, Scope};
 use consolidation::DefaultIntegrationService;
 use mcp::adapter::cjs::{CjsAdapter, CjsAdapterConfig};
 use mcp::tools::ToolDispatcher;
-use mcp::transport::{handle_jsonrpc_ext, JsonRpcRequest, McpTransportState};
+use mcp::transport::{handle_jsonrpc_ext, BootstrapSessions, JsonRpcRequest, McpTransportState};
 use mem_core::{DefaultBackupService, DefaultMemoryService, GrantChecker};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -75,7 +75,7 @@ fn create_test_state(config: CjsAdapterConfig) -> McpTransportState {
         interceptor: Some(interceptor),
         capabilities: Arc::new(mcp::transport::CapabilityReport::default()),
         bootstrap_gate_enabled: false,
-        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::default()),
     }
 }
 

@@ -192,6 +192,23 @@ impl InMemoryHubStore {
                 return false;
             }
         }
+        // `AC-05`：按来源可信度过滤（≥ 指定等级）
+        if let Some(min) = &f.min_provenance {
+            if e.provenance.rank() < min.rank() {
+                return false;
+            }
+        }
+        // 首跳分层下推（`AC-06`/`FC-08`）：与 PostgreSQL 侧同一语义
+        if let Some(scope) = &f.tier_scope {
+            if matches!(scope, mem_core::TierScope::HotWarm)
+                && !matches!(
+                    e.retention_tier,
+                    mem_core::RetentionTier::L0 | mem_core::RetentionTier::L1
+                )
+            {
+                return false;
+            }
+        }
         if let Some(valid_at) = &f.valid_at {
             if let Some(from) = e.valid_from {
                 if *valid_at < from {

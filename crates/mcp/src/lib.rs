@@ -18,7 +18,9 @@ pub mod transport;
 pub use adapter::cjs::{CjsAdapter, CjsAdapterConfig};
 pub use adapter::ToolInterceptor;
 
-pub use protocol::{handle_discover, handle_tools_list, SERVER_INSTRUCTIONS};
+pub use protocol::{
+    handle_discover, handle_tools_list, handle_tools_list_with, SERVER_INSTRUCTIONS,
+};
 pub use schema::{get_tool_definitions, ToolDefinition};
 pub use tools::{ConsolidationParams, McpContentItem, ToolCallResult, ToolDispatcher};
 pub use transport::{

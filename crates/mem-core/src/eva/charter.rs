@@ -9,6 +9,27 @@ pub const SEED_AGENT_MD: &str = include_str!("../../../../docs/eva/AGENT.md");
 pub const SEED_REDACTION_MD: &str = include_str!("../../../../docs/eva/REDACTION.md");
 pub const SEED_FORGETTING_CURVE_MD: &str = include_str!("../../../../docs/eva/FORGETTING_CURVE.md");
 
+/// 人类审阅并确认过的宪法指纹（`BL-13` 的"人类主权"绊线）。
+///
+/// 这两份文件是只读宪法：修改它们必须经过仓库 PR 审阅，审阅后由人更新此处的 pin。
+/// 下面的测试会比对内嵌正文的 SHA-256——改了宪法却忘了改 pin，测试立刻失败。
+///
+/// 历史教训：此前 `verify_read_only_integrity` 是"内嵌文本和自己比"，恒真、零信息量；
+/// pin 的意义是让"人类确认过的版本"成为一个**可被机器检查的外部事实**。
+pub const BASELINE_SHA256_PIN: &str =
+    "35725d29054c2aec55aeb21141c5e652d55d04be6c151b6083b723065b538721";
+pub const ANTI_CORRUPTION_SHA256_PIN: &str =
+    "2f8e2712313c9b3623e60197bc6668fea65eb037e16843088f02b6b19933065f";
+
+/// 当前二进制内嵌宪法集合的指纹（用于账户确认与变更检测）
+pub fn constitution_fingerprint() -> String {
+    format!(
+        "{}:{}",
+        sha256_hex(SEED_BASELINE_MD),
+        sha256_hex(SEED_ANTI_CORRUPTION_MD)
+    )
+}
+
 /// 引导响应中的摘要 token 预算上限（`ARCHITECTURE.md` 附录 A：`BOOTSTRAP_MAX_TOKENS`）
 pub const BOOTSTRAP_MAX_TOKENS: usize = 2000;
 
@@ -81,6 +102,22 @@ pub fn summarize_for_bootstrap(content: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `BL-13`：内嵌宪法必须与人类确认过的 pin 一致。
+    /// 改 `docs/eva/{BASELINE,ANTI_CORRUPTION}.md` 而不改 pin，这里会红。
+    #[test]
+    fn test_embedded_constitution_matches_human_pin() {
+        assert_eq!(
+            sha256_hex(SEED_BASELINE_MD),
+            BASELINE_SHA256_PIN,
+            "《准线》已变更：请人工审阅后更新 BASELINE_SHA256_PIN"
+        );
+        assert_eq!(
+            sha256_hex(SEED_ANTI_CORRUPTION_MD),
+            ANTI_CORRUPTION_SHA256_PIN,
+            "《防腐》已变更：请人工审阅后更新 ANTI_CORRUPTION_SHA256_PIN"
+        );
+    }
 
     #[test]
     fn test_read_only_integrity_passes_for_embedded_seeds() {

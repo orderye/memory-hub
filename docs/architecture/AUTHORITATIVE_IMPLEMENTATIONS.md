@@ -43,6 +43,13 @@
 | 全量快照的实体清单 | `backup_service::load_assets` | 不要在 `create` / `system_snapshot` 各列一份 | 编译期字段解构 + 备份测试 |
 | MCP 工具定义 / scope | `mcp/src/schema.rs`（`ToolDefinition.required_scope: common::Scope`） | 不要再写字符串 scope 或第二份工具清单 | `tool_schema_contract`（黄金快照 + schema↔dispatch↔scope） |
 | MCP 工具参数错误 | `mcp/src/tools/mod.rs::invalid_args` | 不要手写“参数不符合 X schema” | `test_tool_handlers_use_shared_invalid_args_helper` |
+| Eva 核心文件种子与只读宪法指纹 | `mem-core/src/eva/charter.rs`（`seed_content` / `sha256_hex` / `verify_read_only_integrity`） | 不要在别处 `include_str!` 第二份核心文件 | `eva::charter` 单测 + `eva_clause_ledger` |
+| 规程 YAML 参数块解析与防弱化门禁 | `mem-core/src/eva/policy.rs`（`parse_and_validate_*_policy` / `validate_charter_revision`） | 不要在治理服务里重写下限判断 | `eva::policy` 单测、`eva_clause_ledger` |
+| 保持强度与温冷分层 | `mem-core/src/eva/forgetting.rs`（`evaluate_retention` / `classify_tier` / `access_counts_as_new_day`） | 不要在 worker 或工具层另算 $W(t)$；不要让访问计数在别处自增 | `forgetting` 单测 + `test_record_access_*` + `worker/eva_job` 测试 |
+| 动态工具编排校验 | `mem-core/src/eva/pipeline.rs`（`validate_pipeline_def` / `validate_dynamic_tool_name`） | 不要在 MCP handler 里另写名称/白名单/DAG 检查 | `eva::pipeline` 单测 |
+| 12 项独立评审与红线判定 | `mem-core/src/eva/standing.rs`（`deterministic_baseline_review_items` / `redline_*`） | 不要只检查“出现的条目”就当通过 | `test_baseline_review_reports_all_twelve_items`、`test_incomplete_redline_coverage_never_auto_passes` |
+| 双治理模式与待审批队列 | `mem-core/src/eva/service.rs` + `eva_pending_approvals` | 不要在 MCP 侧暴露审批或切模式工具 | `eva::service` 单测 + `auth-web` 控制台路由 |
+| Eva 治理状态持久化 | `store/src/{in_memory,postgres}/eva.rs`（`EvaStore`） | 不要让 MCP/worker 直接写 SQL | InMemory/PG 同一套契约测试 |
 | MCP 检索范围（namespace/collection） | `mcp/src/tools/mod.rs::resolve_search_scope` + `SearchScope` | 不要在两处各写 XOR 与 fan-out | `test_search_scope_fanout_skips_denied_but_explicit_fails_closed` |
 | 统一错误码 / 可重试语义 | `common/src/error.rs`（`HubError` / `ErrorDetail`） | 不要返回裸字符串错误 | `common::error::tests::*` |
 | 配置读取 / 默认值 / 校验 | `common/src/config.rs`（`AppConfig::from_env`） | 不要在 bin 里直接 `env::var` 业务开关 | 配置单测 + `.env.example` 清单测试 |

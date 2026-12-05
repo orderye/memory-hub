@@ -138,6 +138,61 @@ impl mem_core::MemoryStore for PostgresHubStore {
         Ok(())
     }
 
+    /// 批量刷新分层（`FC-09`）：只写 `retention_tier` 一列，与并发修订不相交
+    async fn update_retention_tiers(
+        &self,
+        namespace: &str,
+        updates: &[(Uuid, mem_core::RetentionTier)],
+    ) -> Result<usize> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let ids: Vec<Uuid> = updates.iter().map(|(id, _)| *id).collect();
+        let tiers: Vec<String> = updates
+            .iter()
+            .map(|(_, t)| t.as_str().to_string())
+            .collect();
+        let res = sqlx::query(
+            "update memories as m set retention_tier = v.tier \
+             from (select unnest($2::uuid[]) as id, unnest($3::text[]) as tier) as v \
+             where m.namespace = $1 and m.id = v.id and m.retention_tier <> v.tier",
+        )
+        .bind(namespace)
+        .bind(&ids)
+        .bind(&tiers)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(res.rows_affected() as usize)
+    }
+
+    /// 访问统计写回（`FC-04`）：只写 `last_accessed_at` 与 `spaced_access_count`，
+    /// 不推进版本、不改 `updated_at`、不写版本历史——读路径产生的只是访问事实。
+    ///
+    /// 同一自然日（UTC）内重复命中只刷新时间戳；只有跨天访问才递增计数
+    /// （`FC-04` 的"同一自然日内多次读取仅计 1 次"，防止刷屏式检索虚高半衰期）。
+    async fn record_access(&self, namespace: &str, ids: &[Uuid], at: DateTime<Utc>) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        sqlx::query(
+            "update memories set \
+             spaced_access_count = spaced_access_count + case \
+                 when last_accessed_at is null \
+                   or (last_accessed_at at time zone 'UTC')::date < ($1 at time zone 'UTC')::date \
+                 then 1 else 0 end, \
+             last_accessed_at = $1 \
+             where namespace = $2 and id = any($3)",
+        )
+        .bind(at)
+        .bind(namespace)
+        .bind(ids)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(())
+    }
+
     async fn list(&self, filter: &MemoryFilter) -> Result<Vec<MemoryEntry>> {
         let mut qb = sqlx::QueryBuilder::<sqlx::Postgres>::new(format!(
             "select {} from memories where 1 = 1",

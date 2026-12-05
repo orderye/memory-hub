@@ -85,6 +85,39 @@ pub trait MemoryStore: Send + Sync {
         self.save(entry).await
     }
 
+    /// 批量刷新温冷分层（`FC-09`，`worker` 周期作业专用）。
+    ///
+    /// 只写 `retention_tier` 一列：不带整行 `content` / `version` / `updated_at`，
+    /// 因此与并发的 `memory_update` 不相交——整行 `save()` 会把用户刚做的修订
+    /// 用作业开始前读到的旧快照覆盖掉（丢失更新）。
+    ///
+    /// 返回实际更新行数。默认实现返回 0：没有实现的存储不会被静默当成"已刷新"。
+    async fn update_retention_tiers(
+        &self,
+        namespace: &str,
+        updates: &[(uuid::Uuid, crate::domain::RetentionTier)],
+    ) -> Result<usize> {
+        let _ = (namespace, updates);
+        Ok(0)
+    }
+
+    /// 记录"被检索命中"的访问事实（`FC-04` 间隔重复的唯一输入）。
+    ///
+    /// 读路径只产生**访问事实**：不推进版本、不改 `updated_at`、不写审计、不留版本历史。
+    /// 分层（DP23）只读这份统计，检索（DP7）只写，因此 `检索 ↔ 分层` 不成环。
+    /// 默认实现为空操作（测试替身无需关心）；生产与内存存储**必须覆盖**——
+    /// 否则 `spaced_access_count` 永远为 0，间隔重复项恒为 1，
+    /// "常用记忆延长半衰期"在数学上从不生效。
+    async fn record_access(
+        &self,
+        namespace: &str,
+        ids: &[uuid::Uuid],
+        at: DateTime<Utc>,
+    ) -> Result<()> {
+        let _ = (namespace, ids, at);
+        Ok(())
+    }
+
     /// 原子修订：写回条目（乐观锁）并追加版本历史，二者必须同成同败。
     ///
     /// 契约：与 `save_if_version` 同一乐观锁语义——版本不符或条目不存在
@@ -1084,6 +1117,11 @@ pub trait EvaStore: Send + Sync {
         account_id: &str,
     ) -> Result<Option<crate::domain::EvaGovernanceRecord>>;
 
+    /// 枚举已建立 Eva 治理记录的账户（分层刷新等周期作业的权威账户来源）
+    ///
+    /// 不靠拆命名空间前缀：命名空间允许包含 `/`，前缀反推会把命名空间误当账户。
+    async fn list_governance_accounts(&self) -> Result<Vec<String>>;
+
     async fn upsert_governance_mode(
         &self,
         record: &crate::domain::EvaGovernanceRecord,
@@ -1129,10 +1167,26 @@ pub trait EvaStore: Send + Sync {
         status: Option<crate::domain::EvaApprovalStatus>,
     ) -> Result<Vec<crate::domain::EvaPendingApproval>>;
 
-    async fn update_pending_approval(
+    /// 以 CAS 认领一条待审批：`pending -> processing`。
+    ///
+    /// 返回 `true` 表示本次调用抢到了处理权；`false` 表示它已被别人处理或认领。
+    /// 这是"同一条审批不会被执行两次"的唯一防线（迁移 027 之前是纯读-判-写）。
+    async fn claim_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool>;
+
+    /// 处理失败时把 `processing` 退回 `pending`，让用户可修正后重试
+    async fn release_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool>;
+
+    /// 终结一条已认领的审批：`processing -> approved | rejected | superseded`
+    ///
+    /// 返回 `false` 表示状态不符（例如已被并发终结），调用方必须显式报冲突。
+    async fn finalize_pending_approval(
         &self,
-        approval: &crate::domain::EvaPendingApproval,
-    ) -> Result<()>;
+        account_id: &str,
+        id: uuid::Uuid,
+        status: crate::domain::EvaApprovalStatus,
+        resolver: &str,
+        note: &str,
+    ) -> Result<bool>;
 
     async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()>;
 

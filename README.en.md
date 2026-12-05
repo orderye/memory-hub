@@ -630,7 +630,7 @@ See [`docs/backup-restore.md`](docs/backup-restore.md) for the real boundaries o
 | :--- | :--- | :--- |
 | `memory_backup_create` | `memory:admin` | Take an immutable snapshot (a namespace or `*` for everything), with a SHA-256 checksum |
 | `memory_backup_list` | `memory:admin` | List snapshots and their sizes |
-| `memory_restore` | `memory:admin` | Restore: `dry_run` / `merge` / `replace` (a safety backup is taken before replace) |
+| `memory_restore` | `memory:admin` | Restore: `dry_run` / `merge` / `replace` (a safety backup is taken before replace, and replace **requires human confirmation in the console**: the MCP side only queues it and returns an `approval_id`) |
 
 ### 5. Permission management (2)
 
@@ -833,7 +833,7 @@ This section exists so nobody steps on a landmine, not to brag:
 | :--- | :--- |
 | Documentation entry point, evolution history, suggested reading paths | [`docs/README.md`](docs/README.md) |
 | Overall system design (Historical v2.1; current tool contracts are in this README) | [`docs/设计-多智能体长期记忆服务.md`](docs/设计-多智能体长期记忆服务.md) |
-| Axiomatic design analysis: FR/DP matrix, decoupling and constraints C1–C3 | [`docs/architecture/AXIOMATIC-DESIGN-FR-DM.md`](docs/architecture/AXIOMATIC-DESIGN-FR-DM.md) |
+| Axiomatic design analysis: FR/DP matrix, decoupling and constraints C1–C6 | [`docs/architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md`](docs/architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md) (current, 24 FRs) · [v2 core 13 FRs](docs/architecture/AXIOMATIC-DESIGN-FR-DM.md) |
 | Cognitive upgrade master plan (P0–P5 requirements) | [`docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](docs/Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) |
 | The four-layer conversation memory model | [`docs/upgrade/CHAT_MEMORY.md`](docs/upgrade/CHAT_MEMORY.md) |
 | Experience memory and environment boundaries (lifecycle is governed by the asset doc) | [`docs/upgrade/WORKING_MEMORY.md`](docs/upgrade/WORKING_MEMORY.md) |

@@ -9,15 +9,15 @@
 use crate::access::GrantChecker;
 use crate::account_scope::AccountScopedStore;
 use crate::domain::{
-    BackupRecord, BackupSummary, CodingRevision, CodingThread, ExperienceVersion, MemoryEntry,
-    MemoryEvidence, MemoryExperience, MemoryRelation, MemoryTask, MemoryTaskExperience,
-    MemoryVersion, NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, RestoreMode, RestoreReport,
-    RestoreSnapshot, VersionChange,
+    BackupRecord, BackupSummary, CharterTarget, CodingRevision, CodingThread, EvaApprovalKind,
+    EvaApprovalStatus, EvaPendingApproval, ExperienceVersion, MemoryEntry, MemoryEvidence,
+    MemoryExperience, MemoryRelation, MemoryTask, MemoryTaskExperience, MemoryVersion,
+    NewCodingRevision, NewCodingThread, NewEvidence, NewExperienceVersion, NewMemoryExperience,
+    NewMemoryRelation, NewMemoryTask, RestoreMode, RestoreReport, RestoreSnapshot, VersionChange,
 };
 use crate::infra::{
-    AccessChecker, BackupStore, Clock, CodingStore, EvidenceStore, ExperienceStore, MemoryHubStore,
-    MemoryStore, RelationStore, SystemClock, TaskStore,
+    AccessChecker, BackupStore, Clock, CodingStore, EvaStore, EvidenceStore, ExperienceStore,
+    MemoryHubStore, MemoryStore, RelationStore, SystemClock, TaskStore,
 };
 use async_trait::async_trait;
 use common::{AuthCtx, HubError, Result, Scope};
@@ -26,11 +26,11 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// 备份负载格式版本（v6 纳入记忆版本历史）。
+/// 备份负载格式版本（v7 = v6 + 账户级 Eva 治理资产）。
 ///
 /// 升版本时必须同时新增 `PayloadVersion` 变体与对应 `checksum_vN`；
 /// 恢复侧只按载荷声明的版本分派单一校验器，不做跨版本 OR。
-pub const BACKUP_PAYLOAD_VERSION: u32 = 6;
+pub const BACKUP_PAYLOAD_VERSION: u32 = 7;
 
 /// 全量快照的保留命名空间标记（不对应任何真实命名空间，也不是授权对象）
 pub const ALL_NAMESPACES: &str = "*";
@@ -68,12 +68,27 @@ pub trait BackupService: Send + Sync {
     async fn create(&self, auth: &AuthCtx, req: BackupCreateRequest) -> Result<BackupRecord>;
     async fn list(&self, auth: &AuthCtx, namespace: Option<&str>) -> Result<Vec<BackupSummary>>;
     async fn restore(&self, auth: &AuthCtx, req: RestoreRequest) -> Result<RestoreReport>;
+    /// `replace` 的人工确认（`BL-08`）：**只排队，不执行**。
+    ///
+    /// 两种治理模式都一样：`replace` 会先为当前状态创建安全备份、再按快照重建命名空间，
+    /// 不可逆操作必须由人在控制台确认——Agent 侧只能申请，不能自己执行。
+    async fn request_replace_confirmation(
+        &self,
+        auth: &AuthCtx,
+        backup_id: Uuid,
+    ) -> Result<EvaPendingApproval>;
+    /// 人工已在控制台确认的 `replace`：执行恢复（仅控制台/运维路径调用）
+    async fn restore_after_approval(
+        &self,
+        auth: &AuthCtx,
+        req: RestoreRequest,
+    ) -> Result<RestoreReport>;
     /// 执行保留策略（worker 定期调用；返回被删除的快照 ID）
     async fn prune(&self, keep: usize, retention_days: u32) -> Result<PruneReport>;
 }
 
 /// 备份载荷版本。恢复时按载荷声明的版本分派**单一**校验器：
-/// 不再把 v1–v6 全部重算一遍再 OR，避免“旧字节恰好匹配新算法”的歧义，
+/// 不再把 v1–v7 全部重算一遍再 OR，避免“旧字节恰好匹配新算法”的歧义，
 /// 也把恢复分支从 O(版本数) 收敛为一次 match。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PayloadVersion {
@@ -83,6 +98,8 @@ enum PayloadVersion {
     V4,
     V5,
     V6,
+    /// v7 = v6 + 账户级 Eva 治理资产（规程版本链 / 常态工具 / 工具版本 / 评审记录）
+    V7,
 }
 
 impl PayloadVersion {
@@ -94,6 +111,7 @@ impl PayloadVersion {
             4 => Some(Self::V4),
             5 => Some(Self::V5),
             6 => Some(Self::V6),
+            7 => Some(Self::V7),
             _ => None,
         }
     }
@@ -136,6 +154,7 @@ impl PayloadVersion {
                 assets.coding_threads,
                 assets.coding_revisions,
             ),
+            Self::V7 => DefaultBackupService::checksum_v7(assets),
             Self::V6 => DefaultBackupService::checksum_v6(
                 assets.entries,
                 assets.memory_versions,
@@ -166,6 +185,8 @@ struct SnapshotAssets<'a> {
     task_experiences: &'a [MemoryTaskExperience],
     coding_threads: &'a [CodingThread],
     coding_revisions: &'a [CodingRevision],
+    /// v7 起：账户级 Eva 治理资产（v1–v6 载荷为空 bundle）
+    eva: &'a crate::domain::EvaGovernanceBundle,
 }
 
 /// Merge 恢复的补偿账本：记录本次动过的东西，供致命失败时回滚。
@@ -324,6 +345,16 @@ impl DefaultBackupService {
     }
 
     /// 从负载取出记忆版本历史列表（v6+；旧备份无此键时为空）
+    /// v7 起：读取载荷里的账户级治理资产；v1–v6 视为空。
+    fn eva_governance_of(backup: &BackupRecord) -> Result<crate::domain::EvaGovernanceBundle> {
+        match backup.payload.get("eva_governance") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| {
+                HubError::Internal(anyhow::anyhow!("备份负载 eva_governance 解析失败: {}", e))
+            }),
+            _ => Ok(crate::domain::EvaGovernanceBundle::default()),
+        }
+    }
+
     fn memory_versions_of(backup: &BackupRecord) -> Result<Vec<MemoryVersion>> {
         match backup.payload.get("memory_versions") {
             Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
@@ -449,10 +480,32 @@ impl DefaultBackupService {
         hex::encode(hasher.finalize())
     }
 
-    /// 构建备份负载（v6 格式）
+    /// 计算 v7 负载校验和：v6 的全部资产 + 账户级 Eva 治理资产。
+    ///
+    /// 治理资产单独成段而不是并进 entries：它们没有命名空间归属，
+    /// 混进去会让"某命名空间的快照"带上整账户的治理状态。
+    fn checksum_v7(assets: &SnapshotAssets<'_>) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(serde_json::to_vec(assets.entries).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.memory_versions).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.evidences).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.relations).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.tasks).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.experiences).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.experience_versions).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.task_experiences).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.coding_threads).unwrap_or_default());
+        hasher.update(serde_json::to_vec(assets.coding_revisions).unwrap_or_default());
+        // v7 新增：治理资产（顺序固定，避免 HashMap 迭代序影响校验和）
+        hasher.update(serde_json::to_vec(assets.eva).unwrap_or_default());
+        hex::encode(hasher.finalize())
+    }
+
+    /// 构建备份负载（v7 格式）
     #[allow(clippy::too_many_arguments)]
     fn payload_of(
         namespace: &str,
+        eva: &crate::domain::EvaGovernanceBundle,
         entries: &[MemoryEntry],
         memory_versions: &[MemoryVersion],
         evidences: &[MemoryEvidence],
@@ -477,6 +530,8 @@ impl DefaultBackupService {
             "task_experiences": task_experiences,
             "coding_threads": coding_threads,
             "coding_revisions": coding_revisions,
+            // v7：账户级治理资产（`governance_mode` 刻意不入快照，见 `EvaGovernanceBundle`）
+            "eva_governance": eva,
         })
     }
 
@@ -521,20 +576,22 @@ impl DefaultBackupService {
             created_by: auth.agent_id.clone(),
             note: Some(format!("restore-safety:{}", namespace)),
             entry_count: entries.len(),
-            checksum: Self::checksum_v6(
-                &entries,
-                &memory_versions,
-                &evidences,
-                &relations,
-                &tasks,
-                &experiences,
-                &experience_versions,
-                &task_experiences,
-                &coding_threads,
-                &coding_revisions,
-            ),
+            checksum: Self::checksum_v7(&SnapshotAssets {
+                entries: &entries,
+                memory_versions: &memory_versions,
+                evidences: &evidences,
+                relations: &relations,
+                tasks: &tasks,
+                experiences: &experiences,
+                experience_versions: &experience_versions,
+                task_experiences: &task_experiences,
+                coding_threads: &coding_threads,
+                coding_revisions: &coding_revisions,
+                eva: &crate::domain::EvaGovernanceBundle::default(),
+            }),
             payload: Self::payload_of(
                 namespace,
+                &crate::domain::EvaGovernanceBundle::default(),
                 &entries,
                 &memory_versions,
                 &evidences,
@@ -551,6 +608,124 @@ impl DefaultBackupService {
         };
         store.save_backup(&record).await?;
         Ok(Some(record))
+    }
+
+    /// 读取账户级 Eva 治理资产（`v7`）。
+    ///
+    /// 只有 `create` 的**全量**快照（`namespace == "*"`）才带治理资产：
+    /// 单命名空间快照恢复后不应改动账户的规程与工具注册表。
+    async fn load_eva_governance(
+        store: &dyn EvaStore,
+        account_id: &str,
+    ) -> Result<crate::domain::EvaGovernanceBundle> {
+        let mut bundle = crate::domain::EvaGovernanceBundle::default();
+        for target in CharterTarget::all() {
+            bundle
+                .charter_versions
+                .extend(store.list_charter_versions(account_id, *target).await?);
+        }
+        let tools = store.list_dynamic_tools(account_id).await?;
+        for tool in &tools {
+            let versions = store
+                .get_tool_version(account_id, &tool.name, &tool.active_version)
+                .await?;
+            // 只带活跃版本：历史版本不参与恢复语义（回滚指针仍指向它，但内容随注册表）
+            if let Some(v) = versions {
+                bundle.tool_versions.push(v);
+            }
+        }
+        bundle.dynamic_tools = tools;
+        for tool in &bundle.dynamic_tools {
+            bundle.tool_reviews.extend(
+                store
+                    .list_tool_reviews(account_id, Some(&tool.name))
+                    .await?,
+            );
+        }
+        Ok(bundle)
+    }
+
+    /// 恢复账户级治理资产（`v7`），返回失败条数。
+    ///
+    /// 只补缺失项：已有同名版本 / 同名工具时跳过。原因是"恢复旧备份"不该把
+    /// 已经前进的治理状态推回去——回滚是显式的 `eva_charter_update(rollback)`，
+    /// 不是恢复的副作用。
+    async fn restore_eva_governance(
+        store: &dyn EvaStore,
+        account_id: &str,
+        bundle: &crate::domain::EvaGovernanceBundle,
+    ) -> Result<usize> {
+        let mut failed = 0usize;
+
+        for v in &bundle.charter_versions {
+            let existing = store.list_charter_versions(account_id, v.target).await?;
+            if existing.iter().any(|e| e.version == v.version) {
+                continue;
+            }
+            let mut record = v.clone();
+            record.account_id = account_id.to_string();
+            // 快照里的 active 版本不能直接再插入一条 active（唯一索引会拒），
+            // 统一以 superseded 落库，由后续 `eva_charter_update` 决定是否启用
+            if record.status == "active" {
+                record.status = "superseded".to_string();
+            }
+            if let Err(e) = store.insert_charter_version(&record).await {
+                tracing::warn!(error = %e, target = v.target.as_str(), version = v.version,
+                    "治理资产恢复：规程版本写入失败");
+                failed += 1;
+            }
+        }
+
+        for v in &bundle.tool_versions {
+            match store
+                .get_tool_version(account_id, &v.name, &v.version)
+                .await
+            {
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    let mut record = v.clone();
+                    record.account_id = account_id.to_string();
+                    record.status = "submitted".to_string();
+                    if let Err(e) = store.insert_tool_version(&record).await {
+                        tracing::warn!(error = %e, tool = %v.name, "治理资产恢复：工具版本写入失败");
+                        failed += 1;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, tool = %v.name, "治理资产恢复：查询工具版本失败");
+                    failed += 1;
+                }
+            }
+        }
+
+        for t in &bundle.dynamic_tools {
+            match store.get_dynamic_tool(account_id, &t.name).await {
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    let mut record = t.clone();
+                    record.account_id = account_id.to_string();
+                    if let Err(e) = store.upsert_dynamic_tool(&record).await {
+                        tracing::warn!(error = %e, tool = %t.name, "治理资产恢复：工具注册表写入失败");
+                        failed += 1;
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, tool = %t.name, "治理资产恢复：查询工具失败");
+                    failed += 1;
+                }
+            }
+        }
+
+        for r in &bundle.tool_reviews {
+            let mut record = r.clone();
+            record.account_id = account_id.to_string();
+            if let Err(e) = store.insert_tool_review(&record).await {
+                tracing::warn!(error = %e, "治理资产恢复：评审记录写入失败");
+                failed += 1;
+            }
+        }
+
+        Ok(failed)
     }
 
     /// 读取一个命名空间内的全部资产。
@@ -614,20 +789,22 @@ impl DefaultBackupService {
                     created_by: created_by.clone(),
                     note,
                     entry_count: entries.len(),
-                    checksum: Self::checksum_v6(
-                        &entries,
-                        &memory_versions,
-                        &evidences,
-                        &relations,
-                        &tasks,
-                        &experiences,
-                        &experience_versions,
-                        &task_experiences,
-                        &coding_threads,
-                        &coding_revisions,
-                    ),
+                    checksum: Self::checksum_v7(&SnapshotAssets {
+                        entries: &entries,
+                        memory_versions: &memory_versions,
+                        evidences: &evidences,
+                        relations: &relations,
+                        tasks: &tasks,
+                        experiences: &experiences,
+                        experience_versions: &experience_versions,
+                        task_experiences: &task_experiences,
+                        coding_threads: &coding_threads,
+                        coding_revisions: &coding_revisions,
+                        eva: &crate::domain::EvaGovernanceBundle::default(),
+                    }),
                     payload: Self::payload_of(
                         &visible_ns,
+                        &crate::domain::EvaGovernanceBundle::default(),
                         &entries,
                         &memory_versions,
                         &evidences,
@@ -665,20 +842,22 @@ impl DefaultBackupService {
                     created_by: created_by.clone(),
                     note,
                     entry_count: entries.len(),
-                    checksum: Self::checksum_v6(
-                        &entries,
-                        &memory_versions,
-                        &evidences,
-                        &relations,
-                        &tasks,
-                        &experiences,
-                        &experience_versions,
-                        &task_experiences,
-                        &coding_threads,
-                        &coding_revisions,
-                    ),
+                    checksum: Self::checksum_v7(&SnapshotAssets {
+                        entries: &entries,
+                        memory_versions: &memory_versions,
+                        evidences: &evidences,
+                        relations: &relations,
+                        tasks: &tasks,
+                        experiences: &experiences,
+                        experience_versions: &experience_versions,
+                        task_experiences: &task_experiences,
+                        coding_threads: &coding_threads,
+                        coding_revisions: &coding_revisions,
+                        eva: &crate::domain::EvaGovernanceBundle::default(),
+                    }),
                     payload: Self::payload_of(
                         namespace,
+                        &crate::domain::EvaGovernanceBundle::default(),
                         &entries,
                         &memory_versions,
                         &evidences,
@@ -983,6 +1162,7 @@ impl DefaultBackupService {
         let task_experiences = Self::task_experiences_of(&backup)?;
         let coding_threads = Self::coding_threads_of(&backup)?;
         let coding_revisions = Self::coding_revisions_of(&backup)?;
+        let eva_governance = Self::eva_governance_of(&backup)?;
 
         let assets = SnapshotAssets {
             entries: &entries,
@@ -995,6 +1175,7 @@ impl DefaultBackupService {
             task_experiences: &task_experiences,
             coding_threads: &coding_threads,
             coding_revisions: &coding_revisions,
+            eva: &eva_governance,
         };
         if !payload_version.checksum_matches(&assets, &backup.checksum) {
             return Err(HubError::Internal(anyhow::anyhow!(
@@ -1451,7 +1632,29 @@ impl DefaultBackupService {
             };
         }
 
-        report.partial = report.failed_evidences
+        // `v7`：全量快照携带的账户级治理资产一并恢复。
+        //
+        // 三条刻意约束：
+        // 1. **不改治理模式**（`BL-08` 人类主权）——载荷里根本没有该字段；
+        // 2. 只补缺失的规程版本，不覆盖已有更高版本（恢复旧备份不应回退治理进度）；
+        // 3. 失败计入 `partial`，不静默吞掉。
+        if !eva_governance.is_empty() {
+            match Self::restore_eva_governance(
+                self.store.as_ref(),
+                &auth.account_id.to_string(),
+                &eva_governance,
+            )
+            .await
+            {
+                Ok(failed) => report.partial |= failed > 0,
+                Err(e) => {
+                    tracing::warn!(error = %e, "Eva 治理资产恢复失败（记忆本体已恢复）");
+                    report.partial = true;
+                }
+            }
+        }
+
+        report.partial |= report.failed_evidences
             + report.failed_relations
             + report.failed_tasks
             + report.failed_experiences
@@ -1486,6 +1689,14 @@ impl BackupService for DefaultBackupService {
         for ns in &namespaces {
             bundle.append(Self::load_assets(&store, ns).await?);
         }
+        // `v7`：只有全量快照带账户级治理资产（单命名空间快照恢复不该改治理）。
+        // 这里用 `self.store`（未作用域化）而不是 `store`：治理表本身按 account_id
+        // 直接寻址，不需要命名空间前缀；`AccountScopedStore` 会把命名空间加前缀。
+        let eva = if req.namespace == ALL_NAMESPACES {
+            Self::load_eva_governance(self.store.as_ref(), &auth.account_id.to_string()).await?
+        } else {
+            crate::domain::EvaGovernanceBundle::default()
+        };
         let RestoreSnapshot {
             entries,
             memory_versions,
@@ -1506,20 +1717,22 @@ impl BackupService for DefaultBackupService {
             created_by: auth.agent_id.clone(),
             note: req.note.clone(),
             entry_count: entries.len(),
-            checksum: Self::checksum_v6(
-                &entries,
-                &memory_versions,
-                &evidences,
-                &relations,
-                &tasks,
-                &experiences,
-                &experience_versions,
-                &task_experiences,
-                &coding_threads,
-                &coding_revisions,
-            ),
+            checksum: Self::checksum_v7(&SnapshotAssets {
+                entries: &entries,
+                memory_versions: &memory_versions,
+                evidences: &evidences,
+                relations: &relations,
+                tasks: &tasks,
+                experiences: &experiences,
+                experience_versions: &experience_versions,
+                task_experiences: &task_experiences,
+                coding_threads: &coding_threads,
+                coding_revisions: &coding_revisions,
+                eva: &eva,
+            }),
             payload: Self::payload_of(
                 &req.namespace,
+                &eva,
                 &entries,
                 &memory_versions,
                 &evidences,
@@ -1555,6 +1768,51 @@ impl BackupService for DefaultBackupService {
     }
 
     async fn restore(&self, auth: &AuthCtx, req: RestoreRequest) -> Result<RestoreReport> {
+        let result = self.restore_inner(auth, &req).await;
+        self.audit_restore(auth, &req, &result).await;
+        result
+    }
+
+    /// `replace` 的人工确认（`BL-08`）：落待审批，**不执行任何写回**
+    async fn request_replace_confirmation(
+        &self,
+        auth: &AuthCtx,
+        backup_id: Uuid,
+    ) -> Result<EvaPendingApproval> {
+        self.require_admin(auth).await?;
+        let backup = self.scoped(auth).get_backup(backup_id).await?;
+        let approval = EvaPendingApproval {
+            id: Uuid::new_v4(),
+            account_id: auth.account_id.to_string(),
+            kind: EvaApprovalKind::RestoreReplace,
+            target: backup.namespace.clone(),
+            payload: serde_json::json!({
+                "backup_id": backup_id.to_string(),
+                "mode": RestoreMode::Replace.as_str(),
+                "requested_by": auth.agent_id.to_string(),
+            }),
+            review_report: Some(serde_json::json!({
+                "clause": "BL-08",
+                "deterministic_gate": "HUMAN_CONFIRMATION_REQUIRED",
+                "note": "replace 会先为当前状态创建安全备份再按快照重建命名空间：MCP 侧不执行，人工在控制台确认后由控制台发起",
+            })),
+            status: EvaApprovalStatus::Pending,
+            requested_by: auth.agent_id.to_string(),
+            created_at: self.clock.now(),
+            resolved_by: None,
+            resolved_at: None,
+            resolution_note: None,
+        };
+        self.store.insert_pending_approval(&approval).await?;
+        Ok(approval)
+    }
+
+    /// 人工确认后执行 `replace`（控制台调用）：与普通恢复同一实现与审计
+    async fn restore_after_approval(
+        &self,
+        auth: &AuthCtx,
+        req: RestoreRequest,
+    ) -> Result<RestoreReport> {
         let result = self.restore_inner(auth, &req).await;
         self.audit_restore(auth, &req, &result).await;
         result

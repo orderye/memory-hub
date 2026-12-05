@@ -146,6 +146,38 @@ pub struct DefaultMemoryService {
     retriever: Option<Arc<dyn Retriever>>,
     /// Injected Context 缓存：写入/归档后失效，避免用户看到旧快照
     context_cache: Option<Arc<dyn crate::infra::ContextCacheStore>>,
+    /// 原始写入的凭证闸门（`BL-06` / `RD-06`），默认 `log`（只告警）
+    write_gate: WriteGate,
+    /// 访问事实异步写回（`FC-04` / `F15b`）：None 时退化为同步写（测试与轻量部署）
+    access_telemetry: Option<crate::access_telemetry::AccessTelemetry>,
+}
+
+/// 原始记忆写入的凭证闸门档位（`BL-06` / `RD-06`）
+///
+/// 宪法写明"所有写入必须经凭证拦截器"，而认知候选 / 经验 / 代码 diff 三条路径
+/// 早就有闸门，唯独最基础的 `memory_put` 没有。这里把它补齐，但默认先 `Log`：
+/// `Enforce` 会让"把密钥当业务数据保存"的现有调用从成功变为 `InvalidArgument`，
+/// 属于对外行为变更，需要先观察一个发布周期。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WriteGate {
+    /// 不检查
+    Off,
+    /// 命中即告警，照常写入（默认）
+    #[default]
+    Log,
+    /// 命中即拒绝
+    Enforce,
+}
+
+impl WriteGate {
+    /// 从配置字符串解析；未知取值在配置校验阶段已被拒绝
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => WriteGate::Off,
+            "enforce" => WriteGate::Enforce,
+            _ => WriteGate::Log,
+        }
+    }
 }
 
 impl DefaultMemoryService {
@@ -161,6 +193,61 @@ impl DefaultMemoryService {
             clock: Arc::new(SystemClock),
             retriever: None,
             context_cache: None,
+            write_gate: WriteGate::default(),
+            access_telemetry: None,
+        }
+    }
+
+    /// 启用访问事实异步写回（生产应从 `AccessTelemetry::channel()` 注入接收端）
+    pub fn with_access_telemetry(
+        mut self,
+        telemetry: crate::access_telemetry::AccessTelemetry,
+    ) -> Self {
+        self.access_telemetry = Some(telemetry);
+        self
+    }
+
+    /// 设置原始写入的凭证闸门档位（生产从 `HUB_EVA_WRITE_GATE` 注入）
+    pub fn with_write_gate(mut self, gate: WriteGate) -> Self {
+        self.write_gate = gate;
+        self
+    }
+
+    /// 原始写入前的凭证 / 高敏 PII 闸门（`BL-06` / `RD-06` / `AC-01`）
+    ///
+    /// 与认知候选、经验提炼、代码 diff 三条写入路径使用同一个权威实现
+    /// （`domain::contains_sensitive_credentials` + `redaction::redact`），
+    /// 不在服务层另写正则。
+    fn check_write_gate(&self, content: &str, what: &str) -> Result<()> {
+        if matches!(self.write_gate, WriteGate::Off) {
+            return Ok(());
+        }
+        let credential = crate::domain::contains_sensitive_credentials(content);
+        let redaction = crate::redaction::redact(content);
+        if !credential && !redaction.has_findings() {
+            return Ok(());
+        }
+        let findings: Vec<String> = redaction
+            .findings
+            .iter()
+            .filter(|f| f.count > 0)
+            .map(|f| format!("{:?}×{}", f.kind, f.count))
+            .collect();
+        match self.write_gate {
+            WriteGate::Enforce => Err(HubError::InvalidArgument(format!(
+                "BL-06/RD-06 拒绝: {what} 中检测到凭证或高敏个人信息（{findings:?}）；\
+                 请剥离后重试，或改为只保存脱敏摘要"
+            ))),
+            _ => {
+                tracing::warn!(
+                    target: "mem_core::memory_service",
+                    what,
+                    credential,
+                    findings = ?findings,
+                    "BL-06/RD-06 告警：写入内容疑似含凭证/高敏个人信息（HUB_EVA_WRITE_GATE=log，未拦截）"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -295,6 +382,9 @@ impl DefaultMemoryService {
 impl MemoryService for DefaultMemoryService {
     async fn put(&self, auth: &AuthCtx, req: PutRequest) -> Result<MemoryEntry> {
         Self::validate_new(&req)?;
+        // BL-06/RD-06：原始写入同样要过凭证闸门（此前只有认知候选/经验/代码 diff 三条路径有）
+        self.check_write_gate(&req.content, "memory_put.content")?;
+        self.check_write_gate(&req.metadata.to_string(), "memory_put.metadata")?;
         // 先注册命名空间（首次写入方成为 owner 并获得授权），再做写权限校验
         self.access.ensure_namespace(auth, &req.namespace).await?;
         self.require_write(auth, &req.namespace).await?;
@@ -308,6 +398,17 @@ impl MemoryService for DefaultMemoryService {
                 if existing.status == MemoryStatus::Merged {
                     // 已被合并的 key 允许重新启用为全新条目
                 } else {
+                    // `AC-05`：推断内容不得借 upsert 被抬成用户明示/实证
+                    if let Some(requested) = req.provenance {
+                        if requested.is_upgrade_from(existing.provenance) {
+                            return Err(HubError::InvalidArgument(format!(
+                                "AC-05 拒绝: 现有条目来源为 {}，不得静默升格为 {}；\
+                                 如需更正来源，请通过 memory_history 核对后显式修订",
+                                existing.provenance.as_str(),
+                                requested.as_str()
+                            )));
+                        }
+                    }
                     let mut updated = existing.clone();
                     updated.content = req.content.clone();
                     updated.tags = req.tags.clone();
@@ -444,6 +545,8 @@ impl MemoryService for DefaultMemoryService {
                     MAX_CONTENT_CHARS
                 )));
             }
+            // BL-06/RD-06：修订同样是原始写入
+            self.check_write_gate(&content, "memory_update.content")?;
             entry.content = content;
             content_changed = true;
         }
@@ -566,6 +669,38 @@ impl MemoryService for DefaultMemoryService {
         for s in &mut rows {
             s.item.namespace = unscope_name(&auth.account_id, &s.item.namespace);
         }
+        // 访问事实写回（`FC-04`）：检索只写统计、分层只读统计，
+        // `检索 ↔ 分层` 的环因此消失（此前无人递增 `spaced_access_count`，
+        // 间隔重复项恒为 1，"常用的旧记忆延长半衰期"从不生效）。
+        // 写回失败不得让检索失败：显式告警，排序结果照常返回。
+        let accessed_at = self.clock.now();
+        let ids: Vec<Uuid> = rows.iter().map(|s| s.item.id).collect();
+        if !ids.is_empty() {
+            match &self.access_telemetry {
+                // 热路径只投递，写库交给后台批处理（不阻塞检索、丢事件只记日志）
+                Some(tel) => tel.record(crate::access_telemetry::AccessEvent {
+                    namespace: q.namespace.clone(),
+                    ids: ids.clone(),
+                    at: accessed_at,
+                }),
+                None => {
+                    if let Err(e) = self
+                        .store
+                        .record_access(&q.namespace, &ids, accessed_at)
+                        .await
+                    {
+                        tracing::warn!(error = %e, namespace = %q.namespace, "检索访问统计写回失败");
+                    }
+                }
+            }
+            for s in &mut rows {
+                // 与存储侧同一判定：同一天内的重复命中只更新时间，不累加计数
+                if crate::eva::access_counts_as_new_day(s.item.last_accessed_at, accessed_at) {
+                    s.item.spaced_access_count = s.item.spaced_access_count.saturating_add(1);
+                }
+                s.item.last_accessed_at = Some(accessed_at);
+            }
+        }
         Ok(rows)
     }
 
@@ -587,6 +722,7 @@ impl MemoryService for DefaultMemoryService {
             scene: req.scene,
             layer: req.layer,
             valid_at: req.valid_at,
+            min_provenance: None,
             before,
             limit: Some(limit + 1),
             tier_scope: None,
@@ -1108,6 +1244,81 @@ mod tests {
         assert!(page2.items.iter().all(|e| !ids1.contains(&e.id)));
     }
 
+    /// `AC-05`：推断内容不得借 upsert 被抬成用户明示/实证
+    #[tokio::test]
+    async fn test_provenance_cannot_be_raised_silently() {
+        let (svc, _m, _g) = service().await;
+        let a = auth("agent-a", vec![Scope::Read, Scope::Write]);
+        let mut first = put_req("ns-prov", "模型推断的内容");
+        first.key = Some("k1".into());
+        first.provenance = Some(crate::domain::Provenance::ModelInferred);
+        svc.put(&a, first).await.unwrap();
+
+        // 同一个 key 再写一次，声称是"用户明示" -> 必须拒绝
+        let mut upgrade = put_req("ns-prov", "模型推断的内容");
+        upgrade.key = Some("k1".into());
+        upgrade.provenance = Some(crate::domain::Provenance::UserStated);
+        let err = svc
+            .put(&a, upgrade)
+            .await
+            .expect_err("AC-05 必须拒绝静默升格");
+        assert!(matches!(err, HubError::InvalidArgument(_)));
+
+        // 同级或降低不受影响
+        let mut same = put_req("ns-prov", "模型推断的内容（修订）");
+        same.key = Some("k1".into());
+        same.provenance = Some(crate::domain::Provenance::ModelInferred);
+        svc.put(&a, same).await.expect("同级来源允许更新");
+    }
+
+    #[tokio::test]
+    async fn test_write_gate_blocks_credentials_only_when_enforced() {
+        // `BL-06`/`RD-06`：原始 memory_put 也必须过凭证闸门。
+        // 默认 log 只告警（不改变对外行为），enforce 才拒绝写入。
+        let secret = concat!("sk-", "live", "_", "abcdefghijklmnopqrstuvwxyz012345");
+        let a = auth("agent-a", vec![Scope::Read, Scope::Write]);
+
+        // log 档：照常写入
+        let (svc_log, _m, _g) = service().await;
+        assert!(svc_log.write_gate == WriteGate::Log);
+        svc_log
+            .put(&a, put_req("ns-gate", &format!("配置值 {secret}")))
+            .await
+            .expect("log 档不得拦截写入");
+
+        // enforce 档：拒绝，且错误是显式的 InvalidArgument
+        let grants = Arc::new(TestHubStore::default());
+        let mem = Arc::new(TestHubStore::default());
+        let svc_enforce =
+            DefaultMemoryService::new(mem, test_embedder(), Arc::new(GrantChecker::new(grants)))
+                .with_write_gate(WriteGate::Enforce);
+        let err = svc_enforce
+            .put(&a, put_req("ns-gate", &format!("配置值 {secret}")))
+            .await
+            .expect_err("enforce 档必须拒绝含凭证的写入");
+        assert!(
+            matches!(err, HubError::InvalidArgument(_)),
+            "必须是显式参数错误，实际 {err:?}"
+        );
+
+        // 普通内容在 enforce 档照常放行
+        svc_enforce
+            .put(&a, put_req("ns-gate", "项目使用 Rust 与 PostgreSQL"))
+            .await
+            .expect("普通内容不得被误拦");
+
+        // off 档：完全不检查
+        let grants = Arc::new(TestHubStore::default());
+        let mem = Arc::new(TestHubStore::default());
+        let svc_off =
+            DefaultMemoryService::new(mem, test_embedder(), Arc::new(GrantChecker::new(grants)))
+                .with_write_gate(WriteGate::Off);
+        svc_off
+            .put(&a, put_req("ns-gate", &format!("配置值 {secret}")))
+            .await
+            .expect("off 档不检查");
+    }
+
     #[test]
     fn test_cursor_roundtrip() {
         let now = chrono::Utc::now();
@@ -1170,6 +1381,69 @@ mod tests {
         assert!(
             err.to_string().contains("检索器未注入"),
             "错误信息应指明缺失检索器：{err}"
+        );
+    }
+
+    /// 固定返回一条结果的检索器：只为验证"检索 → 访问统计"这条写路径
+    struct FixedRetriever {
+        entry: MemoryEntry,
+    }
+
+    #[async_trait]
+    impl Retriever for FixedRetriever {
+        async fn search(
+            &self,
+            _auth: &AuthCtx,
+            _q: &SearchQuery,
+        ) -> Result<Vec<Scored<MemoryEntry>>> {
+            Ok(vec![Scored {
+                item: self.entry.clone(),
+                score: 0.9,
+            }])
+        }
+    }
+
+    /// `FC-04` 回归：检索命中必须写回访问统计，且**不**推进版本、不改 `updated_at`。
+    ///
+    /// 此前全仓没有任何代码递增 `spaced_access_count`，间隔重复项恒为 1
+    /// （`ln(1+0)=0`），"常用记忆延长半衰期"在数学上从不生效。
+    #[tokio::test]
+    async fn test_search_records_access_without_touching_version() {
+        let grants = Arc::new(TestHubStore::default());
+        let mem = Arc::new(TestHubStore::default());
+        let a = auth("agent-a", vec![Scope::Read, Scope::Write]);
+        let base = DefaultMemoryService::new(
+            mem.clone(),
+            test_embedder(),
+            Arc::new(GrantChecker::new(grants.clone())),
+        );
+        let put = base.put(&a, put_req("ns", "检索访问统计")).await.unwrap();
+
+        let svc = base.with_retriever(Arc::new(FixedRetriever { entry: put.clone() }));
+        let rows = svc
+            .search(
+                &a,
+                SearchQuery {
+                    namespace: "ns".to_string(),
+                    query_text: "检索".to_string(),
+                    top_k: 2,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        // 返回给调用方的条目也带上这次访问事实（同一请求内读到的就是新值）
+        assert_eq!(rows[0].item.spaced_access_count, 1);
+        assert!(rows[0].item.last_accessed_at.is_some());
+
+        let saved = mem.get(&scoped_ns("ns"), put.id).await.unwrap();
+        assert_eq!(saved.spaced_access_count, 1, "FC-04：间隔重复计数必须自增");
+        assert!(saved.last_accessed_at.is_some(), "FC-04：访问时间必须写回");
+        assert_eq!(saved.version, put.version, "访问不是修订，版本不得推进");
+        assert_eq!(
+            saved.updated_at, put.updated_at,
+            "访问统计不得改 updated_at（否则分层参照时间被污染）"
         );
     }
 

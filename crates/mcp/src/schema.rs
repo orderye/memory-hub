@@ -1,7 +1,7 @@
 //! MCP 工具 JSON Schema 规范定义
 //!
-//! 45 个工具覆盖**存储**、**备份**、**整合**，以及认知记忆（Chat/Working/Coding）
-//! 与 Agent 记忆集合治理。
+//! 53 个工具覆盖**存储**、**备份**、**整合**，认知记忆（Chat/Working/Coding）、
+//! Agent 记忆集合治理，以及 Eva 核心引导/规程与动态工具治理。
 //! 每个 schema 都关闭 `additionalProperties` 并给出边界约束——
 //! 这是与调用方 Agent 的契约：schema 之外的字段一律拒绝。
 
@@ -180,7 +180,7 @@ fn collection_filter_schema() -> Value {
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// 全局缓存：45 个 ToolDefinition 仅构建一次
+/// 全局缓存：53 个 ToolDefinition 仅构建一次
 static TOOL_DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
 
 /// 全局缓存：工具名 → 作用域的快速查找表
@@ -405,6 +405,11 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                         "type": "string",
                         "enum": tier_scope_values(),
                         "description": "分层检索范围：hot_warm（默认，仅扫 L0+L1）| all_active（穿透 L2 冷层）"
+                    },
+                    "min_provenance": {
+                        "type": "string",
+                        "enum": provenance_values(),
+                        "description": "最低来源可信度（AC-05）：trust 排序为 tool_verified > user_stated > model_inferred；传 user_stated 可排除纯推断内容"
                     }
                 }
             }),
@@ -548,7 +553,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory_restore",
-            description: "从快照恢复。dry_run 只预演差异；merge 合并（推荐）；replace 会先自动创建当前状态的安全备份再重建。恢复前校验校验和，损坏即拒绝。",
+            description: "从快照恢复。dry_run 只预演差异；merge 合并（推荐）；replace 会先自动创建当前状态的安全备份再重建，但**必须人工确认**：本调用只把请求排进控制台审批队列并返回 approval_id，不执行任何写回。恢复前校验校验和，损坏即拒绝。",
             read_only: false,
             destructive: true,
             idempotent: false,
@@ -1744,7 +1749,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "eva_tool_standing_govern",
-            description: "执行常态工具的 AC-12 机器硬检、干跑测试与 12 项独立评审，并按双治理模式自动准许或进入人工审批队列；也可用于状态降级/下线。",
+            description: "执行常态工具的 AC-12 机器硬检、干跑测试与 12 项独立评审，并按双治理模式自动准许或进入人工审批队列；也可用于生命周期动作（降级/下线/紧急熔断/恢复）。",
             read_only: false,
             destructive: false,
             idempotent: false,
@@ -1759,9 +1764,9 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "version": { "type": "string", "minLength": 1, "maxLength": 32 },
                     "action": {
                         "type": "string",
-                        "enum": ["govern", "deprecate", "suspend", "retire"],
+                        "enum": ["govern", "deprecate", "suspend", "retire", "resume", "rollback"],
                         "default": "govern",
-                        "description": "govern=评审准入；deprecate/suspend/retire=生命周期退场"
+                        "description": "govern=评审准入；deprecate/retire=按治理模式退场（谨慎模式进审批）；suspend=立即熔断并生成待确认审批；resume=从 suspended/deprecated 恢复；rollback=回滚到上一稳定版本"
                     }
                 }
             }),

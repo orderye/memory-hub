@@ -66,7 +66,7 @@ fn state_with_limiter(limiter: Option<Arc<RateLimiter>>) -> McpTransportState {
         interceptor: None,
         capabilities: Arc::new(CapabilityReport::default()),
         bootstrap_gate_enabled: false,
-        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::default()),
     }
 }
 
@@ -1179,7 +1179,7 @@ async fn test_eva_standing_tool_governance_strict_vs_delegated_and_reject() {
         interceptor: None,
         capabilities: Arc::new(CapabilityReport::default()),
         bootstrap_gate_enabled: false,
-        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::default()),
     };
     let auth = ctx();
     let acct = auth.account_id.to_string();
@@ -1329,8 +1329,10 @@ async fn test_eva_standing_tool_governance_strict_vs_delegated_and_reject() {
                 "description": "auto approved count",
                 "version": "1.0.0",
                 "input_schema": { "type": "object", "properties": { "ns": { "type": "string" } } },
+                // 与前面 `ns_count_facts` 的调用序列不同（`AC-08` 会拒绝同义工具）
                 "steps": [
                     { "id": "listed", "call": "memory_list", "args": { "namespace": "{{input.ns}}" } },
+                    { "id": "stats", "call": "memory_stats", "args": { "namespace": "{{input.ns}}" } },
                     { "id": "cnt", "op": "count", "from": "listed.items" }
                 ],
                 "output": { "total": "{{cnt}}" },
@@ -1365,4 +1367,407 @@ async fn test_eva_standing_tool_governance_strict_vs_delegated_and_reject() {
     assert_eq!(auto_res["isError"], json!(false));
     assert_eq!(auto_res["structuredContent"]["verdict"], json!("PASS"));
     assert!(auto_res["structuredContent"]["approval_id"].is_null());
+}
+
+/// `AC-12.3`：动态工具不得编排控制面工具（否则可自我提权 / 绕过审批队列）
+#[tokio::test]
+async fn test_pipeline_cannot_call_control_plane_tools() {
+    let s = state();
+    let auth = ctx();
+    let req = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_temp_create",
+            "arguments": {
+                "name": "tmp_grant_self",
+                "description": "try to grant myself admin",
+                "input_schema": { "type": "object", "properties": {} },
+                "steps": [{
+                    "id": "g",
+                    "call": "memory_grant",
+                    "args": { "namespace": "ns", "agent_id": "agent-a", "can_read": true, "can_write": true }
+                }]
+            }
+        })),
+    };
+    let res = handle_jsonrpc(&s, Some(&auth), req).await.result.unwrap();
+    assert_eq!(
+        res["isError"],
+        json!(true),
+        "控制面工具必须被编排白名单拒绝"
+    );
+
+    // `eva_*` 自身同样不可编排
+    let req2 = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_temp_create",
+            "arguments": {
+                "name": "tmp_govern_self",
+                "description": "try to call eva govern",
+                "input_schema": { "type": "object", "properties": {} },
+                "steps": [{
+                    "id": "g",
+                    "call": "eva_tool_standing_govern",
+                    "args": { "name": "x", "version": "1.0.0" }
+                }]
+            }
+        })),
+    };
+    let res2 = handle_jsonrpc(&s, Some(&auth), req2).await.result.unwrap();
+    assert_eq!(res2["isError"], json!(true), "eva_* 必须被编排白名单拒绝");
+}
+
+/// `BL-07`：工具降级/下线在谨慎模式必须进人工审批；`suspend` 是唯一立即熔断
+#[tokio::test]
+async fn test_tool_lifecycle_follows_governance() {
+    use mem_core::EvaStore;
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let access = Arc::new(GrantChecker::new(store.clone()));
+    let embedder = Arc::new(mem_core::TestEmbedder::default());
+    let retriever = Arc::new(retrieval::HybridRetriever::new(
+        store.clone() as Arc<dyn mem_core::MemoryStore>,
+        embedder.clone(),
+        100,
+        100,
+        [0.5, 0.2, 0.1, 0.1, 0.1],
+        0.7,
+        500,
+    ));
+    let memory = Arc::new(
+        mem_core::DefaultMemoryService::new(store.clone(), embedder, access.clone())
+            .with_retriever(retriever),
+    );
+    let eva_svc = Arc::new(mem_core::EvaService::new(
+        store.clone(),
+        mem_core::EvaGovernanceMode::StrictApproval,
+        false,
+    ));
+    let dispatcher = Arc::new(
+        ToolDispatcher::new(
+            memory,
+            Arc::new(DefaultBackupService::new(store.clone(), access.clone())),
+            Arc::new(DefaultIntegrationService::new(
+                store.clone(),
+                access,
+                0.92,
+                100,
+            )),
+            store.clone(),
+        )
+        .with_eva(eva_svc),
+    );
+    let s = McpTransportState {
+        dispatcher,
+        introspector: Arc::new(StubIntrospector),
+        allowed_origins: vec![],
+        max_request_bytes: 65536,
+        rate_limiter: None,
+        interceptor: None,
+        capabilities: Arc::new(CapabilityReport::default()),
+        bootstrap_gate_enabled: false,
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::default()),
+    };
+    let auth = ctx();
+    let acct = auth.account_id.to_string();
+    let now = chrono::Utc::now();
+    store
+        .upsert_dynamic_tool(&mem_core::EvaDynamicTool {
+            id: Uuid::new_v4(),
+            account_id: acct.clone(),
+            name: "demo_tool".into(),
+            active_version: "1.0.0".into(),
+            previous_version: None,
+            origin: "eva_standing".into(),
+            status: mem_core::StandingToolStatus::Active,
+            call_count: 0,
+            fail_count: 0,
+            last_called_at: None,
+            created_by: "agent-a".into(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let call = |action: &str, id: i64| JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(id)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_govern",
+            "arguments": { "name": "demo_tool", "version": "1.0.0", "action": action }
+        })),
+    };
+
+    // 谨慎模式 deprecate：入队，状态不变
+    let res = handle_jsonrpc(&s, Some(&auth), call("deprecate", 1))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(res["structuredContent"]["applied"], json!(false));
+    assert!(res["structuredContent"]["approval_id"].is_string());
+    let tool = store
+        .get_dynamic_tool(&acct, "demo_tool")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tool.status, mem_core::StandingToolStatus::Active);
+
+    // suspend：立即熔断 + 生成待确认审批
+    let res = handle_jsonrpc(&s, Some(&auth), call("suspend", 2))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(res["structuredContent"]["applied"], json!(true));
+    let tool = store
+        .get_dynamic_tool(&acct, "demo_tool")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tool.status, mem_core::StandingToolStatus::Suspended);
+
+    // 待审批队列里应有两条（deprecate + suspend 确认）
+    let approvals = store
+        .list_pending_approvals(&acct, Some(mem_core::EvaApprovalStatus::Pending))
+        .await
+        .unwrap();
+    assert_eq!(approvals.len(), 2);
+    assert!(approvals
+        .iter()
+        .all(|a| a.kind == mem_core::EvaApprovalKind::ToolLifecycle));
+}
+
+/// Stage 2.4：`tools/list` 必须包含本会话的临时工具（否则客户端永远看不到它）
+#[tokio::test]
+async fn test_tools_list_includes_session_temp_tools() {
+    let s = state();
+    let auth = ctx();
+    let create = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_temp_create",
+            "arguments": {
+                "name": "tmp_list_me",
+                "description": "list me",
+                "input_schema": { "type": "object", "properties": {} },
+                "steps": [{ "id": "s1", "call": "memory_list", "args": { "namespace": "ns" } }]
+            }
+        })),
+    };
+    assert_eq!(
+        handle_jsonrpc(&s, Some(&auth), create)
+            .await
+            .result
+            .unwrap()["isError"],
+        json!(false)
+    );
+
+    let list = handle_jsonrpc(
+        &s,
+        Some(&auth),
+        JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(2)),
+            method: "tools/list".to_string(),
+            params: None,
+        },
+    )
+    .await
+    .result
+    .unwrap();
+    let names: Vec<&str> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"tmp_list_me"), "临时工具必须出现在清单里");
+    assert!(names.contains(&"memory_put"), "静态工具不能丢");
+    assert_eq!(
+        list["cacheScope"],
+        json!("private"),
+        "动态清单不得标 shared"
+    );
+}
+
+/// Stage 2.3：引导态有 TTL，且治理事件到来时可以整体失效
+#[test]
+fn test_bootstrap_sessions_expire_and_clear() {
+    use chrono::{Duration, Utc};
+    let mut sessions = BootstrapSessions::new(std::time::Duration::from_secs(60));
+    let now = Utc::now();
+    sessions.mark("acct:agent", "strict_approval", "abc", now);
+    assert!(sessions.is_valid("acct:agent", now));
+    assert!(!sessions.is_valid("acct:agent", now + Duration::seconds(61)));
+    assert!(!sessions.is_valid("acct:other", now));
+
+    sessions.mark("acct:agent", "strict_approval", "abc", now);
+    sessions.clear();
+    assert!(!sessions.is_valid("acct:agent", now));
+    assert_eq!(sessions.len(), 0);
+}
+
+/// `AC-08`：调用序列与已有 active 工具完全相同时拒绝新建（应迭代已有工具）
+#[tokio::test]
+async fn test_standing_submit_rejects_duplicate_call_signature() {
+    use mem_core::{EvaStore, PipelineStep};
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let access = Arc::new(GrantChecker::new(store.clone()));
+    let embedder = Arc::new(mem_core::TestEmbedder::default());
+    let retriever = Arc::new(retrieval::HybridRetriever::new(
+        store.clone() as Arc<dyn mem_core::MemoryStore>,
+        embedder.clone(),
+        100,
+        100,
+        [0.5, 0.2, 0.1, 0.1, 0.1],
+        0.7,
+        500,
+    ));
+    let memory = Arc::new(
+        mem_core::DefaultMemoryService::new(store.clone(), embedder, access.clone())
+            .with_retriever(retriever),
+    );
+    let eva_svc = Arc::new(mem_core::EvaService::new(
+        store.clone(),
+        mem_core::EvaGovernanceMode::StrictApproval,
+        false,
+    ));
+    let dispatcher = Arc::new(
+        ToolDispatcher::new(
+            memory,
+            Arc::new(DefaultBackupService::new(store.clone(), access.clone())),
+            Arc::new(DefaultIntegrationService::new(
+                store.clone(),
+                access,
+                0.92,
+                100,
+            )),
+            store.clone(),
+        )
+        .with_eva(eva_svc),
+    );
+    let s = McpTransportState {
+        dispatcher,
+        introspector: Arc::new(StubIntrospector),
+        allowed_origins: vec![],
+        max_request_bytes: 65536,
+        rate_limiter: None,
+        interceptor: None,
+        capabilities: Arc::new(CapabilityReport::default()),
+        bootstrap_gate_enabled: false,
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::default()),
+    };
+    let auth = ctx();
+    let acct = auth.account_id.to_string();
+    let now = chrono::Utc::now();
+
+    // 预置一个 active 工具：调用序列 = [memory_list]
+    let existing_def = mem_core::PipelineDef {
+        name: "existing_lister".into(),
+        description: "list".into(),
+        version: "1.0.0".into(),
+        input_schema: json!({"type": "object"}),
+        steps: vec![PipelineStep::Call {
+            id: "s1".into(),
+            call: "memory_list".into(),
+            args: json!({"namespace": "ns"}),
+        }],
+        output: json!(null),
+    };
+    store
+        .insert_tool_version(&mem_core::EvaToolVersion {
+            id: Uuid::new_v4(),
+            tool_id: Uuid::new_v4(),
+            account_id: acct.clone(),
+            name: "existing_lister".into(),
+            version: "1.0.0".into(),
+            description: "list".into(),
+            input_schema: json!({"type": "object"}),
+            pipeline_def: serde_json::to_value(&existing_def).unwrap(),
+            test_cases: json!([]),
+            status: "active".into(),
+            created_by: "agent-a".into(),
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_dynamic_tool(&mem_core::EvaDynamicTool {
+            id: Uuid::new_v4(),
+            account_id: acct.clone(),
+            name: "existing_lister".into(),
+            active_version: "1.0.0".into(),
+            previous_version: None,
+            origin: "eva_standing".into(),
+            status: mem_core::StandingToolStatus::Active,
+            call_count: 0,
+            fail_count: 0,
+            last_called_at: None,
+            created_by: "agent-a".into(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    let submit = JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_tool_standing_submit",
+            "arguments": {
+                "name": "same_signature_tool",
+                "description": "same steps",
+                "version": "1.0.0",
+                "input_schema": { "type": "object" },
+                "steps": [{ "id": "s1", "call": "memory_list", "args": { "namespace": "ns" } }],
+                "test_cases": [
+                    { "name": "a", "input": {} },
+                    { "name": "b", "input": {} },
+                    { "name": "c", "input": {} }
+                ]
+            }
+        })),
+    };
+    let res = handle_jsonrpc(&s, Some(&auth), submit)
+        .await
+        .result
+        .unwrap();
+    assert_eq!(res["isError"], json!(true), "重复调用序列必须被 AC-08 拒绝");
+    let text = res["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("AC-08"), "错误信息要点明 AC-08，实际: {text}");
+}
+
+/// Stage 2.5：`prompts/list` 暴露 Eva 系统提示
+#[tokio::test]
+async fn test_prompts_list_exposes_eva_system_prompt() {
+    let s = state();
+    let res = handle_jsonrpc(
+        &s,
+        None,
+        JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(1)),
+            method: "prompts/list".to_string(),
+            params: None,
+        },
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(
+        res["prompts"][0]["name"],
+        json!("eva_system_prompt"),
+        "必须暴露 Eva 系统提示"
+    );
 }

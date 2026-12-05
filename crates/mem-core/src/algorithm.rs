@@ -498,6 +498,9 @@ pub struct SearchQuery {
     /// 时间有效性断言：查询在特定时刻有效的事实（valid_from <= t < valid_until）
     #[serde(default)]
     pub valid_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// 最低来源可信度（`AC-05`）：只返回该等级及以上的候选
+    #[serde(default)]
+    pub min_provenance: Option<crate::domain::Provenance>,
     /// 是否返回已失效（superseded）的旧事实以供演化回溯
     #[serde(default)]
     pub include_superseded: bool,

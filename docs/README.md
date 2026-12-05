@@ -9,7 +9,7 @@
 欢迎查阅 **记忆中枢 (Memory Hub)** 的技术文档库。本目录收录了系统的总体设计规范、认知记忆升级方案、各专业子系统技术协议、基线审计与评测报告。
 
 > **最近一次文档整理（2026-10，治理升级）**：新增经验资产生命周期与版本、Agent 记忆集合、认知服务命名空间 ACL；
-> MCP 工具从 28 个扩展到 45 个，迁移从 15 个增加到 24 个，备份负载升级到 v6。
+> MCP 工具从 28 个扩展到 45 个、再随 Eva Phase 1–3 增至 **53 个**；迁移从 15 个增至 28 个（025–028 为 Eva 治理与加固）；备份负载升级到 v6。
 > 入口：[`ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md) ·
 > [`DEPLOYMENT_MODES.md`](./upgrade/DEPLOYMENT_MODES.md) ·
 > [`GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) ·
@@ -22,11 +22,13 @@
 | 类别 | 文档名称 | 核心主题与范围 | 适用对象 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Eva 核心宪法** | [`eva/BASELINE.md`](./eva/BASELINE.md) · [`eva/ANTI_CORRUPTION.md`](./eva/ANTI_CORRUPTION.md) · [`eva/AGENT.md`](./eva/AGENT.md) · [`eva/REDACTION.md`](./eva/REDACTION.md) · [`eva/FORGETTING_CURVE.md`](./eva/FORGETTING_CURVE.md) | Eva 核心文件集合（只读宪法：《准线》《防腐》；受控规程：《Agent》《脱敏》《遗忘曲线》，带机器可读 YAML 参数块与 12 项独立评审打分卡） | 全体 / Eva / 架构师 | **现行规范 (Active)** |
-| **Eva 演进方案** | [`eva/ARCHITECTURE.md`](./eva/ARCHITECTURE.md) | Eva 核心总体实施方案：45 工具微核映射（18 基础 + 7 冻结 + 28 可扩展）、MCP Bootstrap Gate、纯声明式 DAG 编排、`auth-web` 人类主权入口、双治理模式与全局参数总表 | 架构师 / Agent 执行者 | **方案 (Proposal)** |
+| **Eva 演进方案** | [`eva/ARCHITECTURE.md`](./eva/ARCHITECTURE.md) | Eva 核心总体实施方案（方案稿）：微核工具映射（18 基础 + 7 冻结 + 28 可扩展，现行实现工具总数为 53）、MCP Bootstrap Gate、纯声明式 DAG 编排、`auth-web` 人类主权入口、双治理模式与全局参数总表 | 架构师 / Agent 执行者 | **方案 (Proposal)** |
+| **Eva 重构升级方案** | [`architecture/EVA-REFACTOR-UPGRADE-PLAN.md`](./architecture/EVA-REFACTOR-UPGRADE-PLAN.md) | 条款级对照源码的 29 项问题（P0 6 项）、四个根因、六个阶段的施工顺序（条款对账表 → 宪法兑现 → 动态工具可用 → 评审闭环 → 遗忘曲线校准 → 备份）、验收门禁与待拍板项 | 架构师 / Agent 执行者 / 审计者 | **方案 (Proposal)** |
 | **演进方案** | [`architecture/AGENT-MEMORY-DREAMING-PLAN.md`](./architecture/AGENT-MEMORY-DREAMING-PLAN.md) | 基于 Anthropic Agent Memory 四层模型（Transcripts / Notes / Representations / Injected Context）与 Dreaming 的 Memory Hub 升级方案 | 架构师 / 产品 / Agent 执行者 | **方案 (Proposal)** |
 | **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
-| **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 45 个，见根目录 README 的工具清单 |
-| **公理设计分析** | [`architecture/AXIOMATIC-DESIGN-FR-DM.md`](./architecture/AXIOMATIC-DESIGN-FR-DM.md) | 13 条 FR 与 DP 的设计矩阵、下三角判定、约束 C1–C3、P1–P5 的“注册/装饰”扩展口径 | 架构师 / 审计者 | **现行分析 (Active)** |
+| **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 53 个，见根目录 README 的工具清单 |
+| **公理设计分析** | [`architecture/AXIOMATIC-DESIGN-FR-DM.md`](./architecture/AXIOMATIC-DESIGN-FR-DM.md) | 13 条 FR 与 DP 的设计矩阵、下三角判定、约束 C1–C3、P1–P5 的“注册/装饰”扩展口径 | 架构师 / 审计者 | **历史分析 (Superseded)** —— 仅覆盖 v2.1 核心 13 条，见 v3 文档 |
+| **公理设计分析（v3/现行实现）** | [`architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md`](./architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md) | 24 条 FR / 24 条 DP 的设计矩阵（53 工具、26 迁移、Eva Phase 1–4）、下三角判定、约束 C1–C6、五处规格有落点无的空白与 **§11 处置结果**（replace 人工确认、tier 下推、访问统计写回、评审闭环） | 架构师 / 审计者 | **现行分析 v3 (Active)** |
 | **认知升级总纲** | [`Memory_Hub_Cognitive_Upgrade_Agent_Brief.md`](./Memory_Hub_Cognitive_Upgrade_Agent_Brief.md) | 认知升级任务总纲：不可变证据链、时间有效性、Chat/Working/Coding 三大子系统、场景自适应检索实施规范 | 架构师 / Agent 执行者 | **现行规范 (Active)** |
 | **治理进度** | [`governance/PROGRESS.md`](./governance/PROGRESS.md) | 架构熵治理 7 批完成记录 + Dreaming P0–P3 + 后续治理：每批改了什么、验证证据、故意违规验证 | 全体 / 审计者 | **现行记录 (Active)** |
 | **决策记录** | [`governance/ADR.md`](./governance/ADR.md) | ADR-001…018：为什么这样收敛、可见影响、兼容与回滚、机器把关 | 架构师 / 开发者 | **现行规范 (Active)** |
@@ -62,7 +64,7 @@
 
 | 项目 | 历史文档写法 | **当前口径** | 依据 |
 | :--- | :--- | :--- | :--- |
-| MCP 工具数量 | 18 个（`设计-多智能体长期记忆服务.md`） | **45 个** | 根目录 README「MCP 工具清单」 |
+| MCP 工具数量 | 18 个（`设计-多智能体长期记忆服务.md`） | **53 个**（45 原工具 + 8 Eva 核心工具） | 根目录 README「MCP 工具清单」、`crates/mcp/src/schema.rs` |
 | 经验状态 | candidate / active / deprecated / archived | **candidate / active / deprecated / rejected / archived**；提炼只产出 candidate，`active` 必须显式 `working_experience_transition(verify)` 且满足来源门槛 | `docs/upgrade/ASSET_GOVERNANCE.md` |
 | 经验版本 | 无版本历史 | **每次状态/内容变更写 `memory_experience_versions`（每个 version 一行）**；`working_experience_history` 可查 | 迁移 `20261028000016` |
 | Agent 记忆集合 | 仅有命名空间 grant | **`memory_collections` + 绑定**：只收窄候选范围、不授予权限；未绑定 fail closed；解绑即时生效；删除集合不删记忆 | 迁移 `20261028000017` + `docs/upgrade/ASSET_GOVERNANCE.md` |
@@ -73,7 +75,7 @@
 | 认知抽取器 | 只有 mock，生产默认 disabled | **disabled 默认；mock 仅开发；llm 需显式 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，配置即同意会话正文发往该端点** | `crates/llm/src/lib.rs` + `crates/common/src/cognitive.rs` |
 | 认知工具权限 | 只校验 token scope | **Working / Coding / Chat 全部校验命名空间 ACL**；显式单命名空间无权限返回错误（不静默为空） | `crates/mem-core/src/{working,coding,chat}_*.rs` |
 | 备份负载 | v4（无经验版本历史） | **v6**：含条目/**记忆版本历史**/证据/关系/任务/经验/经验版本/代码线程；恢复支持 v1–v6，但旧二进制不能恢复 v6 | `crates/mem-core/src/backup_service.rs` |
-| 迁移数量 | 15 个 | **24 个**（新增 019/020 Dreaming、021 主题页、022 上下文缓存、023 反馈、024 LLM 成本） | `crates/store/migrations/` |
+| 迁移数量 | 15 个 | **28 个**（019/020 Dreaming、021 主题页、022 上下文缓存、023 反馈、024 LLM 成本、025/026 Eva 治理、027 治理面加固、028 审计版本与回滚指针） | `crates/store/migrations/` |
 | 评测指标 | MRR@5、6 大测试集（`upgrade/EVALUATION.md` 旧版） | **Recall@1/5/10、MRR@10、nDCG@10**、硬负例违规率、首位误取率、域外误召回率、p50/p95 延迟 | `crates/retrieval/tests/eval_bench.rs` |
 | 评测规模 | 6 大测试集 | **Bench v2：480 文档 / 600 查询**，指纹 `9f5b3b075a558371` | 同上 |
 | 检索最小分 | 无默认 `min_score` | **默认拒绝阈值 0.65**（`HUB_RETRIEVAL_MIN_SCORE`），无可靠匹配时返回 `no_reliable_match: true` | `crates/common/src/config.rs` |
@@ -83,7 +85,7 @@
 | 向量索引 | pgvector HNSW（fp32 全量列索引 `idx_memories_embedding`） | **halfvec 半精度 + 部分索引** `idx_memories_embedding_hf`（`status in ('active', 'archived')`）；查询侧 `embedding::halfvec(1024) <=>` 与索引表达式逐字一致；会话参数内置 `hnsw.ef_search=100` | 迁移 `20261027000015` + `docs/pg-maintenance-runbook.md` |
 | 恢复校验 | v1–v6 全部重算再 OR | **按载荷声明的版本分派单一 `checksum_vN`**；版本与算法不一致 fail closed；v7 及未知版本拒绝 | `crates/mem-core/src/backup_service.rs::PayloadVersion` + ADR-018 |
 | 整合提案备份 | 未说明 | **`integration_proposals` 是瞬时派生态，不进入快照**；恢复后 `scan` 幂等重建；`dismiss` 不构成永久抑制 | `docs/backup-restore.md`「瞬时派生态」 |
-| FR/DP 设计口径 | 无 | **13 条 FR / 13 条 DP 的下三角矩阵**；FR6 为过滤器管道、FR7/FR8 为资产注册表；隔离/审计/降级的质量边界为 C1–C3 | `docs/architecture/AXIOMATIC-DESIGN-FR-DM.md` |
+| FR/DP 设计口径 | 无 | **v3：24 条 FR / 24 条 DP 的下三角矩阵**（v2 核心 13 条保留）；FR6 为证据与来源可信、FR7 为过滤器管道、FR9/FR10 为资产注册表与恢复分派；隔离/审计/降级等质量边界为 C1–C6 | `docs/architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md`（v2 见 `AXIOMATIC-DESIGN-FR-DM.md`） |
 | 文档生命周期 | 历史快照与现行规范混放 | **Active / Historical / Reference / Archive 四态**；过期过程报告合并进 `docs/archive/`，原文删除但 git 可追溯 | `docs/archive/README.md` §规则 |
 
 > 旧文档保留是为了看清演进脉络，不是当前接口契约。**接口与验收以根目录 README 与本表为准。**
@@ -196,7 +198,7 @@ graph LR
     Path1 -->|核心开发 / 架构设计| DevPath[开发者路径]
     Path1 -->|部署运维 / 安全审计| OpsPath[运维与审计路径]
     
-    UserPath --> U1["1. 主目录 README.md (快速开始与 45 个 MCP 工具)"]
+    UserPath --> U1["1. 主目录 README.md (快速开始与 53 个 MCP 工具)"]
     U1 --> U2["2. 现行契约：AUTHORITATIVE_IMPLEMENTATIONS + backup-restore"]
     U2 --> U3["3. 按需阅读 CHAT / WORKING / CODING 规范"]
     U3 --> U4["4. 资产治理：ASSET_GOVERNANCE.md"]

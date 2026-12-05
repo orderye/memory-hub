@@ -270,6 +270,14 @@ pub const MIGRATIONS: &[(&str, &str)] = &[
         "20261203000026_eva_standing_tools",
         include_str!("../../migrations/20261203000026_eva_standing_tools.sql"),
     ),
+    (
+        "20261205000027_eva_governance_hardening",
+        include_str!("../../migrations/20261205000027_eva_governance_hardening.sql"),
+    ),
+    (
+        "20261205000028_eva_audit_version",
+        include_str!("../../migrations/20261205000028_eva_audit_version.sql"),
+    ),
 ];
 
 /// PostgreSQL 四合一存储
@@ -767,6 +775,30 @@ impl PostgresHubStore {
         }
         if let Some(layer) = &filter.layer {
             qb.push(" and layer = ").push_bind(layer.as_str());
+        }
+        // `AC-05`：按来源可信度过滤（Provenance 是有序的，用 IN 表达 ≥）
+        if let Some(min) = &filter.min_provenance {
+            let allowed: Vec<String> = mem_core::Provenance::all()
+                .iter()
+                .filter(|p| p.rank() >= min.rank())
+                .map(|p| p.as_str().to_string())
+                .collect();
+            qb.push(" and provenance = any(")
+                .push_bind(allowed)
+                .push(")");
+        }
+        // 首跳分层下推（`AC-06`/`FC-08`）：默认只扫 L0+L1。
+        // 在 SQL 里筛层，而不是召回 top-k 之后再 `rows.retain`——
+        // 否则冷层条目会先占满候选池，热温层候选被系统性挤掉。
+        if let Some(scope) = &filter.tier_scope {
+            if matches!(scope, mem_core::TierScope::HotWarm) {
+                qb.push(" and retention_tier = any(")
+                    .push_bind(vec![
+                        mem_core::RetentionTier::L0.as_str().to_string(),
+                        mem_core::RetentionTier::L1.as_str().to_string(),
+                    ])
+                    .push(")");
+            }
         }
         if let Some(from) = filter.valid_at {
             qb.push(" and (valid_from is null or valid_from <= ")

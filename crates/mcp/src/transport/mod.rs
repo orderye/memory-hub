@@ -9,7 +9,9 @@
 //! - 鉴权在协议层完成：Bearer 令牌经 `TokenIntrospector` 换取 `AuthCtx`，
 //!   随后按工具的 `required_scope` 做范围强制校验（设计规范 5.9 节）。
 
-use crate::protocol::{handle_discover, handle_tools_list};
+use crate::protocol::{
+    handle_discover, handle_tools_list, handle_tools_list_with, SERVER_INSTRUCTIONS,
+};
 use crate::schema::{get_tool_definitions, TOOL_SCOPE_MAP};
 use crate::tools::{McpContentItem, ToolCallResult, ToolDispatcher};
 use axum::body::Bytes;
@@ -109,6 +111,60 @@ pub fn hub_error_to_jsonrpc(err: &HubError) -> (i64, String, Value) {
     (code, detail.message_zh, data)
 }
 
+/// 工具的分类（`AC-12.3`：动态工具只能编排**数据面**工具）
+///
+/// 控制面工具（Eva 引导/治理、授权、集合、备份恢复）一旦被编排，就绕过了
+/// "人类主权"与"审批队列"这两道闸门——例如一个临时工具可以 `eva_tool_temp_create`
+/// 或者 `memory_grant` 给自己提权。因此这里采用**默认拒绝**：只有显式登记为
+/// 数据面的工具才进入编排白名单。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolClass {
+    /// 只读数据面：可被编排，干跑时照常执行
+    ReadOnly,
+    /// 写数据面：可被编排，干跑时只做授权校验
+    Write,
+    /// 控制面：**永远不可被编排**（MCP handler 自己直接调用）
+    ControlPlane,
+}
+
+/// 判断工具是否属于控制面（不可编排）
+pub fn is_control_plane_tool(tool: &str) -> bool {
+    tool.starts_with("eva_")
+        // 授权与集合：提权/收窄边界
+        || matches!(tool, "memory_grant" | "memory_revoke" | "memory_backup_create" | "memory_restore")
+        || tool.starts_with("memory_collection_")
+}
+
+/// 工具分类：控制面优先，其次按 schema 的 `read_only` 声明
+pub fn tool_class(tool: &str) -> ToolClass {
+    if is_control_plane_tool(tool) {
+        return ToolClass::ControlPlane;
+    }
+    if is_read_only_tool(tool) {
+        ToolClass::ReadOnly
+    } else {
+        ToolClass::Write
+    }
+}
+
+/// 可被动态编排的工具名集合（数据面）
+pub fn orchestratable_tool_names() -> std::collections::HashSet<String> {
+    get_tool_definitions()
+        .iter()
+        .filter(|d| !is_control_plane_tool(d.name))
+        .map(|d| d.name.to_string())
+        .collect()
+}
+
+/// 可被编排且会产生写入的工具名集合（供 `AC-13` 写配额使用）
+pub fn write_tool_names() -> std::collections::HashSet<String> {
+    get_tool_definitions()
+        .iter()
+        .filter(|d| tool_class(d.name) == ToolClass::Write)
+        .map(|d| d.name.to_string())
+        .collect()
+}
+
 /// 按工具名查找其声明的作用域
 /// 缓存的工具名 → 作用域查找表（OnceLock 初始化一次）
 pub fn required_scope_for_tool(tool: &str) -> Option<Scope> {
@@ -136,6 +192,87 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// 一次成功引导的快照（`BL-13` / `AC-17`）
+#[derive(Debug, Clone)]
+pub struct BootstrapStamp {
+    pub stamped_at: chrono::DateTime<chrono::Utc>,
+    pub governance_mode: String,
+    /// 引导时五份核心文件的指纹拼接（供排查与审计；TTL 到期后强制重引导）
+    pub charter_fingerprint: String,
+}
+
+/// 已完成引导的会话表（带 TTL，避免"一次引导永久有效"）
+///
+/// 之前是一个只增不删的 `HashSet`：会话断开不清理、规程修订后不失效，
+/// 长期运行的实例会无限增长，且旧会话永远绕过后来的规程变更。
+#[derive(Debug)]
+pub struct BootstrapSessions {
+    entries: std::collections::HashMap<String, BootstrapStamp>,
+    ttl: std::time::Duration,
+}
+
+impl Default for BootstrapSessions {
+    fn default() -> Self {
+        Self::new(std::time::Duration::from_secs(1800))
+    }
+}
+
+impl BootstrapSessions {
+    pub fn new(ttl: std::time::Duration) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            ttl,
+        }
+    }
+
+    fn purge(&mut self, now: chrono::DateTime<chrono::Utc>) {
+        let ttl = chrono::Duration::from_std(self.ttl).unwrap_or_else(|_| chrono::Duration::zero());
+        self.entries
+            .retain(|_, stamp| now - stamp.stamped_at <= ttl);
+    }
+
+    /// 记录一次成功引导
+    pub fn mark(
+        &mut self,
+        key: &str,
+        governance_mode: &str,
+        charter_fingerprint: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        self.purge(now);
+        self.entries.insert(
+            key.to_string(),
+            BootstrapStamp {
+                stamped_at: now,
+                governance_mode: governance_mode.to_string(),
+                charter_fingerprint: charter_fingerprint.to_string(),
+            },
+        );
+    }
+
+    /// 该会话的引导是否仍在有效期内
+    pub fn is_valid(&self, key: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let Some(stamp) = self.entries.get(key) else {
+            return false;
+        };
+        let ttl = chrono::Duration::from_std(self.ttl).unwrap_or_else(|_| chrono::Duration::zero());
+        now - stamp.stamped_at <= ttl
+    }
+
+    /// 规程修订等治理事件发生后，所有会话必须重新引导
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// 传输层共享状态
 pub struct McpTransportState {
     pub dispatcher: Arc<ToolDispatcher>,
@@ -152,8 +289,8 @@ pub struct McpTransportState {
     pub capabilities: Arc<CapabilityReport>,
     /// 是否启用 Eva Bootstrap Gate（未过 eva_bootstrap 前拦截非只读工具）
     pub bootstrap_gate_enabled: bool,
-    /// 已完成引导的会话键（`account_id:agent_id` 或 `session_id`）
-    pub bootstrapped_sessions: std::sync::RwLock<std::collections::HashSet<String>>,
+    /// 已完成引导的会话键（`account_id:agent_id` 或 `session_id`），带 TTL
+    pub bootstrapped_sessions: std::sync::RwLock<BootstrapSessions>,
 }
 
 /// 判断工具是否属于只读工具（未引导前允许放行）
@@ -320,6 +457,7 @@ mod sse;
 mod stdio;
 pub mod temp_tools;
 
+pub(crate) use dispatch::session_key_for;
 pub use dispatch::{handle_jsonrpc, handle_jsonrpc_ext, handle_raw_frame};
 pub use http::{first_text, mcp_router, tool_result_to_http};
 pub use stdio::run_stdio;

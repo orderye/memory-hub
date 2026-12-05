@@ -522,6 +522,42 @@ impl MemoryStore for TestHubStore {
         Ok(())
     }
 
+    /// 批量刷新分层（`FC-09`）：测试库与两个真实后端同一语义
+    async fn update_retention_tiers(
+        &self,
+        namespace: &str,
+        updates: &[(uuid::Uuid, crate::domain::RetentionTier)],
+    ) -> Result<usize> {
+        let mut w = self.items.write().unwrap();
+        let mut changed = 0usize;
+        for (id, tier) in updates {
+            if let Some(entry) = w.get_mut(&(namespace.to_string(), *id)) {
+                if entry.retention_tier != *tier {
+                    entry.retention_tier = *tier;
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// 访问统计写回（`FC-04`）：测试库与两个真实后端同一语义
+    async fn record_access(
+        &self,
+        namespace: &str,
+        ids: &[Uuid],
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        let mut w = self.items.write().unwrap();
+        for id in ids {
+            if let Some(entry) = w.get_mut(&(namespace.to_string(), *id)) {
+                entry.last_accessed_at = Some(at);
+                entry.spaced_access_count = entry.spaced_access_count.saturating_add(1);
+            }
+        }
+        Ok(())
+    }
+
     async fn list(&self, filter: &MemoryFilter) -> Result<Vec<MemoryEntry>> {
         let mut out: Vec<MemoryEntry> = self
             .items
@@ -1872,6 +1908,16 @@ impl crate::infra::EvaStore for TestHubStore {
             .cloned())
     }
 
+    async fn list_governance_accounts(&self) -> Result<Vec<String>> {
+        Ok(self
+            .eva_governance_modes
+            .read()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect())
+    }
+
     async fn upsert_governance_mode(
         &self,
         record: &crate::domain::EvaGovernanceRecord,
@@ -1983,15 +2029,50 @@ impl crate::infra::EvaStore for TestHubStore {
         Ok(out)
     }
 
-    async fn update_pending_approval(
+    async fn claim_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+        let mut guard = self.eva_pending_approvals.write().unwrap();
+        let Some(a) = guard.get_mut(&id) else {
+            return Ok(false);
+        };
+        if a.account_id != account_id || a.status != crate::domain::EvaApprovalStatus::Pending {
+            return Ok(false);
+        }
+        a.status = crate::domain::EvaApprovalStatus::Processing;
+        Ok(true)
+    }
+
+    async fn release_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+        let mut guard = self.eva_pending_approvals.write().unwrap();
+        let Some(a) = guard.get_mut(&id) else {
+            return Ok(false);
+        };
+        if a.account_id != account_id || a.status != crate::domain::EvaApprovalStatus::Processing {
+            return Ok(false);
+        }
+        a.status = crate::domain::EvaApprovalStatus::Pending;
+        Ok(true)
+    }
+
+    async fn finalize_pending_approval(
         &self,
-        approval: &crate::domain::EvaPendingApproval,
-    ) -> Result<()> {
-        self.eva_pending_approvals
-            .write()
-            .unwrap()
-            .insert(approval.id, approval.clone());
-        Ok(())
+        account_id: &str,
+        id: uuid::Uuid,
+        status: crate::domain::EvaApprovalStatus,
+        resolver: &str,
+        note: &str,
+    ) -> Result<bool> {
+        let mut guard = self.eva_pending_approvals.write().unwrap();
+        let Some(a) = guard.get_mut(&id) else {
+            return Ok(false);
+        };
+        if a.account_id != account_id || a.status != crate::domain::EvaApprovalStatus::Processing {
+            return Ok(false);
+        }
+        a.status = status;
+        a.resolved_by = Some(resolver.to_string());
+        a.resolved_at = Some(chrono::Utc::now());
+        a.resolution_note = Some(note.to_string());
+        Ok(true)
     }
 
     async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {

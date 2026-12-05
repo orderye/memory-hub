@@ -176,7 +176,8 @@ impl EmbeddedJobs {
                     None => job,
                 }
             },
-            eva_job: EvaMaintenanceJob::new(store, WORKER_ID),
+            eva_job: EvaMaintenanceJob::new(store, WORKER_ID)
+                .with_tiering_mode(crate::eva_job::TieringMode::parse(&cfg.eva_tiering_mode)),
             dream_job,
             schedule,
             dream_schedule,

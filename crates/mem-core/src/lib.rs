@@ -17,6 +17,8 @@
 //! - [`redaction`]：证据持久化前的凭证脱敏与最小化
 //! - [`dreaming_service`]：Dreaming 回放（会话缓冲 → 模型候选 → 待审提案）
 
+pub mod access_telemetry;
+pub use access_telemetry::{run_writer as run_access_writer, AccessEvent, AccessTelemetry};
 pub mod access;
 pub mod account_scope;
 pub mod algorithm;
@@ -91,12 +93,16 @@ pub use domain::{
 };
 pub use dreaming_service::DreamingService;
 pub use eva::{
-    apply_transform, deterministic_baseline_review_items, govern_standing_tool, resolve_template,
-    submit_standing_tool, validate_dynamic_tool_name, validate_pipeline_def, CharterReviewer,
-    CharterSummaryItem, CharterUpdateOutcome, EvaBootstrapResult, EvaService,
+    apply_transform, call_targets, deterministic_baseline_review_items, ensure_version_advances,
+    govern_standing_tool, merge_review_items, parse_semver, resolve_template,
+    rollback_standing_tool, run_pipeline, submit_standing_tool, tier_routing_is_explicit,
+    validate_against_schema, validate_call_graph, validate_dynamic_tool_name,
+    validate_pipeline_def, CharterReviewer, CharterSummaryItem, CharterUpdateOutcome,
+    DeterministicFacts, EvaBootstrapResult, EvaService, ExecMode, ExecOutcome,
     ForgettingCurvePolicy, PipelineDef, PipelineStep, RedactionPolicy, StandingGovernOutcome,
-    StandingSubmitOutcome, TransformOp, MAX_STANDING_TOOLS, PIPELINE_MAX_DEPTH, PIPELINE_MAX_STEPS,
-    PIPELINE_MAX_WRITES, PIPELINE_TIMEOUT_MS, TEMP_TOOL_DEFAULT_TTL_MIN, TEMP_TOOL_HARD_TTL_MIN,
+    StandingSubmitOutcome, StepRunner, ToolCallGraph, ToolClass, TransformOp, MAX_STANDING_TOOLS,
+    PIPELINE_MAX_DEPTH, PIPELINE_MAX_STEPS, PIPELINE_MAX_WRITES, PIPELINE_TIMEOUT_MS,
+    REVIEW_NOT_EVALUATED, TEMP_TOOL_DEFAULT_TTL_MIN, TEMP_TOOL_HARD_TTL_MIN,
     TEMP_TOOL_MAX_ACTIVE_PER_SESSION, TEMP_TOOL_MAX_CALLS,
 };
 pub use fingerprint::{canonical_form, content_fingerprint, same_fingerprint};
@@ -114,7 +120,7 @@ pub use integration_service::{
 };
 pub use memory_service::{
     decode_cursor, encode_cursor, DefaultMemoryService, GetRequest, ListRequest, MemoryService,
-    PutRequest,
+    PutRequest, WriteGate,
 };
 pub use page_service::{slugify, PageService};
 pub use redaction::{

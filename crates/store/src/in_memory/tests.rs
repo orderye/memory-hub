@@ -1036,3 +1036,117 @@ async fn test_context_cache_roundtrip_and_expiry() {
         .unwrap()
         .is_none());
 }
+
+/// `AC-06`/`FC-08` 首跳分层下推：`HotWarm` 在存储层就筛掉 L2/L3，
+/// 而不是召回之后在服务层 `rows.retain`（后者会让冷层先占满 top-k）。
+#[tokio::test]
+async fn test_tier_scope_filter_is_pushed_down() {
+    let store = InMemoryHubStore::new();
+    let mut hot = entry("acct/ns", "热层事实", Some("hot"));
+    hot.retention_tier = mem_core::RetentionTier::L0;
+    let mut cold = entry("acct/ns", "冷层事实", Some("cold"));
+    cold.retention_tier = mem_core::RetentionTier::L2;
+    store.insert(&hot).await.unwrap();
+    store.insert(&cold).await.unwrap();
+
+    let hot_warm = mem_core::MemoryFilter {
+        namespace: Some("acct/ns".into()),
+        tier_scope: Some(mem_core::TierScope::HotWarm),
+        ..Default::default()
+    };
+    let rows = store.list(&hot_warm).await.unwrap();
+    assert_eq!(rows.len(), 1, "HotWarm 只应返回 L0/L1");
+    assert_eq!(rows[0].id, hot.id);
+
+    // `AllActive` 不筛层：显式穿透冷层
+    let all = mem_core::MemoryFilter {
+        namespace: Some("acct/ns".into()),
+        tier_scope: Some(mem_core::TierScope::AllActive),
+        ..Default::default()
+    };
+    assert_eq!(store.list(&all).await.unwrap().len(), 2);
+
+    // 未指定分层 = 不筛（列举路径的既有语义不变）
+    let unspecified = mem_core::MemoryFilter {
+        namespace: Some("acct/ns".into()),
+        ..Default::default()
+    };
+    assert_eq!(store.list(&unspecified).await.unwrap().len(), 2);
+}
+
+/// `FC-09` / F05：分层刷新只写 `retention_tier` 一列，不碰内容/版本/更新时间
+#[tokio::test]
+async fn test_update_retention_tiers_only_touches_tier() {
+    let store = InMemoryHubStore::new();
+    let mut e = entry("acct/ns", "一条被并发修订过的记忆", Some("k"));
+    e.version = 7;
+    e.updated_at = Utc::now() - chrono::Duration::days(3);
+    store.insert(&e).await.unwrap();
+    let before = store.get("acct/ns", e.id).await.unwrap();
+
+    let changed = store
+        .update_retention_tiers("acct/ns", &[(e.id, mem_core::RetentionTier::L3)])
+        .await
+        .unwrap();
+    assert_eq!(changed, 1);
+
+    let after = store.get("acct/ns", e.id).await.unwrap();
+    assert_eq!(after.retention_tier, mem_core::RetentionTier::L3);
+    // 整行回写会把这些字段改回作业开始前的快照——这里必须原样保留
+    assert_eq!(after.content, before.content);
+    assert_eq!(after.version, before.version);
+    assert_eq!(after.updated_at, before.updated_at);
+
+    // 目标分层与现有值相同：不算更新
+    let changed = store
+        .update_retention_tiers("acct/ns", &[(e.id, mem_core::RetentionTier::L3)])
+        .await
+        .unwrap();
+    assert_eq!(changed, 0);
+}
+
+/// `FC-04` 访问统计写回：只动访问字段，不推进版本、不改 `updated_at`
+#[tokio::test]
+async fn test_record_access_bumps_count_without_version_or_updated_at() {
+    let store = InMemoryHubStore::new();
+    let e = entry("acct/ns", "被检索命中的事实", Some("k"));
+    store.insert(&e).await.unwrap();
+    let at = e.updated_at + chrono::Duration::seconds(30);
+
+    store.record_access("acct/ns", &[e.id], at).await.unwrap();
+    let saved = store.get("acct/ns", e.id).await.unwrap();
+    assert_eq!(saved.spaced_access_count, 1);
+    assert_eq!(saved.last_accessed_at, Some(at));
+    assert_eq!(saved.version, e.version, "访问不是修订，版本不得推进");
+    assert_eq!(saved.updated_at, e.updated_at, "访问不得改 updated_at");
+
+    // `FC-04`：同一自然日内的重复命中不累加计数，只刷新时间
+    let later_same_day = at + chrono::Duration::minutes(30);
+    store
+        .record_access("acct/ns", &[e.id], later_same_day)
+        .await
+        .unwrap();
+    let same_day = store.get("acct/ns", e.id).await.unwrap();
+    assert_eq!(
+        same_day.spaced_access_count, 1,
+        "同一自然日多次命中只计 1 次"
+    );
+    assert_eq!(same_day.last_accessed_at, Some(later_same_day));
+
+    // 跨天后才是一次新的有效唤醒
+    let next_day = at + chrono::Duration::days(1);
+    store
+        .record_access("acct/ns", &[e.id], next_day)
+        .await
+        .unwrap();
+    let next_day_entry = store.get("acct/ns", e.id).await.unwrap();
+    assert_eq!(next_day_entry.spaced_access_count, 2, "跨天命中才累加计数");
+    assert_eq!(next_day_entry.last_accessed_at, Some(next_day));
+
+    // 空集合与不存在的 id 都是无害空操作
+    store.record_access("acct/ns", &[], at).await.unwrap();
+    store
+        .record_access("acct/ns", &[Uuid::new_v4()], at)
+        .await
+        .unwrap();
+}

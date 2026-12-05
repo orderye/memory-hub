@@ -137,6 +137,17 @@ pub struct AppConfig {
     pub eva_governance_mode: String,
     /// 是否启用 MCP Bootstrap Gate（未过 eva_bootstrap 前拦截写与动态工具创建）
     pub eva_bootstrap_gate: bool,
+    /// 原始记忆写入的凭证闸门（`BL-06` / `RD-06`）：
+    /// `off` | `log`（只告警不拦截，用于观察一个发布周期）| `enforce`（拒绝写入）
+    pub eva_write_gate: String,
+    /// 引导态有效期（秒）：超时后写操作要求重新 `eva_bootstrap`
+    pub eva_bootstrap_ttl_s: u64,
+    /// 是否启用独立评审 LLM（`AC-15`）：默认关闭，关闭时自治变更一律转人工
+    pub eva_reviewer_llm: bool,
+    /// 是否允许"仅参数块"的规程修订在自治模式下免评审自动生效（§7 D4 的 B 方案）
+    pub eva_param_only_autonomy: bool,
+    /// 分层刷新模式：`shadow`（只统计，不写库，默认）| `enforce`（真正写回）
+    pub eva_tiering_mode: String,
 
     // ===== 监听地址 =====
     pub mcp_bind: SocketAddr,
@@ -377,6 +388,11 @@ impl Default for AppConfig {
             context_cache_ttl_s: 60,
             eva_governance_mode: "strict_approval".to_string(),
             eva_bootstrap_gate: true,
+            eva_write_gate: "log".to_string(),
+            eva_bootstrap_ttl_s: 1800,
+            eva_reviewer_llm: false,
+            eva_param_only_autonomy: true,
+            eva_tiering_mode: "shadow".to_string(),
             mcp_bind: "0.0.0.0:3000".parse().unwrap(),
             auth_bind: "0.0.0.0:8080".parse().unwrap(),
             token_secret: "dev-only-insecure-secret".to_string(),
@@ -495,6 +511,12 @@ impl AppConfig {
         cfg.eva_governance_mode =
             var_or("HUB_EVA_GOVERNANCE_MODE", &cfg.eva_governance_mode).to_lowercase();
         cfg.eva_bootstrap_gate = parse_bool("HUB_EVA_BOOTSTRAP_GATE", cfg.eva_bootstrap_gate)?;
+        cfg.eva_write_gate = var_or("HUB_EVA_WRITE_GATE", &cfg.eva_write_gate).to_lowercase();
+        cfg.eva_bootstrap_ttl_s = parse_u64("HUB_EVA_BOOTSTRAP_TTL_S", cfg.eva_bootstrap_ttl_s)?;
+        cfg.eva_reviewer_llm = parse_bool("HUB_EVA_REVIEWER_LLM", cfg.eva_reviewer_llm)?;
+        cfg.eva_param_only_autonomy =
+            parse_bool("HUB_EVA_PARAM_ONLY_AUTONOMY", cfg.eva_param_only_autonomy)?;
+        cfg.eva_tiering_mode = var_or("HUB_EVA_TIERING_MODE", &cfg.eva_tiering_mode).to_lowercase();
 
         cfg.mcp_bind = parse_addr("HUB_MCP_BIND", "0.0.0.0:3000")?;
         cfg.auth_bind = parse_addr("AUTH_BIND", "0.0.0.0:8080")?;
@@ -701,6 +723,21 @@ impl AppConfig {
         }
         if !(0.0..=1.0).contains(&self.retrieval_min_score) {
             anyhow::bail!("HUB_RETRIEVAL_MIN_SCORE 必须落在 [0,1]");
+        }
+        if !matches!(self.eva_tiering_mode.as_str(), "shadow" | "enforce") {
+            anyhow::bail!(
+                "HUB_EVA_TIERING_MODE 只接受 shadow / enforce，当前 {}",
+                self.eva_tiering_mode
+            );
+        }
+        if self.eva_bootstrap_ttl_s == 0 || self.eva_bootstrap_ttl_s > 86_400 {
+            anyhow::bail!("HUB_EVA_BOOTSTRAP_TTL_S 必须在 1..=86400 之间");
+        }
+        if !matches!(self.eva_write_gate.as_str(), "off" | "log" | "enforce") {
+            anyhow::bail!(
+                "HUB_EVA_WRITE_GATE 只接受 off / log / enforce，当前 {}",
+                self.eva_write_gate
+            );
         }
         for (name, v) in &self.retrieval_scene_min_scores {
             if !(0.0..=1.0).contains(v) {

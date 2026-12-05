@@ -337,7 +337,8 @@ impl ToolDispatcher {
 
     /// 分发执行（默认使用 account_id:agent_id 作为会话键）
     pub async fn dispatch(&self, auth: &AuthCtx, name: &str, arguments: Value) -> ToolCallResult {
-        let session_key = format!("{}:{}", auth.account_id, auth.agent_id);
+        // 与 HTTP/stdio 路径同一推导（无头时退化为 account:agent）
+        let session_key = crate::transport::session_key_for(auth, None);
         self.dispatch_in_session(auth, &session_key, name, arguments)
             .await
     }

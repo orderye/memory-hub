@@ -1785,6 +1785,9 @@ pub struct MemoryFilter {
     pub tier_scope: Option<TierScope>,
     /// 是否包含已归档记忆（L3）
     pub include_archived: bool,
+    /// 最低来源可信度（`AC-05`）：只返回该等级及以上的记忆
+    /// （例如只信 `user_stated` 与 `tool_verified` 时排除 `model_inferred`）
+    pub min_provenance: Option<Provenance>,
 }
 
 /// 分页结果
@@ -1935,6 +1938,34 @@ pub struct ResolvedCollection {
 }
 
 // ===== 备份 =====
+
+/// 账户级 Eva 治理资产（v7 载荷的独立段）。
+///
+/// 这些数据不属于任何命名空间，所以不走 `RestoreSnapshot`：
+/// 它们挂在账户上（规程版本链、常态工具与版本、评审记录）。
+///
+/// **刻意不含 `governance_mode`**：治理模式是人类主权（`BL-08`），
+/// 恢复数据不得顺带改变它，否则"恢复一个旧备份"就能悄悄把账户切到自治模式。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EvaGovernanceBundle {
+    #[serde(default)]
+    pub charter_versions: Vec<EvaCharterVersion>,
+    #[serde(default)]
+    pub dynamic_tools: Vec<EvaDynamicTool>,
+    #[serde(default)]
+    pub tool_versions: Vec<EvaToolVersion>,
+    #[serde(default)]
+    pub tool_reviews: Vec<EvaToolReview>,
+}
+
+impl EvaGovernanceBundle {
+    pub fn is_empty(&self) -> bool {
+        self.charter_versions.is_empty()
+            && self.dynamic_tools.is_empty()
+            && self.tool_versions.is_empty()
+            && self.tool_reviews.is_empty()
+    }
+}
 
 /// 单一命名空间的完整恢复快照。
 #[derive(Debug, Clone, Default)]
@@ -2548,6 +2579,23 @@ impl Provenance {
             Provenance::ModelInferred,
         ]
     }
+
+    /// 可信度排序（数值越大越可信），用于 `AC-05` 的"不得静默升格"判定
+    ///
+    /// `tool_verified`（客观执行结果）> `user_stated`（用户明示）> `model_inferred`（推断）。
+    /// 推断内容被写成用户明示或实证，就是"幻觉自证"——正是 `AC-05` 要拦的东西。
+    pub fn rank(&self) -> u8 {
+        match self {
+            Provenance::ToolVerified => 2,
+            Provenance::UserStated => 1,
+            Provenance::ModelInferred => 0,
+        }
+    }
+
+    /// 新来源是否构成"升格"（推断内容被抬成更高可信度）
+    pub fn is_upgrade_from(&self, previous: Provenance) -> bool {
+        self.rank() > previous.rank()
+    }
 }
 
 /// 记忆温冷分层（`FC-07`）
@@ -2701,6 +2749,9 @@ impl CharterTarget {
 pub struct EvaGovernanceRecord {
     pub account_id: String,
     pub mode: EvaGovernanceMode,
+    /// 账户确认过的只读宪法指纹（`BL-13`）；`None` 表示升级前遗留记录
+    #[serde(default)]
+    pub constitution_sha256: Option<String>,
     pub initialized_by: String,
     pub initialized_at: DateTime<Utc>,
     pub updated_by: String,
@@ -2730,24 +2781,32 @@ pub struct EvaCharterVersion {
 #[serde(rename_all = "snake_case")]
 pub enum EvaApprovalStatus {
     Pending,
+    /// 已被某个处理者认领（CAS），防止同一审批被并发执行两次
+    Processing,
     Approved,
     Rejected,
+    /// 审批所基于的父版本已不是当前版本，自动作废
+    Superseded,
 }
 
 impl EvaApprovalStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             EvaApprovalStatus::Pending => "pending",
+            EvaApprovalStatus::Processing => "processing",
             EvaApprovalStatus::Approved => "approved",
             EvaApprovalStatus::Rejected => "rejected",
+            EvaApprovalStatus::Superseded => "superseded",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
             "pending" => Some(EvaApprovalStatus::Pending),
+            "processing" => Some(EvaApprovalStatus::Processing),
             "approved" => Some(EvaApprovalStatus::Approved),
             "rejected" => Some(EvaApprovalStatus::Rejected),
+            "superseded" => Some(EvaApprovalStatus::Superseded),
             _ => None,
         }
     }
@@ -2761,6 +2820,8 @@ pub enum EvaApprovalKind {
     StandingTool,
     MemoryBatch,
     RestoreReplace,
+    /// 常态工具的降级 / 下线 / 恢复（`BL-07`：谨慎模式必须人工批准）
+    ToolLifecycle,
 }
 
 impl EvaApprovalKind {
@@ -2770,6 +2831,7 @@ impl EvaApprovalKind {
             EvaApprovalKind::StandingTool => "standing_tool",
             EvaApprovalKind::MemoryBatch => "memory_batch",
             EvaApprovalKind::RestoreReplace => "restore_replace",
+            EvaApprovalKind::ToolLifecycle => "tool_lifecycle",
         }
     }
 
@@ -2779,6 +2841,7 @@ impl EvaApprovalKind {
             "standing_tool" => Some(EvaApprovalKind::StandingTool),
             "memory_batch" => Some(EvaApprovalKind::MemoryBatch),
             "restore_replace" => Some(EvaApprovalKind::RestoreReplace),
+            "tool_lifecycle" => Some(EvaApprovalKind::ToolLifecycle),
             _ => None,
         }
     }
@@ -2810,6 +2873,8 @@ pub struct EvaAuditLog {
     pub agent_id: String,
     pub client_info: Option<String>,
     pub tool_name: String,
+    /// 被调用工具的版本（基础工具为 None）
+    pub tool_version: Option<String>,
     pub status: String,
     pub duration_ms: i64,
     pub affected_ids: Option<serde_json::Value>,
@@ -2864,6 +2929,9 @@ pub struct EvaDynamicTool {
     pub account_id: String,
     pub name: String,
     pub active_version: String,
+    /// 上一个稳定版本（`BL-09`：支持一键回滚）
+    #[serde(default)]
+    pub previous_version: Option<String>,
     pub origin: String,
     pub status: StandingToolStatus,
     pub call_count: i64,

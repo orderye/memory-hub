@@ -12,6 +12,10 @@
 //! - 输出只接受 `{ "candidates": [...] }`，未知字段忽略、超量截断、非法条目丢弃；
 //! - 错误信息不回显会话正文；API Key 用 `secrecy::SecretString` 持有，不打印。
 
+pub mod reviewer;
+
+pub use reviewer::LlmCharterReviewer;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use common::{AppConfig, HubError, Result};

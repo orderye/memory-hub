@@ -2,7 +2,7 @@
 //!
 //! 作业以系统特权主体运行（不经过 AuthCtx），直接操作存储；
 //! 与 MCP 暴露的 `memory_backup_create` 走同一套快照格式与校验和算法
-//! （v6 载荷：条目、记忆版本、证据、关系、任务、经验、经验版本、任务经验、
+//! （v7 载荷：v6 全部实体 + 账户级治理资产段；
 //! 代码线程与修订记录），
 //! 定时快照可作为完整备份参与恢复与保留策略。
 
@@ -76,7 +76,7 @@ impl BackupJob {
         let namespaces = mem_core::GrantStore::list_namespace_infos(self.store.as_ref()).await?;
 
         for info in namespaces {
-            // v6 全实体快照：与 DefaultBackupService::create 同一载荷格式与校验和算法
+            // 全实体快照：与 DefaultBackupService::create 同一载荷格式与校验和算法
             // （system_snapshot 内部完成收集与落库）
             let record = DefaultBackupService::system_snapshot(
                 &self.store,
@@ -198,10 +198,10 @@ mod tests {
         assert!(report.pruned.is_empty());
     }
 
-    /// 定时备份必须是 v6 全实体载荷：含证据/关系/记忆版本等实体，
-    /// 校验和能通过 restore 的完整性验证，且账户侧可按 v6 恢复。
+    /// 定时备份必须是全实体载荷：含证据/关系/记忆版本等实体，
+    /// 校验和能通过 restore 的完整性验证，且账户侧可按当前版本恢复。
     #[tokio::test]
-    async fn test_scheduled_backup_is_v6_payload_and_restorable() {
+    async fn test_scheduled_backup_payload_is_restorable() {
         let account = BOOTSTRAP_ACCOUNT_ID;
         // 服务层视角的可见名；worker 落库用内部键
         let visible_ns = "ns";
@@ -322,14 +322,23 @@ mod tests {
         assert_eq!(report.created.len(), 1);
         let (backup_id, _) = report.created[0];
 
-        // 1) 载荷版本必须为 v6（含记忆版本与经验版本历史）
+        // 1) 载荷版本必须为当前版本（v7：v6 全部实体 + 账户级 Eva 治理资产段）
         let record = mem_core::BackupStore::get_backup(store.as_ref(), backup_id)
             .await
             .unwrap();
         assert_eq!(
             record.payload["version"],
-            serde_json::json!(6),
-            "定时快照必须是 v6 载荷"
+            serde_json::json!(7),
+            "定时快照必须是当前载荷版本"
+        );
+        // 定时快照是单命名空间的，不带账户级治理资产
+        let eva_segment = &record.payload["eva_governance"];
+        assert!(
+            eva_segment.is_null()
+                || eva_segment["charter_versions"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty),
+            "单命名空间定时快照不应携带账户级治理资产"
         );
 
         // 2) 全实体在载荷中

@@ -18,7 +18,7 @@ use mem_core::{
     matches_tag_filter, passes_validity_filter, recency_score, recency_tau_days_for,
     retrieval_reference_time, scene_preference_score, validity_filter_time, Clock, Embedder,
     MemoryEntry, MemoryFilter, MemoryScene, MemoryStatus, MemoryStore, PoolLexical, Retriever,
-    SceneMode, Scored, SearchQuery, SystemClock, SCENE_PREFER_BONUS,
+    SceneMode, Scored, SearchQuery, SystemClock, TierScope, SCENE_PREFER_BONUS,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -185,8 +185,14 @@ impl HybridRetriever {
             tags: q.tags.clone(),
             scene: self.scene_pushdown(q),
             layer: q.layer,
+            // 首跳分层下推（`AC-06`/`FC-08`）：默认只扫 L0+L1。
+            // 此前只在 `mem-core` 召回 top-k 之后 `rows.retain` 筛层，
+            // 冷层条目会先占满候选池，热温层候选被净损失。
+            tier_scope: Some(q.tier_scope.unwrap_or(TierScope::HotWarm)),
             // 时间有效性过滤下推到存储层（与打分路径同一语义）
             valid_at: validity_filter_time(q.valid_at, q.include_superseded, self.clock.now()),
+            // `AC-05`：来源可信度过滤同样下推，避免召回后再筛
+            min_provenance: q.min_provenance,
             ..Default::default()
         }
     }

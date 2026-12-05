@@ -139,6 +139,42 @@ impl mem_core::MemoryStore for InMemoryHubStore {
         Ok(())
     }
 
+    /// 批量刷新分层（`FC-09`）：只动 `retention_tier`，不碰内容/版本/更新时间
+    async fn update_retention_tiers(
+        &self,
+        namespace: &str,
+        updates: &[(Uuid, mem_core::RetentionTier)],
+    ) -> Result<usize> {
+        let mut w = self.items.write().unwrap();
+        let mut changed = 0usize;
+        for (id, tier) in updates {
+            if let Some(entry) = w.get_mut(&(namespace.to_string(), *id)) {
+                if entry.retention_tier != *tier {
+                    entry.retention_tier = *tier;
+                    changed += 1;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
+    /// 访问统计写回（`FC-04`）：与 PostgreSQL 侧同一语义，只动访问字段。
+    ///
+    /// 同一自然日内重复命中只刷新 `last_accessed_at`，不再递增
+    /// `spaced_access_count`（跨天有效唤醒才计入间隔重复）。
+    async fn record_access(&self, namespace: &str, ids: &[Uuid], at: DateTime<Utc>) -> Result<()> {
+        let mut w = self.items.write().unwrap();
+        for id in ids {
+            if let Some(entry) = w.get_mut(&(namespace.to_string(), *id)) {
+                if mem_core::eva::access_counts_as_new_day(entry.last_accessed_at, at) {
+                    entry.spaced_access_count = entry.spaced_access_count.saturating_add(1);
+                }
+                entry.last_accessed_at = Some(at);
+            }
+        }
+        Ok(())
+    }
+
     async fn list(&self, filter: &MemoryFilter) -> Result<Vec<MemoryEntry>> {
         // 查询词元只切一次；每条文档的词元也只算一次（此前 filter 与排序各算一遍，
         // 且每次都重新切查询词，大语料下是主要开销）

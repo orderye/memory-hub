@@ -134,6 +134,9 @@ impl ToolDispatcher {
             include_superseded: bool,
             #[serde(default)]
             tier_scope: Option<mem_core::domain::TierScope>,
+            /// `AC-05`：最低来源可信度（例如 `user_stated` 排除纯推断内容）
+            #[serde(default)]
+            min_provenance: Option<mem_core::Provenance>,
         }
         fn default_top_k() -> usize {
             10
@@ -192,6 +195,7 @@ impl ToolDispatcher {
                 valid_at: req.valid_at,
                 include_superseded: req.include_superseded,
                 tier_scope: req.tier_scope,
+                min_provenance: req.min_provenance,
             };
             match self.memory.search(auth, q).await {
                 Ok(results) => {
@@ -291,6 +295,18 @@ impl ToolDispatcher {
             "reason": if no_reliable_match {
                 "没有达到最小可信分的候选：本次检索未找到可靠匹配，\
                  请勿据此编造事实（可放宽 min_score 或调整查询后重试）"
+            } else {
+                ""
+            },
+            // `FC-08` 第二跳提示：结果为空且本次只扫了热温层时，明确告诉调用方
+            // "可能是冷层有东西"，而不是让模型以为库里没有
+            "cold_tier_hint": if no_reliable_match
+                && req.tier_scope.unwrap_or(mem_core::TierScope::HotWarm)
+                    == mem_core::TierScope::HotWarm
+                && !req.include_archived
+            {
+                "本次仅扫描 L0+L1（热/温层）。若确信历史上有相关记忆，\
+                 可用 tier_scope=\"all_active\" 穿透 L2 冷层，或 include_archived=true 查归档"
             } else {
                 ""
             },

@@ -562,12 +562,14 @@
         "properties": {
           "action": {
             "default": "govern",
-            "description": "govern=评审准入；deprecate/suspend/retire=生命周期退场",
+            "description": "govern=评审准入；deprecate/retire=按治理模式退场（谨慎模式进审批）；suspend=立即熔断并生成待确认审批；resume=从 suspended/deprecated 恢复；rollback=回滚到上一稳定版本",
             "enum": [
               "govern",
               "deprecate",
               "suspend",
-              "retire"
+              "retire",
+              "resume",
+              "rollback"
             ],
             "type": "string"
           },
@@ -1949,6 +1951,15 @@
               "knowledge",
               "schema",
               "intention"
+            ],
+            "type": "string"
+          },
+          "min_provenance": {
+            "description": "最低来源可信度（AC-05）：trust 排序为 tool_verified > user_stated > model_inferred；传 user_stated 可排除纯推断内容",
+            "enum": [
+              "user_stated",
+              "tool_verified",
+              "model_inferred"
             ],
             "type": "string"
           },

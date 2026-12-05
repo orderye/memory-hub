@@ -80,8 +80,8 @@ async fn test_backup_create_and_restore_dry_run() {
     assert_eq!(report.unchanged, 2);
     assert_eq!(
         backup.payload["version"],
-        serde_json::json!(6),
-        "complete backups must use v6 to cover memory version history"
+        serde_json::json!(7),
+        "complete backups must use v7 to cover memory versions + Eva governance"
     );
     assert!(backup.payload.get("memory_versions").is_some());
 
@@ -1158,18 +1158,20 @@ async fn test_restore_checks_acl_for_namespaces_derived_only_from_relations() {
         "coding_revisions": [],
     });
     let parsed_relations: Vec<MemoryRelation> = serde_json::from_value(relations).unwrap();
-    relation_only.checksum = DefaultBackupService::checksum_v6(
-        &[],
-        &[],
-        &[],
-        &parsed_relations,
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-    );
+    // 载荷声明的是当前版本（v7），校验和必须用同一算法
+    relation_only.checksum = DefaultBackupService::checksum_v7(&SnapshotAssets {
+        entries: &[],
+        memory_versions: &[],
+        evidences: &[],
+        relations: &parsed_relations,
+        tasks: &[],
+        experiences: &[],
+        experience_versions: &[],
+        task_experiences: &[],
+        coding_threads: &[],
+        coding_revisions: &[],
+        eva: &crate::domain::EvaGovernanceBundle::default(),
+    });
     store.save_backup(&relation_only).await.unwrap();
 
     // 同账户、有 admin scope、但对该 namespace 无写授权的 agent
@@ -2197,6 +2199,9 @@ async fn test_restore_counts_partial_failures_and_continues() {
         ) -> Result<Option<crate::domain::EvaGovernanceRecord>> {
             self.inner.get_governance_mode(account_id).await
         }
+        async fn list_governance_accounts(&self) -> Result<Vec<String>> {
+            self.inner.list_governance_accounts().await
+        }
         async fn upsert_governance_mode(
             &self,
             record: &crate::domain::EvaGovernanceRecord,
@@ -2254,11 +2259,23 @@ async fn test_restore_counts_partial_failures_and_continues() {
         ) -> Result<Vec<crate::domain::EvaPendingApproval>> {
             self.inner.list_pending_approvals(account_id, status).await
         }
-        async fn update_pending_approval(
+        async fn claim_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+            self.inner.claim_pending_approval(account_id, id).await
+        }
+        async fn release_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+            self.inner.release_pending_approval(account_id, id).await
+        }
+        async fn finalize_pending_approval(
             &self,
-            approval: &crate::domain::EvaPendingApproval,
-        ) -> Result<()> {
-            self.inner.update_pending_approval(approval).await
+            account_id: &str,
+            id: uuid::Uuid,
+            status: crate::domain::EvaApprovalStatus,
+            resolver: &str,
+            note: &str,
+        ) -> Result<bool> {
+            self.inner
+                .finalize_pending_approval(account_id, id, status, resolver, note)
+                .await
         }
         async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {
             self.inner.insert_audit_log(log).await
@@ -2923,6 +2940,7 @@ fn assert_embedder_object() {
 /// 恢复时必须只按载荷声明的版本校验，不能让旧校验和“恰好”匹配新算法。
 #[test]
 fn payload_version_dispatch_uses_only_declared_version() {
+    let eva = crate::domain::EvaGovernanceBundle::default();
     let assets = SnapshotAssets {
         entries: &[],
         memory_versions: &[],
@@ -2934,18 +2952,65 @@ fn payload_version_dispatch_uses_only_declared_version() {
         task_experiences: &[],
         coding_threads: &[],
         coding_revisions: &[],
+        eva: &eva,
     };
     let v1 = DefaultBackupService::checksum_v1(&[]);
     let v6 = DefaultBackupService::checksum_v6(&[], &[], &[], &[], &[], &[], &[], &[], &[], &[]);
+    let v7 = DefaultBackupService::checksum_v7(&assets);
     assert_ne!(v1, v6, "v1/v6 对同一空载荷应产生不同校验和");
+    assert_ne!(v6, v7, "v7 必须把治理资产计入校验和");
 
     assert!(PayloadVersion::V1.checksum_matches(&assets, &v1));
     assert!(!PayloadVersion::V1.checksum_matches(&assets, &v6));
     assert!(PayloadVersion::V6.checksum_matches(&assets, &v6));
     assert!(!PayloadVersion::V6.checksum_matches(&assets, &v1));
+    assert!(PayloadVersion::V7.checksum_matches(&assets, &v7));
+    assert!(!PayloadVersion::V7.checksum_matches(&assets, &v6));
 }
 
-/// 版本号只接受当前支持的 1..=6；未知版本必须 fail closed。
+/// `v7`：治理资产不同 → 校验和不同（否则改治理数据不会被发现）
+#[test]
+fn v7_checksum_covers_governance_assets() {
+    let empty = crate::domain::EvaGovernanceBundle::default();
+    let mut with_tool = crate::domain::EvaGovernanceBundle::default();
+    with_tool.dynamic_tools.push(crate::domain::EvaDynamicTool {
+        id: uuid::Uuid::new_v4(),
+        account_id: "acct".into(),
+        name: "demo_tool".into(),
+        active_version: "1.0.0".into(),
+        previous_version: None,
+        origin: "eva_standing".into(),
+        status: crate::domain::StandingToolStatus::Active,
+        call_count: 0,
+        fail_count: 0,
+        last_called_at: None,
+        created_by: "agent".into(),
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    });
+    let assets = |eva: &'static crate::domain::EvaGovernanceBundle| SnapshotAssets {
+        entries: &[],
+        memory_versions: &[],
+        evidences: &[],
+        relations: &[],
+        tasks: &[],
+        experiences: &[],
+        experience_versions: &[],
+        task_experiences: &[],
+        coding_threads: &[],
+        coding_revisions: &[],
+        eva,
+    };
+    let a = Box::leak(Box::new(empty));
+    let b = Box::leak(Box::new(with_tool));
+    assert_ne!(
+        DefaultBackupService::checksum_v7(&assets(a)),
+        DefaultBackupService::checksum_v7(&assets(b)),
+        "治理资产变化必须反映在校验和里"
+    );
+}
+
+/// 版本号只接受当前支持的 1..=7；未知版本必须 fail closed。
 #[test]
 fn payload_version_from_raw_rejects_unknown_versions() {
     assert_eq!(PayloadVersion::from_raw(1), Some(PayloadVersion::V1));
@@ -2954,7 +3019,173 @@ fn payload_version_from_raw_rejects_unknown_versions() {
     assert_eq!(PayloadVersion::from_raw(4), Some(PayloadVersion::V4));
     assert_eq!(PayloadVersion::from_raw(5), Some(PayloadVersion::V5));
     assert_eq!(PayloadVersion::from_raw(6), Some(PayloadVersion::V6));
+    assert_eq!(PayloadVersion::from_raw(7), Some(PayloadVersion::V7));
     assert_eq!(PayloadVersion::from_raw(0), None);
-    assert_eq!(PayloadVersion::from_raw(7), None);
+    assert_eq!(PayloadVersion::from_raw(8), None);
     assert_eq!(PayloadVersion::from_raw(u64::MAX), None);
+}
+
+/// `v7`：全量快照必须携带账户级治理资产，且恢复**不改治理模式**
+/// （`BL-08`：治理模式是人类主权，恢复数据不得顺带切换它）。
+#[tokio::test]
+async fn test_v7_full_backup_carries_governance_without_touching_mode() {
+    let (svc, store) = setup();
+    let a = admin("agent-a");
+    let acct = a.account_id.to_string();
+
+    store
+        .ensure_namespace(&scoped_ns("ns"), &"agent-a".to_string())
+        .await
+        .unwrap();
+    store
+        .grant(&NamespaceGrantRecord {
+            namespace: scoped_ns("ns"),
+            agent_id: "agent-a".to_string(),
+            can_read: true,
+            can_write: true,
+            granted_by: "agent-a".to_string(),
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    let entry = MemoryEntry {
+        id: Uuid::new_v4(),
+        namespace: scoped_ns("ns"),
+        key: None,
+        kind: MemoryKind::Fact,
+        content: "v7 载荷测试".into(),
+        tags: vec![],
+        metadata: serde_json::json!({}),
+        embedding: None,
+        embedding_model: None,
+        source_agent: "agent-a".into(),
+        confidence: 1.0,
+        status: MemoryStatus::Active,
+        version: 1,
+        expires_at: None,
+        merged_into: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        scene: None,
+        layer: None,
+        valid_from: None,
+        valid_until: None,
+        occurred_at: None,
+        provenance: Provenance::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: RetentionTier::L1,
+    };
+    store.insert(&entry).await.unwrap();
+
+    // 预置治理资产：一条受控规程版本 + 一个常态工具
+    use crate::infra::EvaStore;
+    store
+        .insert_charter_version(&crate::domain::EvaCharterVersion {
+            id: Uuid::new_v4(),
+            account_id: acct.clone(),
+            target: CharterTarget::Agent,
+            version: 1,
+            content: crate::eva::charter::SEED_AGENT_MD.to_string(),
+            sha256: crate::eva::charter::sha256_hex(crate::eva::charter::SEED_AGENT_MD),
+            policy_yaml: None,
+            reason: "seed".into(),
+            status: "active".into(),
+            parent_version_id: None,
+            created_by: "agent-a".into(),
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_dynamic_tool(&crate::domain::EvaDynamicTool {
+            id: Uuid::new_v4(),
+            account_id: acct.clone(),
+            name: "v7_tool".into(),
+            active_version: "1.0.0".into(),
+            previous_version: None,
+            origin: "eva_standing".into(),
+            status: crate::domain::StandingToolStatus::Active,
+            call_count: 3,
+            fail_count: 0,
+            last_called_at: None,
+            created_by: "agent-a".into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    // 治理模式：人类已选 delegated_autonomy
+    store
+        .upsert_governance_mode(&crate::domain::EvaGovernanceRecord {
+            account_id: acct.clone(),
+            mode: crate::domain::EvaGovernanceMode::DelegatedAutonomy,
+            constitution_sha256: None,
+            initialized_by: "human".into(),
+            initialized_at: chrono::Utc::now(),
+            updated_by: "human".into(),
+            updated_at: chrono::Utc::now(),
+            reason: "人工授权".into(),
+        })
+        .await
+        .unwrap();
+
+    // 全量快照
+    let record = svc
+        .create(
+            &a,
+            BackupCreateRequest {
+                namespace: "*".into(),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.payload["version"], serde_json::json!(7));
+    let eva = &record.payload["eva_governance"];
+    assert_eq!(
+        eva["charter_versions"].as_array().map(Vec::len),
+        Some(1),
+        "全量快照必须带规程版本"
+    );
+    assert_eq!(eva["dynamic_tools"].as_array().map(Vec::len), Some(1));
+    assert!(
+        eva.get("governance_mode").is_none(),
+        "治理模式不得进入快照（BL-08 人类主权）"
+    );
+
+    // 恢复：治理模式必须保持 delegated_autonomy（不因恢复被改回默认）
+    svc.restore(
+        &a,
+        RestoreRequest {
+            backup_id: record.id,
+            mode: RestoreMode::Merge,
+        },
+    )
+    .await
+    .unwrap();
+    let mode = store.get_governance_mode(&acct).await.unwrap().unwrap();
+    assert_eq!(
+        mode.mode,
+        crate::domain::EvaGovernanceMode::DelegatedAutonomy,
+        "恢复不得改变治理模式"
+    );
+
+    // 单命名空间快照不带治理资产
+    let single = svc
+        .create(
+            &a,
+            BackupCreateRequest {
+                namespace: "ns".into(),
+                note: None,
+            },
+        )
+        .await
+        .unwrap();
+    let eva_single = &single.payload["eva_governance"];
+    assert!(
+        eva_single["charter_versions"].as_array().map(Vec::len) == Some(0) || eva_single.is_null(),
+        "单命名空间快照不该带账户级治理资产"
+    );
 }

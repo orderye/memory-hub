@@ -15,6 +15,8 @@ struct TestStore {
     list_delay: Option<Duration>,
     /// 记录每次 list 调用的 text_contains 过滤条件（None 即兜底列表召回）
     list_filters: std::sync::Mutex<Vec<Option<String>>>,
+    /// 记录每次 list 调用的分层范围（`FC-08` 下推的证据）
+    tier_filters: std::sync::Mutex<Vec<Option<TierScope>>>,
 }
 
 impl TestStore {
@@ -59,6 +61,7 @@ impl MemoryStore for TestStore {
             .lock()
             .unwrap()
             .push(filter.text_contains.clone());
+        self.tier_filters.lock().unwrap().push(filter.tier_scope);
         if let Some(delay) = self.list_delay {
             tokio::time::sleep(delay).await;
         }
@@ -471,6 +474,45 @@ async fn test_empty_query_falls_back_to_list() {
     let r = retriever(store);
     let res = r.search(&auth(), &query("ns", "  ")).await.unwrap();
     assert_eq!(res.len(), 2);
+}
+
+/// `AC-06`/`FC-08`：分层范围必须下推到存储层（默认 `HotWarm`），
+/// 而不是召回 top-k 之后再在服务层筛层——否则冷层条目先占满候选池，
+/// 热温层候选被净损失，首跳语义变成"先全库再筛"。
+#[tokio::test]
+async fn test_tier_scope_is_pushed_down_to_store() {
+    let store = Arc::new(TestStore::default());
+    store.add(entry("ns", "咖啡记忆"), None);
+
+    let r = retriever(store.clone());
+    r.search(&auth(), &query("ns", "咖啡")).await.unwrap();
+    assert!(
+        !store.tier_filters.lock().unwrap().is_empty(),
+        "兜底/关键词路都必须带分层范围"
+    );
+    assert!(
+        store
+            .tier_filters
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|t| *t == Some(TierScope::HotWarm)),
+        "默认请求必须把 HotWarm 下推到存储层"
+    );
+
+    store.tier_filters.lock().unwrap().clear();
+    let mut q = query("ns", "咖啡");
+    q.tier_scope = Some(TierScope::AllActive);
+    r.search(&auth(), &q).await.unwrap();
+    assert!(
+        store
+            .tier_filters
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|t| *t == Some(TierScope::AllActive)),
+        "all_active 必须原样下推（显式穿透冷层）"
+    );
 }
 
 #[tokio::test]

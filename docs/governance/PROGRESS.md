@@ -279,6 +279,25 @@
 - 结论：文档章节顺序会得到右上元素（鉴权写在服务之后）；P1–P5 通过“注册/装饰”接入，
   不再把核心矩阵推向右上耦合。
 
+### 公理设计处置：五处空白与一个环候选（✅）
+
+**改了什么**（分析见 `docs/architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md` §11）
+- `memory_restore(replace)` 人工确认（`BL-08`）：MCP 侧只排队并返回 `approval_id`，
+  人工在控制台批准后由控制台执行；控制台批准 `restore_replace` 即执行恢复。
+- `FC-04` 访问统计写回：新增 `MemoryStore::record_access`（PG / 内存 / `AccountScopedStore` / `TestHubStore`
+  四处实现），检索命中后写 `last_accessed_at` 与 `spaced_access_count`，不动版本与 `updated_at`；
+  `检索 → 访问事实 → 分层` 成单向，`分层刷新 ↔ 检索访问统计` 的环消失。
+- 首跳分层下推（`AC-06`/`FC-08`）：`MemoryFilter.tier_scope` 从死字段变成 SQL/内存谓词，
+  召回前筛 L0+L1，而不是 `rows.retain` 在 top-k 之后筛层。
+- 章程修订评审（`AC-15`/`AC-16`）：自治模式不再以 `has_reviewer_llm` 代替评审结论；
+  `CharterReviewer::review_charter_revision` 默认只给 `NOT_EVALUATED`，红线未全 PASS 转人工、任一 FAIL 驳回。
+- 12 项评审逐项出现：机器判不了的 7 项标 `NOT_EVALUATED`，红线判定改为"全 PASS 才算过、缺项转人工"。
+- `AC-04`（批量归档快照）**降级为约定**：仓内没有批量软归档入口，阈值检查无对象可挂。
+
+**验证**
+- `cargo check --workspace --tests`、`cargo test --workspace --lib`、`cargo fmt --check` 全绿。
+- **未跑** PostgreSQL 集成测试：SQL 侧两处改动（`record_access` 的 UPDATE、`retention_tier` 谓词）只到编译层。
+
 ### 恢复校验版本分派（ADR-018）（✅）
 
 **改了什么**
@@ -310,3 +329,132 @@
 |---|---|---|
 | 运行时 `AssetRegistry` | 当前用 `RestoreSnapshot` + `load_assets` 做编译期登记 | 若需要动态资产类型，再评估 `trait AssetCodec` 注册表 |
 | 原始 `memory_put` 是否接凭证闸门 | 仅认知候选/经验/代码 diff 三条路径拦截 | 需产品确认（见 TASK_POOL §四） |
+
+### Eva 重构升级 Stage 0–1：宪法兑现（✅，2026-12-05）
+
+**改了什么**（方案见 `docs/architecture/EVA-REFACTOR-UPGRADE-PLAN.md`）
+
+- **条款对账门禁**：新增 `crates/mem-core/tests/eva_clause_ledger.rs`，从五份核心文件抽取全部 66 条条款，
+  与 Rust 表逐条比对；`MachineChecked` 还要求声明的测试函数真实存在。加条款必须同时回答“谁来检查”。
+- **访问统计**：`FC-04` 同日只计一次（PG 按 UTC 日期比较，内存与检索返回同一判定），
+  新增 `eva::forgetting::access_counts_as_new_day`。
+- **原始写入闸门**：`memory_put` / `memory_update` 接入 `credential + redaction`，
+  三态开关 `HUB_EVA_WRITE_GATE=off|log|enforce`（默认 `log`，观察一个发布周期后切 `enforce`）。
+- **规程与报告脱敏**：规程修订正文拒绝真实凭证；`eva_charter_get` 外发前过 `redact`；
+  12 项评审报告落盘前脱敏。
+- **控制面不可编排**：新增 `ToolClass` / `is_control_plane_tool` / `orchestratable_tool_names`；
+  `eva_*`、`memory_grant/revoke`、集合、备份恢复默认拒绝进入 DAG。
+- **传递闭包校验**：`validate_call_graph` 在账户调用图上查环并累计深度/写次数（A→B→A 现在会被拒）；
+  步骤改用 `deny_unknown_fields`，写错字段不再静默变成空操作；干跑改为 `ExecMode::DryRun`（写步骤不执行）。
+- **治理态并发防线**：迁移 027（版本唯一约束、每 target 单 active、`tool_lifecycle`、
+  `processing/superseded`）；审批改为 CAS 认领 + 终结，父版本被替换时审批自动 `superseded`；
+  `replace` 改为“认领 → 执行恢复 → 终结”，失败退回 `pending` 可重试。
+- **工具生命周期按治理收口**：谨慎模式下 `deprecate/retire/resume` 入审批，
+  `suspend` 立即熔断并生成待确认审批；补 `resume` 动作与审计。
+- **分层刷新窄列批量**：新增 `MemoryStore::update_retention_tiers`，只写 `retention_tier`，
+  不再整行 `save()` 覆盖并发修订。
+
+**验证**
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- `cargo test --workspace` 全绿（28 个测试程序，含新门禁）；`tool_schema_contract` 黄金快照已随
+  `resume` 动作刷新。
+- **未跑**：PostgreSQL 集成测试（本机无 PG）；迁移 027 的 SQL 只到切分器与编译层。
+- 新增开关 `HUB_EVA_WRITE_GATE` 已登记 `.env.example`，`env_example_contract` 通过。
+
+### Eva 重构升级 Stage 2：动态工具可用（✅，2026-12-05）
+
+**改了什么**
+- `tools/list` 动态化：按账户返回 active 常态工具、按会话返回存活临时工具；`cacheScope` 由 `shared` 改 `private`
+  （`ttlMs` 60s）。`handle_tools_list_with` 与静态 `handle_tools_list()` 共存，未认证调用仍只看到静态契约。
+- 会话态：`BootstrapSessions`（TTL `HUB_EVA_BOOTSTRAP_TTL_S`，默认 1800s）替代只增不删的 `HashSet`；
+  `eva_charter_update` 生效后清空全部引导态；临时工具注册表加 4096 会话上限与全局清扫。
+- 模板与入参：`resolve_template` 缺失引用显式报错、支持内嵌插值与 `|default:`；
+  新增最小 JSON Schema 校验器（类型/必填/枚举/长度/数值/数组/`additionalProperties`），执行前校验 `input_schema`。
+- 治理：审计新增 `tool_version`（迁移 028）；常态工具 `previous_version` + `rollback` 动作；
+  语义版本必须递增；AC-08 调用序列重叠检查；AC-11 转正提示。
+- 宪法：`BASELINE_SHA256_PIN` / `ANTI_CORRUPTION_SHA256_PIN` 人工确认指纹；
+  `eva_governance_modes.constitution_sha256` 记录账户确认版本，变更后 `eva_bootstrap` 返回
+  `requires_reacknowledge` 且引导态不生效；控制台加"确认当前宪法"入口；`prompts/list` 暴露 `eva_system_prompt`。
+- 失败显式：`eva_tool_list` / 工具执行 / 工作业策略解析 / 控制台审批加载不再吞存储错误；
+  `EvaService::from_config` 统一装配。
+
+**验证**
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- `cargo test --workspace` 全绿；`tool_schema_contract`（`rollback` 已刷新）、`env_example_contract`、`eval_bench` 通过。
+- **未跑**：PostgreSQL 集成测试（本机无 PG）；迁移 028 只到切分器与编译层。
+
+**已知余项**
+- `AC-14` 的 `affected_ids` 仍未采集（版本/耗时/状态已补）。
+- `tools/list_changed` 推送未实现（HTTP 无长连接；清单在每次 `tools/list` 时已动态生成）。
+- Stage 2.1（引擎物理迁移）推迟到 Stage 3 与评审器一起做。
+
+### Eva 重构升级 Stage 3：评审闭环（✅，2026-12-05）
+
+**改了什么**
+- 确定性评审从 5 项扩到 9 项（`DeterministicFacts`）：新增"只编排数据面即可逆"、
+  "引擎语义保证 Fail Closed"、"调用序列不重叠"、"检索显式分层路由"；只剩 10/11/12 三个主观项需要人/LLM。
+- `merge_review_items`：**机器结论优先**——LLM 对机器已判项的不同意见只作为附注，不能改判。
+- `crates/llm/src/reviewer.rs`：`LlmCharterReviewer` 独立上下文评审；只接受 `item_id` 10–12 的
+  `PASS/FAIL`；非 JSON、越权 id、缺项、超时、HTTP 失败全部落成 `NOT_EVALUATED`（fail closed）。
+- 生产装配：`HUB_EVA_REVIEWER_LLM` 开启时才注入评审器；缺 `HUB_LLM_ENDPOINT`/`HUB_LLM_MODEL` 直接启动失败。
+- 自治口径（§7 D4 B）：`is_parameter_block_only_change` 判定"只有 YAML 参数块变化"时免 LLM 评审自动生效；
+  正文变化一律转人工。开关 `HUB_EVA_PARAM_ONLY_AUTONOMY`（默认 true）。
+- 回滚防弱化：`validate_rollback_target` 用**当前**门禁重校验历史版本，低标历史版本回滚会被拒。
+- 控制台：审批展开显示行级 diff、12 项评审表、未评审红线高亮；`eva_tool_list` 返回最近 3 次评审记录。
+- 引擎归位：`mem-core/src/eva/engine.rs`（`run` / `StepRunner` / `ToolClass` / `ExecMode`），
+  MCP 层只剩 scope 校验与分发，评审器与控制台复用同一套执行语义。
+
+**验证**
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 干净。
+- `cargo test --workspace` 全绿（mem-core 167 lib、mcp 114 lib、llm 9 lib）。
+- `eva_clause_ledger`（AC-15/AC-16 已转机器检查）、`tool_schema_contract`、`env_example_contract` 通过。
+- **未跑**：PostgreSQL 集成测试（本机无 PG）。
+
+**仍待处理**
+- `AC-14` 的 `affected_ids` 未采集（版本/耗时/状态已补）。
+- 真实 LLM 评审只有单元级测试（JSON 解析/越权/缺项）；没有跑真实端点的 wiremock 集成。
+
+### Eva 重构升级 Stage 4：遗忘曲线校准（✅，2026-12-05）
+
+**改了什么**
+- 访问事实异步写回：新增 `mem_core::access_telemetry`（有界队列 4096 + 后台批处理按
+  `namespace+时刻` 合并）；检索热路径只投递，队列满显式告警并丢弃（不阻塞检索）。
+- 保持强度补全：活跃 Intention 常驻 L0（此前按 Episode 级 τ 几天就沉出首跳池）；
+  `FC-11` 增加 τ / α / 倍数**上限**（防"永不遗忘"）；分层作业账户枚举改读
+  `eva_governance_modes`，不再靠拆命名空间前缀（命名空间允许含 `/`，误判会串账户）。
+- 灰度：`HUB_EVA_TIERING_MODE=shadow|enforce`（默认 shadow，只统计"将会怎么变"不写库）。
+- 检索提示：首跳无结果且只扫 L0+L1 时返回 `cold_tier_hint`，明确告知可用 `tier_scope=all_active`。
+- `AC-05` 落地：`Provenance::rank` / `is_upgrade_from`；upsert 拒绝把 `model_inferred`
+  静默升格为 `user_stated`/`tool_verified`；`min_provenance` 过滤下推到 PG / 内存 / 检索器。
+- `eval_bench` 新增分层门禁 `test_tier_routing_gate`（原语料全是 L1、`tier_scope: None`，测不到分层回归）。
+
+**验证**
+- `cargo fmt -- --check`、`cargo clippy --workspace --all-targets -D warnings` 干净。
+- `cargo test --workspace` 全绿；`tool_schema_contract`（`min_provenance` 已刷新）、
+  `env_example_contract`、`eval_bench`（含新分层门禁）通过。
+- **未跑**：PostgreSQL 集成测试（本机无 PG）。
+
+**仍待处理**
+- `FC-06` 的"正面采纳计入访问"（`memory_context_feedback(used=true)`）尚未接入统计——已在对账表标 Convention。
+- `AC-14` 的 `affected_ids` 未采集。
+
+### Eva 重构升级 Stage 5：备份与可移植（✅，2026-12-05）
+
+**改了什么**
+- 载荷 **v7**：新增 `EvaGovernanceBundle` 独立段（规程版本链 / 常态工具 / 工具版本 / 评审记录）、
+  `checksum_v7`（v6 全部资产 + 治理段）、`PayloadVersion::V7`。
+- **只有全量快照（`namespace="*"`）携带治理资产**：单命名空间快照恢复不该改动账户级规程与工具注册表。
+- **治理模式刻意不入快照**：`EvaGovernanceBundle` 没有该字段。恢复一个旧备份
+  不应把账户从 `strict_approval` 悄悄切回 `delegated_autonomy`（`BL-08` 人类主权）。
+- 恢复只补缺失项：已有同名版本/工具时跳过——恢复旧备份不该回退已前进的治理进度。
+- 《脱敏》`custom_rules` 在有消费者前拒绝非空（`RD-09`），避免"配了但实际不生效"。
+
+**验证**
+- `cargo fmt -- --check`、`cargo clippy --workspace --all-targets -D warnings` 干净。
+- `cargo test` 覆盖受影响 crate 全绿：mem-core 176 lib + 备份 v7 端到端、worker 32、mcp 114。
+- `eva_clause_ledger`（RD-09 转机器检查）、`tool_schema_contract`、`env_example_contract` 通过。
+- **未跑**：PostgreSQL 集成测试（本机无 PG）。
+
+**升级注意**
+- v7 是**不兼容唤醒**：旧二进制（≤ v6）无法读取新快照。降级前必须先在新版本下完成恢复，
+  或保留新二进制。已写入 `docs/backup-restore.md`。

@@ -382,6 +382,53 @@ async fn test_update_and_delete_flow() {
 }
 
 #[tokio::test]
+async fn test_restore_replace_requires_human_confirmation() {
+    // `BL-08`：`replace` 必须人工确认，两种治理模式都一样。
+    // 回归：此前 MCP 直接执行 replace，Agent 可自证自批地重写整个命名空间。
+    let (d, auth) = harness();
+    d.dispatch(
+        &auth,
+        "memory_put",
+        arg(json!({ "namespace": "ns", "kind": "fact", "content": "关键配置 A" })),
+    )
+    .await;
+    let backup = d
+        .dispatch(
+            &auth,
+            "memory_backup_create",
+            arg(json!({ "namespace": "ns", "note": "变更前" })),
+        )
+        .await;
+    let backup_id = backup.structured_content.unwrap()["backup"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let res = d
+        .dispatch(
+            &auth,
+            "memory_restore",
+            arg(json!({ "backup_id": backup_id, "mode": "replace" })),
+        )
+        .await;
+    assert!(!res.is_error, "排队不是失败：返回待审批而不是报错");
+    let body = res.structured_content.unwrap();
+    assert_eq!(body["status"], json!("pending_human_approval"));
+    assert_eq!(body["mode"], json!("replace"));
+    assert!(body["approval_id"].is_string(), "必须给出审批项 ID");
+
+    // 预演与合并仍可直接执行（不做破坏性写回）
+    let dry = d
+        .dispatch(
+            &auth,
+            "memory_restore",
+            arg(json!({ "backup_id": backup_id, "mode": "dry_run" })),
+        )
+        .await;
+    assert!(!dry.is_error);
+}
+
+#[tokio::test]
 async fn test_backup_and_restore_via_tools() {
     let (d, auth) = harness();
     d.dispatch(

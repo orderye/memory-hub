@@ -10,7 +10,7 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use common::{AppConfig, AuthCtx};
 use consolidation::DefaultIntegrationService;
-use mcp::transport::{mcp_router, run_stdio, McpTransportState};
+use mcp::transport::{mcp_router, run_stdio, BootstrapSessions, McpTransportState};
 use mcp::ToolDispatcher;
 use mem_core::{
     ChatCognitiveService, CodingMemoryService, CognitiveGovernanceMode, CognitivePolicy,
@@ -154,10 +154,24 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 
     info!(scene_mode = %cfg.retrieval_scene_mode, "检索场景模式");
     let retriever = Arc::new(retriever);
+    // 访问事实异步写回（`FC-04`）：检索热路径只投递，写库由后台批处理
+    let (access_telemetry, access_rx) = mem_core::AccessTelemetry::channel();
+    {
+        let writer_store = store.clone();
+        tokio::spawn(async move {
+            mem_core::run_access_writer(access_rx, move |namespace, ids, at| {
+                let store = writer_store.clone();
+                async move { store.record_access(&namespace, &ids, at).await }
+            })
+            .await;
+        });
+    }
     let memory_service = Arc::new(
         DefaultMemoryService::new(store.clone(), embedder.clone(), access.clone())
             .with_retriever(retriever)
-            .with_context_cache(context_store.clone()),
+            .with_context_cache(context_store.clone())
+            .with_write_gate(mem_core::WriteGate::parse(&cfg.eva_write_gate))
+            .with_access_telemetry(access_telemetry),
     );
     let backup_service = Arc::new(DefaultBackupService::new(store.clone(), access.clone()));
     // 整合模式来自配置：默认纯本地规则整合，不会因为配置了检索 embedding 就自动启用向量整合
@@ -312,14 +326,37 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(service) = chat_cognitive {
         dispatcher = dispatcher.with_chat_cognitive(service);
     }
-    let eva_mode = mem_core::EvaGovernanceMode::parse(&cfg.eva_governance_mode).unwrap_or_default();
     let has_reviewer_llm =
         cfg.cognitive_extractor == "llm" && cfg.llm_endpoint.is_some() && cfg.llm_model.is_some();
-    dispatcher = dispatcher.with_eva(Arc::new(mem_core::EvaService::new(
+    let mut eva_service = mem_core::EvaService::from_config(
         store.clone(),
-        eva_mode,
+        &cfg.eva_governance_mode,
         has_reviewer_llm,
-    )));
+    )
+    .with_param_only_autonomy(cfg.eva_param_only_autonomy);
+    // `AC-15`：独立评审器只能显式开启；开启后复用 LLM 端点，但每次请求都是独立上下文
+    if cfg.eva_reviewer_llm {
+        match (&cfg.llm_endpoint, &cfg.llm_model) {
+            (Some(endpoint), Some(model)) => {
+                let reviewer = llm::LlmCharterReviewer::new(
+                    endpoint,
+                    model,
+                    cfg.llm_api_key.clone(),
+                    cfg.llm_timeout_ms,
+                    cfg.llm_max_tokens,
+                )?;
+                eva_service = eva_service.with_reviewer(Arc::new(reviewer));
+                info!("Eva 独立评审 LLM 已启用（只回填主观项 10/11/12）");
+            }
+            _ => {
+                return Err(
+                    "HUB_EVA_REVIEWER_LLM=true 时必须同时配置 HUB_LLM_ENDPOINT 与 HUB_LLM_MODEL"
+                        .into(),
+                );
+            }
+        }
+    }
+    dispatcher = dispatcher.with_eva(Arc::new(eva_service));
     let dispatcher = Arc::new(dispatcher);
 
     // ===== 鉴权 =====
@@ -385,7 +422,9 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
             },
         }),
         bootstrap_gate_enabled: cfg.eva_bootstrap_gate,
-        bootstrapped_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+        bootstrapped_sessions: std::sync::RwLock::new(BootstrapSessions::new(
+            std::time::Duration::from_secs(cfg.eva_bootstrap_ttl_s),
+        )),
     };
 
     // ===== 启动方式 =====

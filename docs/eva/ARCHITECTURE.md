@@ -195,7 +195,7 @@ flowchart TD
 | 现有文档 | 承接归属 | 绑定口径 |
 | :--- | :--- | :--- |
 | [`../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | **《准线》+《防腐》** | 唯一权威实现表（凭证、脱敏、指纹、沙箱、访问闸门、打分算法、备份） |
-| [`../architecture/AXIOMATIC-DESIGN-FR-DM.md`](../architecture/AXIOMATIC-DESIGN-FR-DM.md) | **《防腐》** | C1–C3 质量边界与下三角无环解耦原则 |
+| [`../architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md`](../architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md)（现行 v3：24 条）· [`../architecture/AXIOMATIC-DESIGN-FR-DM.md`](../architecture/AXIOMATIC-DESIGN-FR-DM.md)（v2：核心 13 条） | **《防腐》** | C1–C6 质量边界与下三角无环解耦原则 |
 | [`../backup-restore.md`](../backup-restore.md) | **《准线》** | `memory_backup_create`/`memory_restore` 契约、v6 校验与瞬时派生态边界 |
 | [`../architecture/AGENT-MEMORY-DREAMING-PLAN.md`](../architecture/AGENT-MEMORY-DREAMING-PLAN.md) | **《Agent》+《遗忘曲线》** | 四层记忆模型与 Dreaming 离线回放只产提案机制 |
 

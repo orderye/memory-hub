@@ -48,7 +48,34 @@ pub async fn handle_jsonrpc_ext(
 
         "ping" => JsonRpcResponse::ok(id, json!({})),
 
-        "tools/list" => JsonRpcResponse::ok(id, handle_tools_list()),
+        "tools/list" => {
+            // 静态 53 个工具是契约；动态工具（常态 + 本会话临时）只对本人可见，
+            // 所以清单必须按身份生成，不能走共享缓存（`cacheScope: private`）。
+            let Some(auth) = auth else {
+                return JsonRpcResponse::ok(id, handle_tools_list());
+            };
+            let session_key = session_key_for(auth, headers);
+            match state
+                .dispatcher
+                .list_dynamic_tool_definitions(&auth.account_id.to_string(), &session_key)
+                .await
+            {
+                Ok(extra) => JsonRpcResponse::ok(id, handle_tools_list_with(extra)),
+                Err(e) => {
+                    let (code, msg, data) = hub_error_to_jsonrpc(&e);
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: None,
+                        error: Some(JsonRpcError {
+                            code,
+                            message: msg,
+                            data: Some(data),
+                        }),
+                    }
+                }
+            }
+        }
 
         "tools/call" => {
             let params = match req.params.as_ref().and_then(Value::as_object) {
@@ -104,17 +131,14 @@ pub async fn handle_jsonrpc_ext(
             }
 
             // 2.5 Eva Bootstrap Gate（开启时，未过 eva_bootstrap 的会话禁止调用非只读工具）
-            let session_key = headers
-                .and_then(|h| h.get("mcp-session-id"))
-                .and_then(|v| v.to_str().ok())
-                .map(|s| format!("{}:{}", auth.account_id, s))
-                .unwrap_or_else(|| format!("{}:{}", auth.account_id, auth.agent_id));
+            let session_key = session_key_for(auth, headers);
             if state.bootstrap_gate_enabled && name != "eva_bootstrap" && !is_read_only_tool(name) {
+                // 引导态有 TTL：规程修订后会整体失效，超时也要求重新引导（`AC-17`）
                 let is_bootstrapped = state
                     .bootstrapped_sessions
                     .read()
                     .unwrap()
-                    .contains(&session_key);
+                    .is_valid(&session_key, chrono::Utc::now());
                 if !is_bootstrapped {
                     let res = ToolCallResult {
                         is_error: true,
@@ -174,14 +198,87 @@ pub async fn handle_jsonrpc_ext(
                 .dispatch_in_session(auth, &session_key, name, arguments)
                 .await;
             if name == "eva_bootstrap" && !result.is_error {
-                state
-                    .bootstrapped_sessions
-                    .write()
-                    .unwrap()
-                    .insert(session_key);
+                if let Some(sc) = result.structured_content.as_ref() {
+                    // `BL-13`：宪法变更后必须先在控制台确认，确认前不算引导完成
+                    let requires_reack = sc
+                        .get("requires_reacknowledge")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if requires_reack {
+                        return JsonRpcResponse::ok(
+                            id,
+                            serde_json::to_value(&result).unwrap_or(Value::Null),
+                        );
+                    }
+                    let mode = sc
+                        .get("governance_mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("strict_approval");
+                    let fingerprint = sc
+                        .get("charter_summaries")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.get("sha256").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        })
+                        .unwrap_or_default();
+                    state.bootstrapped_sessions.write().unwrap().mark(
+                        &session_key,
+                        mode,
+                        &fingerprint,
+                        chrono::Utc::now(),
+                    );
+                }
+            }
+            // 受控规程真正生效后，所有会话的引导快照过期：必须重新加载规则（`AC-17`）
+            if name == "eva_charter_update" && !result.is_error {
+                let applied = result
+                    .structured_content
+                    .as_ref()
+                    .and_then(|v| v.get("status"))
+                    .and_then(Value::as_str)
+                    == Some("applied");
+                if applied {
+                    state.bootstrapped_sessions.write().unwrap().clear();
+                }
             }
             let payload = serde_json::to_value(&result).unwrap_or(Value::Null);
             JsonRpcResponse::ok(id, payload)
+        }
+
+        "prompts/list" => JsonRpcResponse::ok(
+            id,
+            json!({
+                "prompts": [{
+                    "name": "eva_system_prompt",
+                    "description": "Eva 身份与强制引导规程（等价于 initialize.instructions）",
+                    "arguments": []
+                }]
+            }),
+        ),
+
+        "prompts/get" => {
+            let name = req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name != "eva_system_prompt" {
+                return JsonRpcResponse::err(id, INVALID_PARAMS, "未知 prompt");
+            }
+            JsonRpcResponse::ok(
+                id,
+                json!({
+                    "description": "Eva 身份与强制引导规程",
+                    "messages": [{
+                        "role": "user",
+                        "content": { "type": "text", "text": SERVER_INSTRUCTIONS }
+                    }]
+                }),
+            )
         }
 
         "notifications/initialized" | "notifications/cancelled" => {
@@ -277,4 +374,16 @@ pub(super) fn stdio_local_auth_ctx(profile: &str) -> Result<Option<AuthCtx>> {
         common::Scope::all(),
         acl,
     )))
+}
+
+/// 会话键的唯一推导：优先客户端提供的 `mcp-session-id`，否则按 agent 身份。
+///
+/// 临时工具的隔离、引导态的归属都用它；**只允许这一处**实现，
+/// 否则 tools 层与 transport 层会各自算出不同的键（历史 bug：临时工具变成按 agent 隔离）。
+pub(crate) fn session_key_for(auth: &AuthCtx, headers: Option<&HeaderMap>) -> String {
+    headers
+        .and_then(|h| h.get("mcp-session-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| format!("{}:{}", auth.account_id, s))
+        .unwrap_or_else(|| format!("{}:{}", auth.account_id, auth.agent_id))
 }

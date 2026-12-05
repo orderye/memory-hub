@@ -159,36 +159,102 @@ pub(super) async fn handle_console(State(s): State<AsWebState>, headers: HeaderM
             username = esc(&account.username),
             account_id = account.id,
             eva_section = {
-                let eva = mem_core::EvaService::new(
-                    store.clone(),
-                    mem_core::EvaGovernanceMode::StrictApproval,
-                    false,
-                );
+                let eva =
+                    mem_core::EvaService::from_config(store.clone(), "strict_approval", false);
                 let acct_str = account.id.to_string();
                 let (mode, initialized) = eva
                     .effective_governance_mode(&acct_str)
                     .await
                     .unwrap_or((mem_core::EvaGovernanceMode::StrictApproval, false));
-                let approvals = eva
+                // `BL-03`：存储故障不能显示成"暂无待审批"
+                let (approvals, load_error) = match eva
                     .list_pending_approvals(&acct_str, Some(mem_core::EvaApprovalStatus::Pending))
                     .await
-                    .unwrap_or_default();
+                {
+                    Ok(v) => (v, String::new()),
+                    Err(e) => (
+                        Vec::new(),
+                        format!(
+                            r#"<p style="color:#b00">待审批队列读取失败：{}</p>"#,
+                            esc(&e.to_string())
+                        ),
+                    ),
+                };
                 let mut app_rows = String::new();
                 for ap in &approvals {
+                    // 审批人需要看到"要做什么"，不能只看到类型和申请人（F29）
+                    let detail = match ap.kind {
+                        mem_core::EvaApprovalKind::ToolLifecycle => ap
+                            .payload
+                            .get("action")
+                            .and_then(|v| v.as_str())
+                            .map(|a| {
+                                format!(
+                                    "{a} → {}",
+                                    ap.payload
+                                        .get("status")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("-")
+                                )
+                            })
+                            .unwrap_or_default(),
+                        mem_core::EvaApprovalKind::CharterUpdate => ap
+                            .payload
+                            .get("parent_version")
+                            .map(|v| format!("基于 v{v} 的修订"))
+                            .unwrap_or_default(),
+                        mem_core::EvaApprovalKind::StandingTool => "常态工具准入".to_string(),
+                        mem_core::EvaApprovalKind::RestoreReplace => {
+                            "整库覆盖恢复（执行成功才销单）".to_string()
+                        }
+                        mem_core::EvaApprovalKind::MemoryBatch => "批量记忆操作".to_string(),
+                    };
+                    // 规程修订：显示行级 diff；工具准入：显示评审表
+                    let mut expand = String::new();
+                    if let Some(report) = &ap.review_report {
+                        expand.push_str(&render_review_table(report));
+                    }
+                    if ap.kind == mem_core::EvaApprovalKind::CharterUpdate {
+                        if let (Some(new_c), Some(parent)) = (
+                            ap.payload.get("content").and_then(|v| v.as_str()),
+                            ap.payload.get("parent_version").and_then(|v| v.as_i64()),
+                        ) {
+                            let old_c = eva
+                                .store()
+                                .list_charter_versions(
+                                    &acct_str,
+                                    mem_core::CharterTarget::parse(&ap.target)
+                                        .unwrap_or(mem_core::CharterTarget::Agent),
+                                )
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|v| i64::from(v.version) == parent)
+                                .map(|v| v.content)
+                                .unwrap_or_default();
+                            expand.push_str(&format!(
+                                "<div><b>相对 v{parent} 的新增行</b></div>{}",
+                                render_line_diff(&old_c, new_c)
+                            ));
+                        }
+                    }
                     app_rows.push_str(&format!(
-                        r#"<tr><td><code>{id}</code></td><td>{kind}</td><td><code>{target}</code></td><td>{by}</td><td>{at}</td>
+                        r#"<tr><td><code>{id}</code></td><td>{kind}</td><td><code>{target}</code></td><td>{detail}</td><td>{by}</td><td>{at}</td>
 <td><form method="post" action="/console/eva/approvals/resolve" style="display:inline"><input type="hidden" name="approval_id" value="{id}"><input type="hidden" name="approve" value="true"><button class="mini">批准</button></form>
-<form method="post" action="/console/eva/approvals/resolve" style="display:inline"><input type="hidden" name="approval_id" value="{id}"><input type="hidden" name="approve" value="false"><button class="mini">驳回</button></form></td></tr>"#,
+<form method="post" action="/console/eva/approvals/resolve" style="display:inline"><input type="hidden" name="approval_id" value="{id}"><input type="hidden" name="approve" value="false"><button class="mini">驳回</button></form>
+<details><summary>详情</summary>{expand}</details></td></tr>"#,
                         id = ap.id,
                         kind = esc(ap.kind.as_str()),
                         target = esc(&ap.target),
+                        detail = esc(&detail),
+                        expand = expand,
                         by = esc(&ap.requested_by),
                         at = ap.created_at.format("%Y-%m-%d %H:%M"),
                     ));
                 }
                 if app_rows.is_empty() {
                     app_rows.push_str(
-                        r#"<tr><td colspan="6" style="color:#888">暂无待审批事项</td></tr>"#,
+                        r#"<tr><td colspan="7" style="color:#888">暂无待审批事项</td></tr>"#,
                     );
                 }
                 let next_mode = if mode == mem_core::EvaGovernanceMode::StrictApproval {
@@ -201,15 +267,42 @@ pub(super) async fn handle_console(State(s): State<AsWebState>, headers: HeaderM
                 } else {
                     "切换回谨慎审批模式 (strict_approval)"
                 };
+                let constitution_sha = mem_core::eva::charter::constitution_fingerprint();
+                let confirmed = eva
+                    .store()
+                    .get_governance_mode(&acct_str)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.constitution_sha256);
+                let constitution_state = match &confirmed {
+                    Some(h) if h == &constitution_sha => "已确认当前宪法".to_string(),
+                    Some(h) => format!(
+                        "宪法已变更（确认过 {}…，当前 {}…）",
+                        &h[..8.min(h.len())],
+                        &constitution_sha[..8.min(constitution_sha.len())]
+                    ),
+                    None => "未确认过宪法（升级前记录）".to_string(),
+                };
                 format!(
                     r#"<h2>Eva 核心治理（人类主权控制台）</h2>
+  {load_error}
   <p>当前治理模式：<code>{mode}</code>（{init_state}）</p>
+  <p>只读宪法：{constitution_state}</p>
+  <form method="post" action="/console/eva/mode" style="margin-bottom:8px">
+    <input type="hidden" name="mode" value="{mode}">
+    <input type="hidden" name="reason" value="确认当前宪法">
+    <button class="mini">确认当前宪法（BL-13）</button>
+  </form>
   <form method="post" action="/console/eva/mode" style="margin-bottom:12px">
     <input type="hidden" name="mode" value="{next_mode}">
     <input type="text" name="reason" placeholder="切换/确认原因（可选）" style="width:260px">
     <button class="mini">{next_label}</button>
   </form>
-  <table><thead><tr><th>ID</th><th>类型</th><th>目标</th><th>申请人</th><th>时间</th><th>操作</th></tr></thead><tbody>{app_rows}</tbody></table>"#,
+  <style>.diff-add{{color:#070;font-family:monospace;font-size:12px}} details summary{{cursor:pointer;color:#06c}}</style>
+<table><thead><tr><th>ID</th><th>类型</th><th>目标</th><th>内容</th><th>申请人</th><th>时间</th><th>操作</th></tr></thead><tbody>{app_rows}</tbody></table>"#,
+                    load_error = load_error,
+                    constitution_state = esc(&constitution_state),
                     mode = esc(mode.as_str()),
                     init_state = if initialized {
                         "已初始化确认"
@@ -429,11 +522,7 @@ pub(super) async fn handle_console_eva_mode(
     let Some(mode) = mem_core::EvaGovernanceMode::parse(&form.mode) else {
         return (StatusCode::BAD_REQUEST, "无效的治理模式").into_response();
     };
-    let eva = mem_core::EvaService::new(
-        s.oauth.store(),
-        mem_core::EvaGovernanceMode::StrictApproval,
-        false,
-    );
+    let eva = mem_core::EvaService::from_config(s.oauth.store(), "strict_approval", false);
     let reason = if form.reason.trim().is_empty() {
         "控制台人工切换".to_string()
     } else {
@@ -468,14 +557,64 @@ pub(super) async fn handle_console_eva_approval_resolve(
     let Some(account) = session_required(&s, &headers, "/console").await else {
         return login_redirect(&s);
     };
-    let eva = mem_core::EvaService::new(
-        s.oauth.store(),
-        mem_core::EvaGovernanceMode::StrictApproval,
-        false,
-    );
+    // 人工确认后的 `replace` 执行走服务 trait 方法（不在控制台里重写恢复逻辑）
+    use mem_core::BackupService as _;
+    let eva = mem_core::EvaService::from_config(s.oauth.store(), "strict_approval", false);
+    let account_id = account.id.to_string();
+
+    // `BL-08`：`replace` 是"执行成功才算批准"的两步动作。
+    // 先用 CAS 认领（pending -> processing），再执行恢复，成功后才终结为 approved；
+    // 失败则退回 pending，用户可以修正后重试——不会出现"批准了但没恢复"。
+    let claimed = match eva
+        .claim_pending_approval(&account_id, form.approval_id)
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+    };
+
+    if form.approve && claimed.kind == mem_core::EvaApprovalKind::RestoreReplace {
+        let backup_id = claimed
+            .payload
+            .get("backup_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        let Some(backup_id) = backup_id else {
+            let _ = eva
+                .release_pending_approval(&account_id, form.approval_id)
+                .await;
+            return (StatusCode::BAD_REQUEST, "待审批载荷缺少 backup_id").into_response();
+        };
+        let store = s.oauth.store();
+        let access = mem_core::grant_checker(store.clone());
+        let backup = mem_core::DefaultBackupService::new(store, access);
+        let ctx = common::AuthCtx::new(
+            account.username.clone(),
+            account.id,
+            vec![common::Scope::Admin],
+            common::Acl::default(),
+        );
+        if let Err(e) = backup
+            .restore_after_approval(
+                &ctx,
+                mem_core::RestoreRequest {
+                    backup_id,
+                    mode: mem_core::RestoreMode::Replace,
+                },
+            )
+            .await
+        {
+            // 执行失败：退回 pending，审批仍在队列里可重试
+            let _ = eva
+                .release_pending_approval(&account_id, form.approval_id)
+                .await;
+            return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
+        }
+    }
+
     match eva
-        .resolve_pending_approval(
-            &account.id.to_string(),
+        .finalize_pending_approval(
+            &account_id,
             form.approval_id,
             form.approve,
             &account.username,
@@ -486,6 +625,71 @@ pub(super) async fn handle_console_eva_approval_resolve(
         Ok(_) => redirect("/console"),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
+}
+
+/// 行级差异渲染（审批人需要看到"改了什么"，不能只看一句"修订"）
+fn render_line_diff(old: &str, new: &str) -> String {
+    use std::collections::HashMap;
+    let mut counts: HashMap<&str, i32> = HashMap::new();
+    for l in old.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        *counts.entry(l).or_insert(0) += 1;
+    }
+    let mut out = String::new();
+    for line in new.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        match counts.get_mut(line) {
+            Some(c) if *c > 0 => {
+                *c -= 1;
+            }
+            _ => {
+                out.push_str(&format!("<div class=\"diff-add\">+ {}</div>", esc(line)));
+            }
+        }
+        if out.len() > 6000 {
+            out.push_str("<div>…（差异过长，已截断）</div>");
+            break;
+        }
+    }
+    if out.is_empty() {
+        "<div>（无新增行）</div>".to_string()
+    } else {
+        out
+    }
+}
+
+/// 评审表渲染（12 项，未评审的红线项高亮）
+fn render_review_table(report: &serde_json::Value) -> String {
+    let Some(items) = report.get("review_items").and_then(|v| v.as_array()) else {
+        return "<div>（无评审报告）</div>".to_string();
+    };
+    let kind = report
+        .get("reviewer_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("-");
+    let mut rows = String::new();
+    for item in items {
+        let id = item.get("item_id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let status = item.get("status").and_then(|v| v.as_str()).unwrap_or("-");
+        let reason = item.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+        let color = match status {
+            "PASS" => "#0a0",
+            "FAIL" => "#b00",
+            _ => "#b60",
+        };
+        let redline = (1..=11).contains(&id);
+        let mark = if status != "PASS" && redline {
+            " <b>(红线未通过/未评审)</b>"
+        } else {
+            ""
+        };
+        rows.push_str(&format!(
+            "<tr><td>{id}</td><td style=\"color:{color}\">{safe_status}{mark}</td><td>{reason}</td></tr>",
+            safe_status = esc(status),
+            reason = esc(reason),
+        ));
+    }
+    format!(
+        "<div>评审来源：<code>{kind}</code></div><table><thead><tr><th>#</th><th>结论</th><th>理由</th></tr></thead><tbody>{rows}</tbody></table>"
+    )
 }
 
 // ===== 会话与响应辅助 =====

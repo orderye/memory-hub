@@ -200,6 +200,29 @@ impl<S: MemoryStore + ?Sized> MemoryStore for AccountScopedStore<S> {
         Ok(self.entry_out(saved))
     }
 
+    /// 批量刷新分层（`FC-09`）：命名空间先加账户前缀
+    async fn update_retention_tiers(
+        &self,
+        namespace: &str,
+        updates: &[(uuid::Uuid, crate::domain::RetentionTier)],
+    ) -> Result<usize> {
+        self.inner
+            .update_retention_tiers(&self.scoped(namespace), updates)
+            .await
+    }
+
+    /// 访问统计写回（`FC-04`）：命名空间先加账户前缀，与读路径同一把钥匙
+    async fn record_access(
+        &self,
+        namespace: &str,
+        ids: &[uuid::Uuid],
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        self.inner
+            .record_access(&self.scoped(namespace), ids, at)
+            .await
+    }
+
     async fn similar(
         &self,
         filter: &MemoryFilter,
@@ -1296,6 +1319,11 @@ impl<S: crate::infra::EvaStore + ?Sized> crate::infra::EvaStore for AccountScope
         self.inner.get_governance_mode(account_id).await
     }
 
+    /// 治理账户枚举是全局视图：作用域化存储只暴露自己这一个账户
+    async fn list_governance_accounts(&self) -> Result<Vec<String>> {
+        Ok(vec![self.account.to_string()])
+    }
+
     async fn upsert_governance_mode(
         &self,
         record: &crate::domain::EvaGovernanceRecord,
@@ -1385,14 +1413,34 @@ impl<S: crate::infra::EvaStore + ?Sized> crate::infra::EvaStore for AccountScope
         self.inner.list_pending_approvals(account_id, status).await
     }
 
-    async fn update_pending_approval(
-        &self,
-        approval: &crate::domain::EvaPendingApproval,
-    ) -> Result<()> {
-        if approval.account_id != self.account.to_string() {
+    async fn claim_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+        if account_id != self.account.to_string() {
             return Err(HubError::InsufficientScope);
         }
-        self.inner.update_pending_approval(approval).await
+        self.inner.claim_pending_approval(account_id, id).await
+    }
+
+    async fn release_pending_approval(&self, account_id: &str, id: uuid::Uuid) -> Result<bool> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.release_pending_approval(account_id, id).await
+    }
+
+    async fn finalize_pending_approval(
+        &self,
+        account_id: &str,
+        id: uuid::Uuid,
+        status: crate::domain::EvaApprovalStatus,
+        resolver: &str,
+        note: &str,
+    ) -> Result<bool> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner
+            .finalize_pending_approval(account_id, id, status, resolver, note)
+            .await
     }
 
     async fn insert_audit_log(&self, log: &crate::domain::EvaAuditLog) -> Result<()> {

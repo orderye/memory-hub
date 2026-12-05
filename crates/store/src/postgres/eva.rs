@@ -57,7 +57,8 @@ fn approval_from_row(r: &PgRow) -> Result<EvaPendingApproval> {
 impl EvaStore for PostgresHubStore {
     async fn get_governance_mode(&self, account_id: &str) -> Result<Option<EvaGovernanceRecord>> {
         let row = sqlx::query(
-            "select account_id, mode, initialized_by, initialized_at, updated_by, updated_at, reason \
+            "select account_id, mode, constitution_sha256, initialized_by, initialized_at, \
+                    updated_by, updated_at, reason \
              from eva_governance_modes where account_id = $1",
         )
         .bind(account_id)
@@ -75,6 +76,7 @@ impl EvaStore for PostgresHubStore {
         Ok(Some(EvaGovernanceRecord {
             account_id: r.try_get("account_id").pg()?,
             mode,
+            constitution_sha256: r.try_get("constitution_sha256").pg()?,
             initialized_by: r.try_get("initialized_by").pg()?,
             initialized_at: r.try_get("initialized_at").pg()?,
             updated_by: r.try_get("updated_by").pg()?,
@@ -83,17 +85,27 @@ impl EvaStore for PostgresHubStore {
         }))
     }
 
+    async fn list_governance_accounts(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query("select account_id from eva_governance_modes order by account_id")
+            .fetch_all(&self.pool)
+            .await
+            .pg()?;
+        rows.iter().map(|r| r.try_get("account_id").pg()).collect()
+    }
+
     async fn upsert_governance_mode(&self, record: &EvaGovernanceRecord) -> Result<()> {
         sqlx::query(
             "insert into eva_governance_modes \
-             (account_id, mode, initialized_by, initialized_at, updated_by, updated_at, reason) \
-             values ($1, $2, $3, $4, $5, $6, $7) \
+             (account_id, mode, constitution_sha256, initialized_by, initialized_at, updated_by, updated_at, reason) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8) \
              on conflict (account_id) do update set \
-             mode = excluded.mode, updated_by = excluded.updated_by, \
+             mode = excluded.mode, constitution_sha256 = excluded.constitution_sha256, \
+             updated_by = excluded.updated_by, \
              updated_at = excluded.updated_at, reason = excluded.reason",
         )
         .bind(&record.account_id)
         .bind(record.mode.as_str())
+        .bind(&record.constitution_sha256)
         .bind(&record.initialized_by)
         .bind(record.initialized_at)
         .bind(&record.updated_by)
@@ -176,11 +188,20 @@ impl EvaStore for PostgresHubStore {
         new_version: &EvaCharterVersion,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await.pg()?;
-        sqlx::query("update eva_charter_versions set status = 'superseded' where id = $1")
-            .bind(old_id)
-            .execute(&mut *tx)
-            .await
-            .pg()?;
+        // 父版本必须仍是 active：否则说明有人已经插入了中间版本，
+        // 本次激活会把那条修订静默覆盖（迁移 027 的部分唯一索引也会拦）
+        let rows = sqlx::query(
+            "update eva_charter_versions set status = 'superseded' \
+             where id = $1 and status = 'active'",
+        )
+        .bind(old_id)
+        .execute(&mut *tx)
+        .await
+        .pg()?
+        .rows_affected();
+        if rows != 1 {
+            return Err(HubError::Conflict);
+        }
         sqlx::query(
             "insert into eva_charter_versions \
              (id, account_id, target, version, content, sha256, policy_yaml, reason, status, \
@@ -265,29 +286,61 @@ impl EvaStore for PostgresHubStore {
         rows.iter().map(approval_from_row).collect()
     }
 
-    async fn update_pending_approval(&self, a: &EvaPendingApproval) -> Result<()> {
-        sqlx::query(
-            "update eva_pending_approvals \
-             set status = $3, resolved_by = $4, resolved_at = $5, resolution_note = $6 \
-             where account_id = $1 and id = $2",
+    async fn claim_pending_approval(&self, account_id: &str, id: Uuid) -> Result<bool> {
+        let res = sqlx::query(
+            "update eva_pending_approvals set status = 'processing' \
+             where account_id = $1 and id = $2 and status = 'pending'",
         )
-        .bind(&a.account_id)
-        .bind(a.id)
-        .bind(a.status.as_str())
-        .bind(&a.resolved_by)
-        .bind(a.resolved_at)
-        .bind(&a.resolution_note)
+        .bind(account_id)
+        .bind(id)
         .execute(&self.pool)
         .await
         .pg()?;
-        Ok(())
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn release_pending_approval(&self, account_id: &str, id: Uuid) -> Result<bool> {
+        let res = sqlx::query(
+            "update eva_pending_approvals set status = 'pending' \
+             where account_id = $1 and id = $2 and status = 'processing'",
+        )
+        .bind(account_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    async fn finalize_pending_approval(
+        &self,
+        account_id: &str,
+        id: Uuid,
+        status: EvaApprovalStatus,
+        resolver: &str,
+        note: &str,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "update eva_pending_approvals \
+             set status = $3, resolved_by = $4, resolved_at = now(), resolution_note = $5 \
+             where account_id = $1 and id = $2 and status = 'processing'",
+        )
+        .bind(account_id)
+        .bind(id)
+        .bind(status.as_str())
+        .bind(resolver)
+        .bind(note)
+        .execute(&self.pool)
+        .await
+        .pg()?;
+        Ok(res.rows_affected() == 1)
     }
 
     async fn insert_audit_log(&self, log: &EvaAuditLog) -> Result<()> {
         sqlx::query(
             "insert into eva_tool_audit_logs \
-             (id, account_id, session_id, agent_id, client_info, tool_name, status, duration_ms, affected_ids, created_at) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             (id, account_id, session_id, agent_id, client_info, tool_name, tool_version, status, duration_ms, affected_ids, created_at) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(log.id)
         .bind(&log.account_id)
@@ -295,6 +348,7 @@ impl EvaStore for PostgresHubStore {
         .bind(&log.agent_id)
         .bind(&log.client_info)
         .bind(&log.tool_name)
+        .bind(&log.tool_version)
         .bind(&log.status)
         .bind(log.duration_ms)
         .bind(&log.affected_ids)
@@ -308,15 +362,20 @@ impl EvaStore for PostgresHubStore {
     async fn upsert_dynamic_tool(&self, t: &EvaDynamicTool) -> Result<()> {
         sqlx::query(
             "insert into eva_dynamic_tools \
-             (id, account_id, name, active_version, origin, status, call_count, fail_count, last_called_at, created_by, created_at, updated_at) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             (id, account_id, name, active_version, previous_version, origin, status, call_count, fail_count, last_called_at, created_by, created_at, updated_at) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
              on conflict (account_id, name) do update set \
+             previous_version = case \
+                 when eva_dynamic_tools.active_version <> excluded.active_version \
+                 then eva_dynamic_tools.active_version \
+                 else eva_dynamic_tools.previous_version end, \
              active_version = excluded.active_version, status = excluded.status, updated_at = excluded.updated_at",
         )
         .bind(t.id)
         .bind(&t.account_id)
         .bind(&t.name)
         .bind(&t.active_version)
+        .bind(&t.previous_version)
         .bind(&t.origin)
         .bind(t.status.as_str())
         .bind(t.call_count)
@@ -356,6 +415,7 @@ impl EvaStore for PostgresHubStore {
             account_id: r.try_get("account_id").pg()?,
             name: r.try_get("name").pg()?,
             active_version: r.try_get("active_version").pg()?,
+            previous_version: r.try_get("previous_version").pg()?,
             origin: r.try_get("origin").pg()?,
             status,
             call_count: r.try_get("call_count").pg()?,
@@ -386,6 +446,7 @@ impl EvaStore for PostgresHubStore {
                     account_id: r.try_get("account_id").pg()?,
                     name: r.try_get("name").pg()?,
                     active_version: r.try_get("active_version").pg()?,
+                    previous_version: r.try_get("previous_version").pg()?,
                     origin: r.try_get("origin").pg()?,
                     status,
                     call_count: r.try_get("call_count").pg()?,
@@ -493,7 +554,8 @@ impl EvaStore for PostgresHubStore {
         .execute(&mut *tx)
         .await
         .pg()?;
-        sqlx::query(
+        // 目标版本必须存在：否则"激活"会静默成功但没有任何 active 版本
+        let rows = sqlx::query(
             "update eva_tool_versions set status = 'active' \
              where account_id = $1 and name = $2 and version = $3",
         )
@@ -502,7 +564,11 @@ impl EvaStore for PostgresHubStore {
         .bind(version)
         .execute(&mut *tx)
         .await
-        .pg()?;
+        .pg()?
+        .rows_affected();
+        if rows != 1 {
+            return Err(HubError::NotFound);
+        }
         tx.commit().await.pg()?;
         Ok(())
     }

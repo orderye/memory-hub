@@ -1642,6 +1642,7 @@ async fn run_bench(
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
             tier_scope: None,
+            min_provenance: None,
         };
         let start = Instant::now();
         let results = retriever.search(&auth, &query).await?;
@@ -2536,6 +2537,7 @@ async fn test_business_constraint_gate() {
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
             tier_scope: None,
+            min_provenance: None,
         };
         let results = retriever.search(&auth, &query).await.expect("检索失败");
 
@@ -2879,6 +2881,7 @@ async fn test_retrieval_bench_postgres() {
             valid_at: q.valid_at,
             include_superseded: q.include_superseded,
             tier_scope: None,
+            min_provenance: None,
         };
         let start = Instant::now();
         let results = retriever.search(&auth, &query).await.expect("检索失败");
@@ -2907,4 +2910,131 @@ async fn test_retrieval_bench_postgres() {
     if let Some(cached) = &cached {
         cached.flush();
     }
+}
+
+/// `FC-07` / `FC-08` / `AC-06`：分层路由的专项门禁。
+///
+/// 既有 bench 语料全部是 L1（`retention_tier: Default`）且 `tier_scope: None`，
+/// 因此**测不到**"冷层条目被首跳系统性排除"这类回归。这里用最小语料单独断言：
+/// 1. `HotWarm` 只返回 L0/L1；
+/// 2. `AllActive` 能穿透到 L2，且 L2 条目只有显式穿透才可见；
+/// 3. L3（Archived）只有 `include_archived` 才可见。
+#[tokio::test]
+async fn test_tier_routing_gate() {
+    use mem_core::{MemoryFilter, MemoryStore, RetentionTier, TierScope};
+
+    let store = Arc::new(store::InMemoryHubStore::new());
+    let now = fixed_now();
+    let mut tier_seq: u128 = 9_000_000;
+    let mut mk = |key: &str, content: &str, tier: RetentionTier, status: MemoryStatus| {
+        tier_seq += 1;
+        MemoryEntry {
+            id: Uuid::from_u128(tier_seq),
+            namespace: "acct/tier-gate".to_string(),
+            key: Some(key.to_string()),
+            kind: mem_core::MemoryKind::Fact,
+            content: content.to_string(),
+            tags: vec!["tier-gate".to_string()],
+            metadata: json!({}),
+            embedding: None,
+            embedding_model: None,
+            source_agent: "bench-agent".into(),
+            confidence: 1.0,
+            status,
+            version: 1,
+            expires_at: None,
+            merged_into: None,
+            created_at: now,
+            updated_at: now,
+            scene: None,
+            layer: None,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+            provenance: mem_core::Provenance::UserStated,
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: tier,
+        }
+    };
+    let hot = mk(
+        "hot",
+        "分层门禁 热核锚点",
+        RetentionTier::L0,
+        MemoryStatus::Active,
+    );
+    let warm = mk(
+        "warm",
+        "分层门禁 温层锚点",
+        RetentionTier::L1,
+        MemoryStatus::Active,
+    );
+    let cool = mk(
+        "cool",
+        "分层门禁 冷层锚点",
+        RetentionTier::L2,
+        MemoryStatus::Active,
+    );
+    let cold = mk(
+        "cold",
+        "分层门禁 归档锚点",
+        RetentionTier::L3,
+        MemoryStatus::Archived,
+    );
+    for e in [&hot, &warm, &cool, &cold] {
+        store.insert(e).await.unwrap();
+    }
+
+    let keys = |rows: Vec<mem_core::MemoryEntry>| -> Vec<String> {
+        rows.into_iter().filter_map(|e| e.key).collect()
+    };
+    let filter = |tier_scope: Option<TierScope>, include_archived: bool| MemoryFilter {
+        namespace: Some("acct/tier-gate".to_string()),
+        tier_scope,
+        include_archived,
+        ..Default::default()
+    };
+
+    // 首跳：只有热温层
+    let hot_warm = keys(
+        store
+            .list(&filter(Some(TierScope::HotWarm), false))
+            .await
+            .unwrap(),
+    );
+    assert!(hot_warm.contains(&"hot".to_string()), "L0 必须在首跳结果内");
+    assert!(
+        hot_warm.contains(&"warm".to_string()),
+        "L1 必须在首跳结果内"
+    );
+    assert!(
+        !hot_warm.contains(&"cool".to_string()),
+        "L2 不得出现在首跳（FC-08）"
+    );
+    assert!(!hot_warm.contains(&"cold".to_string()), "L3 不得出现在首跳");
+
+    // 穿透冷层：L2 可见，L3 仍不可见
+    let all_active = keys(
+        store
+            .list(&filter(Some(TierScope::AllActive), false))
+            .await
+            .unwrap(),
+    );
+    assert!(
+        all_active.contains(&"cool".to_string()),
+        "all_active 必须穿透 L2"
+    );
+
+    // 归档：只有显式 include_archived 才给
+    let with_archived = keys(
+        store
+            .list(&filter(Some(TierScope::AllActive), true))
+            .await
+            .unwrap(),
+    );
+    assert!(
+        with_archived.contains(&"cold".to_string()),
+        "include_archived 必须能查到 L3"
+    );
 }
