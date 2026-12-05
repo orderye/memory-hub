@@ -64,7 +64,7 @@ Not "yet another agent framework" — only **infrastructure**: a memory foundati
 
 | Process | External form | What it owns (by analogy) |
 | :--- | :--- | :--- |
-| **`mcp-server`** | HTTP `:3000` (`/mcp` Streamable HTTP, `/sse` legacy SSE), stdio also supported | The library front desk: takes memory read/write and retrieval requests, exposes 42 MCP tools |
+| **`mcp-server`** | HTTP `:3000` (`/mcp` Streamable HTTP, `/sse` legacy SSE), stdio also supported | The library front desk: takes memory read/write and retrieval requests, exposes 53 MCP tools |
 | **`auth-server`** | HTTP `:8080`, with a web console | The gatekeeper and the licensing office: registers accounts and agents, issues tokens (OAuth 2.1) |
 | **`backup-worker`** | Long-running background process with cron jobs | The night-shift admin: scheduled backup snapshots, expiry cleanup, offline duplicate and conflict scans |
 | **PostgreSQL 15 + pgvector** | Data files | The warehouse itself (local development can swap in pure in-memory mode — it forgets on restart, debug use only) |
@@ -579,6 +579,18 @@ HUB_EMBED_MODEL=bge-m3
 ```
 
 Details in [`docs/upgrade/CONSOLIDATION_AB.md`](docs/upgrade/CONSOLIDATION_AB.md).
+
+### Eva governance (the current focus)
+
+Eva is the governance layer built on top of the memory substrate — it sets the rules for assistants, maintains the tool shelf, gates new tools, and governs forgetting. Design details live in [`docs/eva/ARCHITECTURE.md`](docs/eva/ARCHITECTURE.md); the outline:
+
+- **Five charter files**: *Baseline* and *Anti-Corruption* are read-only constitutional documents (fingerprints compiled in; changes only via revision proposals). *Agent*, *Redaction*, and *Forgetting Curve* are controlled procedures whose YAML parameter blocks at the top are executed directly by the code, with machine anti-weakening floors;
+- **Bootstrap gate**: a new session must call `eva_bootstrap` (fingerprint check) before any write, and receives a token-budgeted summary, the current governance mode, the L0 hot set, and the active tool list;
+- **Dual governance modes**: `strict_approval` (default) sends charter revisions and standing-tool admissions to the web console for human approval; `delegated_autonomy` lets parameter-only revisions take effect automatically — non-delegable matters (mode switching, `replace` restore) always stay human, and the mode itself is never written into backups;
+- **Tool tiers**: 18-tool immutable micro-kernel, 7 frozen ACL/collection tools, 28 extensible tools (additive only), session-scoped temporary tools (`tmp_*`, destroyed on TTL/expiry, never persisted), and versioned standing tools that must pass the AC-12 machine hard check, a dry run, and a 12-item independent review before admission. Dynamic tools are pure declarative DAG compositions (no scripts, no WASM sandbox) with hard quotas on steps, depth and writes; control-plane tools (`eva_*`, grants, collections, backup/restore) are excluded from orchestration by default;
+- **Forgetting curve**: each memory's retention strength `W(t)` only decides its tier — L0 hot core, L1 warm (default first-hop scan covers L0+L1), L2 cold (penetrated only on miss), L3 deep archive — never deletion. Tiering currently defaults to `shadow` (measure-only); flip `HUB_EVA_TIERING_MODE=enforce` to write tiers.
+
+Phases 1–4 and refactor Stages 0–5 are complete (charter enforcement, review loop closure, curve calibration, backup v7). See [`docs/architecture/EVA-REFACTOR-UPGRADE-PLAN.md`](docs/architecture/EVA-REFACTOR-UPGRADE-PLAN.md).
 
 ### Backup and restore
 
