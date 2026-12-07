@@ -159,6 +159,7 @@ impl DreamingService {
             .store
             .all_in_namespace_limited(namespace, false, 256)
             .await?;
+        let existing_hints = crate::domain::build_existing_memory_hints(&existing, now, 20);
 
         for session in &sessions {
             run.sessions_scanned += 1;
@@ -205,7 +206,11 @@ impl DreamingService {
                 }
             }
 
-            let candidates = match self.extractor.extract_candidates(&input).await {
+            let candidates = match self
+                .extractor
+                .extract_candidates_with_context(&input, &existing_hints)
+                .await
+            {
                 Ok(c) => c,
                 Err(e) => {
                     // 失败不推进游标：下一轮从该会话重试

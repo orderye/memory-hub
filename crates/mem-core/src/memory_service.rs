@@ -67,6 +67,9 @@ pub struct PutRequest {
     pub provenance: Option<crate::domain::Provenance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// 显式取代的旧记忆 ID（同命名空间内有效；写入新记忆后原子封堵旧记忆 `valid_until` 并写入 `Supersedes` 关系）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supersedes: Option<Uuid>,
 }
 
 fn default_confidence() -> f32 {
@@ -150,6 +153,8 @@ pub struct DefaultMemoryService {
     write_gate: WriteGate,
     /// 访问事实异步写回（`FC-04` / `F15b`）：None 时退化为同步写（测试与轻量部署）
     access_telemetry: Option<crate::access_telemetry::AccessTelemetry>,
+    /// 关系网存储（用于 `memory_put` 的显式 `supersedes` 写溯源边；None 时仍会封堵旧条目 `valid_until`）
+    relations: Option<Arc<dyn crate::infra::RelationStore>>,
 }
 
 /// 原始记忆写入的凭证闸门档位（`BL-06` / `RD-06`）
@@ -195,7 +200,14 @@ impl DefaultMemoryService {
             context_cache: None,
             write_gate: WriteGate::default(),
             access_telemetry: None,
+            relations: None,
         }
+    }
+
+    /// 注入关系网存储（用于 `memory_put(supersedes=...)` 建立 `Supersedes` 溯源边）
+    pub fn with_relations(mut self, relations: Arc<dyn crate::infra::RelationStore>) -> Self {
+        self.relations = Some(relations);
+        self
     }
 
     /// 启用访问事实异步写回（生产应从 `AccessTelemetry::channel()` 注入接收端）
@@ -392,6 +404,39 @@ impl MemoryService for DefaultMemoryService {
 
         let now = self.clock.now();
 
+        // 若调用方显式声明取代某条旧记忆，写入前先做目标校验与 AC-05 来源门禁
+        let supersede_target = if let Some(old_id) = req.supersedes {
+            let old_entry = store.get(&req.namespace, old_id).await?;
+            if old_entry.status != MemoryStatus::Active {
+                return Err(HubError::InvalidArgument(format!(
+                    "supersedes 目标记忆 {} 状态为 {}，仅支持取代 active 状态的记忆",
+                    old_id,
+                    old_entry.status.as_str()
+                )));
+            }
+            if let (Some(req_key), Some(old_key)) = (req.key.as_deref(), old_entry.key.as_deref()) {
+                if req_key == old_key {
+                    return Err(HubError::InvalidArgument(
+                        "同业务键更新本身走 upsert 修订，不得同时指定 supersedes 指向自身"
+                            .to_string(),
+                    ));
+                }
+            }
+            let incoming_prov = req.provenance.unwrap_or_default();
+            if incoming_prov == crate::domain::Provenance::ModelInferred
+                && old_entry.provenance != crate::domain::Provenance::ModelInferred
+            {
+                return Err(HubError::InvalidArgument(format!(
+                    "AC-05 拒绝: model_inferred 写入不得静默取代来源为 {} 的记忆；\
+                     请经人工审核或以用户明示/工具实证方式更新",
+                    old_entry.provenance.as_str()
+                )));
+            }
+            Some(old_entry)
+        } else {
+            None
+        };
+
         // upsert 语义：同 namespace + key 已存在则走修订
         if let Some(key) = &req.key {
             if let Some(existing) = store.get_by_key(&req.namespace, key).await? {
@@ -502,6 +547,46 @@ impl MemoryService for DefaultMemoryService {
             },
         };
         let saved = store.insert_initial(&entry).await?;
+
+        // 显式取代后置动作：封堵旧条目 valid_until 并建立 Supersedes 关系
+        if let Some(mut old_entry) = supersede_target {
+            if old_entry.id != saved.id {
+                let expected_old = old_entry.version;
+                old_entry.valid_until = req.occurred_at.or(Some(now));
+                old_entry.version += 1;
+                old_entry.updated_at = now;
+                old_entry.source_agent = auth.agent_id.clone();
+                store
+                    .revise(&old_entry, expected_old, VersionChange::Updated)
+                    .await?;
+
+                if let Some(relations) = &self.relations {
+                    let internal_ns = scope_name(&auth.account_id, &req.namespace);
+                    if let Err(e) = relations
+                        .add_relation(
+                            &internal_ns,
+                            &crate::domain::NewMemoryRelation {
+                                from_memory_id: saved.id,
+                                to_memory_id: old_entry.id,
+                                relation_kind: crate::domain::MemoryRelationKind::Supersedes,
+                                confidence: 1.0,
+                                source_evidence_id: None,
+                            },
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            namespace = %req.namespace,
+                            new_memory_id = %saved.id,
+                            old_memory_id = %old_entry.id,
+                            error = %e,
+                            "memory_put supersedes 关系写入失败：旧条目已封堵，溯源链缺失"
+                        );
+                    }
+                }
+            }
+        }
+
         self.invalidate_context_cache(auth, &req.namespace).await;
         Ok(saved)
     }
@@ -900,6 +985,7 @@ mod tests {
             occurred_at: None,
             provenance: None,
             pinned: None,
+            supersedes: None,
         }
     }
 
@@ -1444,6 +1530,91 @@ mod tests {
         assert_eq!(
             saved.updated_at, put.updated_at,
             "访问统计不得改 updated_at（否则分层参照时间被污染）"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_put_with_supersedes_closes_old_validity_and_records_relation() {
+        use crate::infra::RelationStore;
+        let grants = Arc::new(TestHubStore::default());
+        let mem = Arc::new(TestHubStore::default());
+        let svc = DefaultMemoryService::new(
+            mem.clone(),
+            test_embedder(),
+            Arc::new(GrantChecker::new(grants.clone())),
+        )
+        .with_relations(mem.clone());
+        let a = auth("agent-a", vec![Scope::Read, Scope::Write, Scope::Admin]);
+
+        let old = svc
+            .put(
+                &a,
+                PutRequest {
+                    kind: MemoryKind::Preference,
+                    provenance: Some(crate::domain::Provenance::UserStated),
+                    ..put_req("pref-ns", "偏好深色主题")
+                },
+            )
+            .await
+            .unwrap();
+
+        // AC-05：model_inferred 不得静默取代 user_stated
+        let blocked = svc
+            .put(
+                &a,
+                PutRequest {
+                    kind: MemoryKind::Preference,
+                    provenance: Some(crate::domain::Provenance::ModelInferred),
+                    supersedes: Some(old.id),
+                    ..put_req("pref-ns", "偏好浅色主题")
+                },
+            )
+            .await;
+        assert!(
+            matches!(blocked, Err(HubError::InvalidArgument(_))),
+            "model_inferred 不得取代 user_stated: {blocked:?}"
+        );
+
+        // user_stated 显式取代：封堵旧条目 valid_until 并建立 Supersedes 关系
+        let new_entry = svc
+            .put(
+                &a,
+                PutRequest {
+                    kind: MemoryKind::Preference,
+                    provenance: Some(crate::domain::Provenance::UserStated),
+                    supersedes: Some(old.id),
+                    ..put_req("pref-ns", "改用浅色主题")
+                },
+            )
+            .await
+            .unwrap();
+
+        let reloaded_old = svc
+            .get(
+                &a,
+                GetRequest {
+                    namespace: "pref-ns".into(),
+                    id: Some(old.id),
+                    key: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            reloaded_old.valid_until.is_some(),
+            "旧偏好必须被封堵 valid_until"
+        );
+        assert_eq!(reloaded_old.version, old.version + 1);
+
+        let rels = mem
+            .list_relations_from(&scoped_ns("pref-ns"), new_entry.id)
+            .await
+            .unwrap();
+        assert_eq!(rels.len(), 1);
+        assert_eq!(rels[0].to_memory_id, old.id);
+        assert_eq!(
+            rels[0].relation_kind,
+            crate::domain::MemoryRelationKind::Supersedes
         );
     }
 

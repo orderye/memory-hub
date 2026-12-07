@@ -356,6 +356,69 @@ pub struct ChatCognitiveInput {
     pub occurred_at: Option<DateTime<Utc>>,
 }
 
+/// 传给认知抽取器的只读历史记忆摘要（用于识别偏好反转与事实演化 `Supersedes`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistingMemoryHint {
+    pub id: Uuid,
+    pub kind: MemoryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<CognitiveLayer>,
+    pub content_excerpt: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<DateTime<Utc>>,
+}
+
+/// 从命名空间活跃记忆中筛选少量只读对照摘要（优先偏好/事实/模式/身份，按最近更新时间排序）
+pub fn build_existing_memory_hints(
+    entries: &[MemoryEntry],
+    now: DateTime<Utc>,
+    limit: usize,
+) -> Vec<ExistingMemoryHint> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut active: Vec<&MemoryEntry> = entries
+        .iter()
+        .filter(|e| e.status == MemoryStatus::Active && e.is_valid_at(now))
+        .filter(|e| !e.content.trim().is_empty())
+        .collect();
+    active.sort_by(|a, b| {
+        let priority = |e: &MemoryEntry| -> u8 {
+            match (e.kind, e.layer) {
+                (MemoryKind::Preference, _) | (_, Some(CognitiveLayer::Schema)) => 3,
+                (_, Some(CognitiveLayer::Identity)) => 3,
+                (MemoryKind::Fact, _) | (_, Some(CognitiveLayer::Fact)) => 2,
+                _ => 1,
+            }
+        };
+        priority(b)
+            .cmp(&priority(a))
+            .then(b.updated_at.cmp(&a.updated_at))
+            .then(b.id.cmp(&a.id))
+    });
+    active
+        .into_iter()
+        .take(limit)
+        .map(|e| {
+            let trimmed = e.content.trim();
+            let mut excerpt: String = trimmed.chars().take(160).collect();
+            if trimmed.chars().count() > 160 {
+                excerpt.push('…');
+            }
+            ExistingMemoryHint {
+                id: e.id,
+                kind: e.kind,
+                layer: e.layer,
+                content_excerpt: excerpt,
+                tags: e.tags.clone(),
+                occurred_at: e.occurred_at,
+            }
+        })
+        .collect()
+}
+
 /// Dreaming 回放缓冲中的单条会话消息（默认关闭，短期保留）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DreamTranscript {

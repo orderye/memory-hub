@@ -1808,6 +1808,11 @@
             ],
             "type": "string"
           },
+          "supersedes": {
+            "description": "显式取代的同命名空间旧记忆 ID（可选）：写入新记忆后封堵旧记忆有效期并建立 supersedes 关系；model_inferred 不可取代 user_stated/tool_verified",
+            "format": "uuid",
+            "type": "string"
+          },
           "tags": {
             "items": {
               "maxLength": 64,

@@ -262,15 +262,61 @@ impl ToolDispatcher {
 
         merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         merged.truncate(req.top_k.clamp(1, 50));
+
+        // 透出未决冲突标记：仅查命中结果涉及的命名空间（账户沙箱隔离），查询失败只告警不阻塞检索
+        let mut conflict_map: std::collections::HashMap<uuid::Uuid, Vec<uuid::Uuid>> =
+            std::collections::HashMap::new();
+        if !merged.is_empty() {
+            let scoped_store =
+                mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
+            let mut hit_namespaces: Vec<&str> =
+                merged.iter().map(|(_, e)| e.namespace.as_str()).collect();
+            hit_namespaces.sort_unstable();
+            hit_namespaces.dedup();
+            for ns in hit_namespaces {
+                match mem_core::IntegrationStore::list_proposals(
+                    &scoped_store,
+                    ns,
+                    Some(mem_core::ProposalStatus::Open),
+                )
+                .await
+                {
+                    Ok(proposals) => {
+                        for p in proposals {
+                            if p.kind == mem_core::IntegrationKind::Conflict {
+                                for mid in p.member_ids {
+                                    conflict_map.entry(mid).or_default().push(p.id);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            namespace = ns,
+                            "memory_search 读取未决冲突提案失败，跳过冲突标记"
+                        );
+                    }
+                }
+            }
+        }
+
         let items: Vec<Value> = merged
             .into_iter()
             .map(|(score, item)| {
-                json!({
+                let mut row = json!({
                     "score": score,
                     "memory": strip_embedding(
                         serde_json::to_value(&item).unwrap_or(Value::Null)
                     ),
-                })
+                });
+                if let Some(conflict_ids) = conflict_map.get(&item.id) {
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.insert("has_open_conflict".into(), Value::Bool(true));
+                        obj.insert("conflict_proposal_ids".into(), json!(conflict_ids));
+                    }
+                }
+                row
             })
             .collect();
 

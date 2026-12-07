@@ -208,7 +208,7 @@ async fn test_fact_evolution_supersedes() {
             valid_from: Some(Utc::now() - chrono::Duration::days(10)),
             valid_until: None,
             occurred_at: Some(Utc::now() - chrono::Duration::days(10)),
-            provenance: Provenance::default(),
+            provenance: Provenance::ModelInferred,
             pinned: false,
             last_accessed_at: None,
             spaced_access_count: 0,
@@ -306,7 +306,7 @@ async fn test_supersedes_secondary_write_failure_does_not_fail_main_flow() {
             valid_from: Some(Utc::now() - chrono::Duration::days(10)),
             valid_until: None,
             occurred_at: Some(Utc::now() - chrono::Duration::days(10)),
-            provenance: Provenance::default(),
+            provenance: Provenance::ModelInferred,
             pinned: false,
             last_accessed_at: None,
             spaced_access_count: 0,
@@ -939,7 +939,7 @@ async fn test_supersedes_target_picks_latest_matching_entry() {
         valid_from: Some(now - chrono::Duration::days(days_ago)),
         valid_until: None,
         occurred_at: Some(now - chrono::Duration::days(days_ago)),
-        provenance: Provenance::default(),
+        provenance: Provenance::ModelInferred,
         pinned: false,
         last_accessed_at: None,
         spaced_access_count: 0,
@@ -1455,5 +1455,167 @@ async fn test_evidence_idempotency_survives_beyond_window() {
     assert_eq!(
         second.evidence_id, first.evidence_id,
         "窗口外仍必须命中同一条证据，不得重复落证据"
+    );
+}
+
+#[tokio::test]
+async fn test_schema_maps_to_preference_and_intention_maps_to_fact() {
+    let store = Arc::new(TestHubStore::default());
+    let now = Utc::now();
+    let extractor = Arc::new(MockChatCognitiveExtractor::new().with_candidates(vec![
+        CognitiveCandidate {
+            content: "用户稳定偏好使用深色主题".to_string(),
+            scene: MemoryScene::Chat,
+            layer: CognitiveLayer::Schema,
+            confidence: 0.98,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: Some(now),
+            tags: vec!["ui".to_string()],
+            metadata: serde_json::json!({}),
+            relation_kind: None,
+            target_memory_id: None,
+        },
+        CognitiveCandidate {
+            content: "下周五前完成发布检查".to_string(),
+            scene: MemoryScene::Chat,
+            layer: CognitiveLayer::Intention,
+            confidence: 0.98,
+            valid_from: Some(now),
+            valid_until: Some(now + chrono::Duration::days(7)),
+            occurred_at: Some(now),
+            tags: vec!["release".to_string()],
+            metadata: serde_json::json!({}),
+            relation_kind: None,
+            target_memory_id: None,
+        },
+    ]));
+    let service = ChatCognitiveService::new(
+        store.clone(),
+        extractor,
+        CognitivePolicy {
+            mode: CognitiveGovernanceMode::FullAuto,
+            auto_accept_threshold: 0.9,
+            ..Default::default()
+        },
+    );
+    let input = ChatCognitiveInput {
+        namespace: "map-ns".to_string(),
+        session_id: "sess-map".to_string(),
+        messages: vec![ChatMessage {
+            role: ChatRole::User,
+            content: "我习惯深色主题，下周五前完成发布检查".to_string(),
+            timestamp: Some(now),
+        }],
+        occurred_at: Some(now),
+    };
+    let res = service.process_chat_session(&auth(), input).await.unwrap();
+    assert_eq!(res.committed_entries.len(), 2);
+    let pref = res
+        .committed_entries
+        .iter()
+        .find(|e| e.layer == Some(CognitiveLayer::Schema))
+        .unwrap();
+    assert_eq!(pref.kind, MemoryKind::Preference);
+    let intention = res
+        .committed_entries
+        .iter()
+        .find(|e| e.layer == Some(CognitiveLayer::Intention))
+        .unwrap();
+    assert_eq!(intention.kind, MemoryKind::Fact);
+}
+
+#[tokio::test]
+async fn test_auto_mode_downgrades_supersedes_targeting_user_stated_to_pending_review() {
+    let store = Arc::new(TestHubStore::default());
+    let now = Utc::now();
+    let old = store
+        .insert_initial(&MemoryEntry {
+            id: Uuid::new_v4(),
+            namespace: "ac05-ns".to_string(),
+            key: None,
+            kind: MemoryKind::Preference,
+            content: "用户偏好深色主题".to_string(),
+            tags: vec!["ui".to_string()],
+            metadata: serde_json::json!({}),
+            embedding: None,
+            embedding_model: None,
+            source_agent: "user-agent".to_string(),
+            confidence: 1.0,
+            status: MemoryStatus::Active,
+            version: 1,
+            expires_at: None,
+            merged_into: None,
+            created_at: now - chrono::Duration::days(90),
+            updated_at: now - chrono::Duration::days(90),
+            scene: Some(MemoryScene::Chat),
+            layer: Some(CognitiveLayer::Schema),
+            valid_from: None,
+            valid_until: None,
+            occurred_at: Some(now - chrono::Duration::days(90)),
+            provenance: Provenance::UserStated,
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: RetentionTier::L1,
+        })
+        .await
+        .unwrap();
+
+    let extractor =
+        Arc::new(
+            MockChatCognitiveExtractor::new().with_candidates(vec![CognitiveCandidate {
+                content: "用户改用浅色主题".to_string(),
+                scene: MemoryScene::Chat,
+                layer: CognitiveLayer::Schema,
+                confidence: 0.99,
+                valid_from: Some(now),
+                valid_until: None,
+                occurred_at: Some(now),
+                tags: vec!["ui".to_string()],
+                metadata: serde_json::json!({}),
+                relation_kind: Some(MemoryRelationKind::Supersedes),
+                target_memory_id: Some(old.id),
+            }]),
+        );
+
+    let service = ChatCognitiveService::new(
+        store.clone(),
+        extractor,
+        CognitivePolicy {
+            mode: CognitiveGovernanceMode::FullAuto,
+            auto_accept_threshold: 0.9,
+            ..Default::default()
+        },
+    );
+
+    let res = service
+        .process_chat_session(
+            &auth(),
+            ChatCognitiveInput {
+                namespace: "ac05-ns".to_string(),
+                session_id: "sess-ac05".to_string(),
+                messages: vec![ChatMessage {
+                    role: ChatRole::User,
+                    content: "今天用浅色主题吧".to_string(),
+                    timestamp: Some(now),
+                }],
+                occurred_at: Some(now),
+            },
+        )
+        .await
+        .unwrap();
+
+    // AC-05：自动模式不得静默封堵 user_stated 旧偏好，必须降级为 PendingReview 提案
+    assert!(res.committed_entries.is_empty());
+    assert_eq!(res.proposals.len(), 1);
+    assert_eq!(
+        res.proposals[0].status,
+        CognitiveProposalStatus::PendingReview
+    );
+    let reloaded_old = store.get("ac05-ns", old.id).await.unwrap();
+    assert!(
+        reloaded_old.valid_until.is_none(),
+        "未人工审核前旧 user_stated 记忆不得被封堵"
     );
 }

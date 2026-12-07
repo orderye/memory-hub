@@ -332,14 +332,7 @@ impl ChatCognitiveService {
             }
         };
 
-        // 步骤 2：调用注入的模型抽取器提炼结构化候选
-        let raw_candidates = self.extractor.extract_candidates(&input).await?;
-
-        // 步骤 3：规则预处理与校验
-        let mut committed_entries = Vec::new();
-        let mut proposals = Vec::new();
-
-        // 查询当前活跃事实用于冲突/重复与演化比对
+        // 查询当前活跃事实：既作为只读历史对照传给抽取器（识别偏好反转/演化），也用于后续查重与取代校验
         let existing_memories = self
             .store
             .all_in_namespace_limited(&input.namespace, false, SCAN_LIMIT)
@@ -347,6 +340,18 @@ impl ChatCognitiveService {
             .into_iter()
             .filter(|e| e.status == MemoryStatus::Active)
             .collect::<Vec<_>>();
+        let existing_hints =
+            crate::domain::build_existing_memory_hints(&existing_memories, now, 20);
+
+        // 步骤 2：调用注入的模型抽取器提炼结构化候选（附带只读历史对照）
+        let raw_candidates = self
+            .extractor
+            .extract_candidates_with_context(&input, &existing_hints)
+            .await?;
+
+        // 步骤 3：规则预处理与校验
+        let mut committed_entries = Vec::new();
+        let mut proposals = Vec::new();
 
         // 同批查重：本循环内已提交的条目也要参与比对，否则同一次抽取返回的
         // 两个相同候选会各自入库（existing_memories 是循环开始前的快照）
@@ -424,8 +429,16 @@ impl ChatCognitiveService {
                     // 此前 FullAuto 无条件自动入库，使阈值形同虚设（只剩 <0.5 的底线过滤）
                     let should_auto_accept =
                         candidate.confidence >= self.policy.auto_accept_threshold;
+                    // AC-05：模型推断不得在自动模式下静默封堵 user_stated / tool_verified 旧记忆，
+                    // 命中时强制降级为待审提案，交由人工/显式流程确认。
+                    let supersedes_protected = supersedes_target.is_some_and(|old_id| {
+                        existing_memories.iter().any(|e| {
+                            e.id == old_id
+                                && e.provenance != crate::domain::Provenance::ModelInferred
+                        })
+                    });
 
-                    if should_auto_accept {
+                    if should_auto_accept && !supersedes_protected {
                         let entry = self
                             .commit_candidate(
                                 &auth.agent_id,
@@ -438,6 +451,18 @@ impl ChatCognitiveService {
                             .await?;
                         batch_committed.insert((content_key, scene_key));
                         committed_entries.push(entry);
+                    } else if supersedes_protected {
+                        let record = self
+                            .persist_proposal(
+                                &input.namespace,
+                                candidate,
+                                evidence.id,
+                                CognitiveProposalStatus::PendingReview,
+                                None,
+                                now,
+                            )
+                            .await?;
+                        proposals.push(record);
                     } else {
                         // 低于阈值的处置按模式区分：
                         // - SemiAuto：进入待审提案队列（人工可救回），同样必须落库
@@ -638,8 +663,8 @@ impl ChatCognitiveService {
             CognitiveLayer::Summary => MemoryKind::Note,
             CognitiveLayer::Identity => MemoryKind::Fact,
             CognitiveLayer::Knowledge => MemoryKind::Skill,
-            CognitiveLayer::Schema => MemoryKind::Procedure,
-            CognitiveLayer::Intention => MemoryKind::Preference,
+            CognitiveLayer::Schema => MemoryKind::Preference,
+            CognitiveLayer::Intention => MemoryKind::Fact,
             CognitiveLayer::Raw => MemoryKind::Episode,
         };
 

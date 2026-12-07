@@ -130,6 +130,8 @@ pub const REASON_SUPERSEDING_VERSION_CANDIDATE: &str = "superseding_version_cand
 pub const REASON_RELATED_ONLY: &str = "related_only";
 /// 业务键相同但正文不同
 pub const REASON_KEY_CONFLICT: &str = "key_conflict";
+/// 同主题记忆存在否定极性反转（肯定 vs 否定）
+pub const REASON_NEGATION_POLARITY_CONFLICT: &str = "negation_polarity_conflict";
 
 /// 一个候选对
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -12,7 +12,8 @@
 
 use crate::candidates::{
     CandidatePair, CandidateRelation, REASON_ENVIRONMENT_MISMATCH, REASON_KEY_CONFLICT,
-    REASON_SEMANTIC_TOPIC_CONFLICT, REASON_SUPERSEDING_VERSION_CANDIDATE,
+    REASON_NEGATION_POLARITY_CONFLICT, REASON_SEMANTIC_TOPIC_CONFLICT,
+    REASON_SUPERSEDING_VERSION_CANDIDATE,
 };
 use crate::detectors::duplicate::UnionFind;
 use crate::types::{ConflictGroup, ConflictKind};
@@ -242,6 +243,11 @@ fn describe(
                 format!(
                     "适用环境不同但内容高度相似 ({:.2})，不可跨环境合并",
                     similarity
+                )
+            } else if reason_code == REASON_NEGATION_POLARITY_CONFLICT {
+                format!(
+                    "同主题记忆存在否定极性冲突 (相似度 {:.2}, 分歧度 {:.2})，不可自动合并",
+                    similarity, divergence
                 )
             } else if reason_code == REASON_SEMANTIC_TOPIC_CONFLICT {
                 format!(

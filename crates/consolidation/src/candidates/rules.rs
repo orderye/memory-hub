@@ -292,8 +292,16 @@ fn lexical_candidates(
             continue;
         }
         let similarity = jaccard(&token_sets[i], &token_sets[j]);
+        let negation_flip = has_negation_polarity_flip(&a.content, &b.content);
         if similarity < min_similarity {
-            continue;
+            // 否定极性反转在短句中会拉低原始 Jaccard（如“偏好暗黑主题” vs “不要使用暗黑主题”），
+            // 仅在极性确实相反且去掉否定词后核心词元高度重合时进入 R8 冲突检测。
+            if !(negation_flip
+                && stripped_negation_jaccard(&a.content, &b.content) >= 0.60
+                && a.scene == b.scene)
+            {
+                continue;
+            }
         }
 
         let env_a = env_labels(a);
@@ -312,6 +320,18 @@ fn lexical_candidates(
         }
 
         let scene_agrees = a.scene == b.scene;
+        if negation_flip && scene_agrees {
+            // R8 同主题否定极性反转：归类为冲突提案，绝不自动合并
+            out.push(CandidatePair::new(
+                a.id,
+                b.id,
+                CandidateRelation::Conflict,
+                CandidateSource::Lexical,
+                similarity.max(stripped_negation_jaccard(&a.content, &b.content)),
+                REASON_NEGATION_POLARITY_CONFLICT,
+            ));
+            continue;
+        }
         let tag_overlap = a
             .tags
             .iter()
@@ -344,6 +364,94 @@ fn lexical_candidates(
         }
     }
     out
+}
+
+/// 中文确定性否定词表（保守选取，避免误伤“不错/不同/不断”等非否定反转词）
+const ZH_NEGATION_CUES: &[&str] = &[
+    "不是",
+    "不要",
+    "不再",
+    "不能",
+    "不可",
+    "不得",
+    "不应",
+    "禁止",
+    "禁用",
+    "切忌",
+    "切勿",
+    "严禁",
+    "不允许",
+    "不喜欢",
+    "不偏好",
+    "不推荐",
+    "不建议",
+    "不使用",
+    "不采用",
+    "不启用",
+    "不开启",
+    "不接受",
+    "拒绝",
+    "别用",
+    "勿用",
+];
+
+/// 英文确定性否定词元（按词边界匹配，避免 not 命中 note/nothing）
+const EN_NEGATION_TOKENS: &[&str] = &[
+    "not",
+    "no",
+    "never",
+    "dont",
+    "don't",
+    "cannot",
+    "cant",
+    "can't",
+    "wont",
+    "won't",
+    "forbid",
+    "forbidden",
+    "disable",
+    "disabled",
+    "avoid",
+    "prohibit",
+    "prohibited",
+];
+
+/// 判断文本是否包含确定性否定表达
+fn has_negation_cue(text: &str) -> bool {
+    if ZH_NEGATION_CUES.iter().any(|cue| text.contains(cue)) {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
+        .any(|w| !w.is_empty() && EN_NEGATION_TOKENS.contains(&w))
+}
+
+/// 两条文本是否存在否定极性反转（一方含明确否定表达，另一方不含）
+fn has_negation_polarity_flip(a: &str, b: &str) -> bool {
+    has_negation_cue(a) != has_negation_cue(b)
+}
+
+/// 剥离否定词后的核心词元 Jaccard 相似度（用于短句否定反转校验）
+fn stripped_negation_jaccard(a: &str, b: &str) -> f32 {
+    fn strip_negation(s: &str) -> String {
+        let mut out = s.to_string();
+        for cue in ZH_NEGATION_CUES {
+            out = out.replace(cue, " ");
+        }
+        let words: Vec<&str> = out
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\'' || !c.is_ascii()))
+            .filter(|w| !w.is_empty() && !EN_NEGATION_TOKENS.contains(&w.to_lowercase().as_str()))
+            .collect();
+        words.join(" ")
+    }
+    let ta: HashSet<String> = mem_core::fts_doc_tokens(&strip_negation(a))
+        .into_iter()
+        .collect();
+    let tb: HashSet<String> = mem_core::fts_doc_tokens(&strip_negation(b))
+        .into_iter()
+        .collect();
+    jaccard(&ta, &tb)
 }
 
 /// 词元 Jaccard 相似度
@@ -519,6 +627,46 @@ mod tests {
                 .any(|p| p.relation == CandidateRelation::Conflict
                     && p.reason_code == REASON_ENVIRONMENT_MISMATCH),
             "环境标签冲突必须是冲突候选：{pairs:#?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_negation_polarity_flip_is_conflict() {
+        let mut a = entry("用户偏好使用暗黑主题界面");
+        a.kind = MemoryKind::Preference;
+        let mut b = entry("用户不要使用暗黑主题界面");
+        b.kind = MemoryKind::Preference;
+        let store = store::InMemoryHubStore::new();
+        let entries = vec![a, b];
+        let pairs = RulesCandidateFinder::new()
+            .find_candidates(&ctx(&store, &entries))
+            .await
+            .unwrap()
+            .pairs;
+        assert!(
+            pairs
+                .iter()
+                .any(|p| p.relation == CandidateRelation::Conflict
+                    && p.reason_code == REASON_NEGATION_POLARITY_CONFLICT),
+            "中文偏好否定反转必须判为冲突：{pairs:#?}"
+        );
+
+        let mut en_a = entry("Always use dark theme in editor");
+        en_a.kind = MemoryKind::Preference;
+        let mut en_b = entry("Never use dark theme in editor");
+        en_b.kind = MemoryKind::Preference;
+        let en_entries = vec![en_a, en_b];
+        let en_pairs = RulesCandidateFinder::new()
+            .find_candidates(&ctx(&store, &en_entries))
+            .await
+            .unwrap()
+            .pairs;
+        assert!(
+            en_pairs
+                .iter()
+                .any(|p| p.relation == CandidateRelation::Conflict
+                    && p.reason_code == REASON_NEGATION_POLARITY_CONFLICT),
+            "英文偏好否定反转必须判为冲突：{en_pairs:#?}"
         );
     }
 }

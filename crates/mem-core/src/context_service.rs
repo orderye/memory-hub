@@ -9,12 +9,14 @@
 use crate::access::{ensure_read, ensure_write};
 use crate::account_scope::scope_name;
 use crate::domain::{
-    CognitiveProposalStatus, ContextFeedback, MemoryEntry, MemoryStatus, PageStatus,
+    CognitiveProposalStatus, ContextFeedback, IntegrationKind, MemoryEntry, MemoryStatus,
+    PageStatus, ProposalStatus,
 };
 use crate::infra::{AccessChecker, ContextStore};
 use chrono::Utc;
 use common::{AuthCtx, Result};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -141,6 +143,18 @@ impl ContextService {
                 })
                 .await?;
         }
+        // FC-06：正面采纳（used=true）视为有效唤醒，异步/尽力写回访问统计以延长半衰期，
+        // 写回失败只记告警，不阻塞反馈本身入库。
+        if used && !memory_ids.is_empty() {
+            if let Err(e) = self.store.record_access(&internal, memory_ids, now).await {
+                tracing::warn!(
+                    error = %e,
+                    namespace,
+                    count = memory_ids.len(),
+                    "FC-06 正面采纳访问统计写回失败（不影响反馈记录）"
+                );
+            }
+        }
         Ok(targets.len())
     }
 
@@ -199,6 +213,33 @@ impl ContextService {
                 .then(b.id.cmp(&a.id))
         });
 
+        // 查询当前命名空间的未决冲突提案，用于在 must_know 中透出冲突警示
+        let mut open_conflict_map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        let mut open_conflicts = 0usize;
+        match self
+            .store
+            .list_proposals(internal, Some(ProposalStatus::Open))
+            .await
+        {
+            Ok(proposals) => {
+                for p in proposals {
+                    if p.kind == IntegrationKind::Conflict {
+                        open_conflicts += 1;
+                        for mid in p.member_ids {
+                            open_conflict_map.entry(mid).or_default().push(p.id);
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    namespace,
+                    "Injected Context 读取未决冲突提案失败，本次不附加冲突标记"
+                );
+            }
+        }
+
         // 留出约 15% 给页面/索引，避免 must_know 吃光预算
         let must_budget = (budget * 85 / 100).max(50);
         let mut used = 0usize;
@@ -212,14 +253,21 @@ impl ContextService {
             }
             used += cost;
             remaining = budget.saturating_sub(used);
-            must_know.push(json!({
+            let mut item = json!({
                 "memory_id": memory.id,
                 "content": memory.content,
                 "kind": memory.kind.as_str(),
                 "layer": memory.layer.map(|l| l.as_str()),
                 "confidence": memory.confidence,
                 "why": why_memory(memory),
-            }));
+            });
+            if let Some(conflict_ids) = open_conflict_map.get(&memory.id) {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("has_open_conflict".into(), Value::Bool(true));
+                    obj.insert("conflict_proposal_ids".into(), json!(conflict_ids));
+                }
+            }
+            must_know.push(item);
         }
 
         let mut pages = Vec::new();
@@ -299,6 +347,7 @@ impl ContextService {
             "index": {
                 "active_memories": active_count,
                 "pages": total_pages,
+                "open_conflicts": open_conflicts,
                 "note": "更详细内容用 memory_search / memory_page_get 查询",
             },
             "generated_at": now,

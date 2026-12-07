@@ -170,6 +170,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
         DefaultMemoryService::new(store.clone(), embedder.clone(), access.clone())
             .with_retriever(retriever)
             .with_context_cache(context_store.clone())
+            .with_relations(store.clone())
             .with_write_gate(mem_core::WriteGate::parse(&cfg.eva_write_gate))
             .with_access_telemetry(access_telemetry),
     );

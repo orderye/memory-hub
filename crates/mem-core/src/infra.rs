@@ -589,14 +589,20 @@ pub trait LlmUsageSink: Send + Sync {
     async fn record(&self, event: LlmUsageEvent);
 }
 
-/// ContextService 所需的存储能力组合（页面/记忆/授权/提案/缓存/反馈/成本）。
+/// ContextService 所需的存储能力组合（页面/记忆/授权/提案/整合/缓存/反馈/成本）。
 pub trait ContextStore:
-    PageStore + CognitiveProposalStore + ContextCacheStore + ContextFeedbackStore + LlmUsageStore
+    PageStore
+    + CognitiveProposalStore
+    + IntegrationStore
+    + ContextCacheStore
+    + ContextFeedbackStore
+    + LlmUsageStore
 {
 }
 impl<T> ContextStore for T where
     T: PageStore
         + CognitiveProposalStore
+        + IntegrationStore
         + ContextCacheStore
         + ContextFeedbackStore
         + LlmUsageStore
@@ -1107,6 +1113,17 @@ pub trait ChatCognitiveExtractor: Send + Sync {
         &self,
         input: &ChatCognitiveInput,
     ) -> Result<Vec<CognitiveCandidate>>;
+
+    /// 带只读历史对照上下文的抽取（用于识别偏好反转与事实演化 `Supersedes`）。
+    /// 默认委托 `extract_candidates`，既有实现与测试替身无需改动。
+    async fn extract_candidates_with_context(
+        &self,
+        input: &ChatCognitiveInput,
+        existing_context: &[crate::domain::ExistingMemoryHint],
+    ) -> Result<Vec<CognitiveCandidate>> {
+        let _ = existing_context;
+        self.extract_candidates(input).await
+    }
 }
 
 /// Eva 治理与规程版本存储（Phase 1）

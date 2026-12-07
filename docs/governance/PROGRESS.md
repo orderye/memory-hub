@@ -458,3 +458,16 @@
 **升级注意**
 - v7 是**不兼容唤醒**：旧二进制（≤ v6）无法读取新快照。降级前必须先在新版本下完成恢复，
   或保留新二进制。已写入 `docs/backup-restore.md`。
+
+### 偏好反转与冲突消解定向升级（✅，2026-12-07）
+
+**改了什么**
+- **Phase 1（P0）**：
+  - 修正 `ChatCognitiveService::commit_candidate` 的 `CognitiveLayer → MemoryKind` 映射：`Schema → Preference`、`Intention → Fact`，与 `CHAT_MEMORY.md` 规范对齐。
+  - `consolidation` 规则模式新增 R8 否定极性冲突检测（`REASON_NEGATION_POLARITY_CONFLICT`），中英确定性肯定/否定反转归入 `Conflict` 待审提案（绝不自动合并）；`consolidation_eval` 的 `negation-1` 升级为 `conflict_pairs`。
+- **Phase 2（P1）**：
+  - `PutRequest` 与 MCP `memory_put` 新增可选 `supersedes: Option<Uuid>`，写入新记忆时原子封堵同命名空间旧记忆 `valid_until` 并写入 `Supersedes` 关系；`AC-05` 门禁拒绝 `model_inferred` 静默取代 `user_stated`/`tool_verified`；同步刷新 `tool_schemas.golden.json`。
+- **Phase 3（P1）**：
+  - 新增 `ExistingMemoryHint` 与 `ChatCognitiveExtractor::extract_candidates_with_context`；`ChatCognitiveService` 与 `DreamingService` 抽取前注入最近活跃偏好/事实只读对照；`LlmCognitiveExtractor` 支持解析 `supersedes_memory_id` 并按传入白名单校验防幻觉；自动模式下 `model_inferred` 取代 `user_stated`/`tool_verified` 强制降级为 `PendingReview`。
+- **Phase 4（P2）**：
+  - `ContextStore` 扩展 `IntegrationStore`；`memory_context_get` 与 `memory_search` 对命中 `Open` 冲突提案的记忆附带 `has_open_conflict` 与 `conflict_proposal_ids`；`memory_context_feedback(used=true)` 联动 `record_access` 闭环 `FC-06` 正面采纳唤醒。

@@ -251,10 +251,8 @@ fn dataset() -> Vec<Sample> {
     s.entries.push(EntrySpec::new("该方案不是生产环境推荐方案"));
     s.entries.push(EntrySpec::new("该方案是生产环境推荐方案"));
     s.no_merge_pairs.push((0, 1));
-    // 否定对照：规范化不会把"不是 X"折叠成"X"，但词法仍高度重叠，
-    // 因此系统应把它作为待审候选提出来，绝不能自动合并。
-    // （已知限制：规则模式不识别否定极性，不会把它判成"冲突"。）
-    s.candidate_pairs.push((0, 1));
+    // 否定对照：R8 否定极性检测将同主题肯定/否定表述识别为冲突提案，绝不自动合并。
+    s.conflict_pairs.push((0, 1));
     samples.push(s);
 
     // ===== 7. 同一事实的时间更新（同 key + 时间可定序 → 版本候选） =====

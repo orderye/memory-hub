@@ -246,6 +246,11 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "pinned": {
                         "type": "boolean",
                         "description": "置顶豁免衰减标记（可选）"
+                    },
+                    "supersedes": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "显式取代的同命名空间旧记忆 ID（可选）：写入新记忆后封堵旧记忆有效期并建立 supersedes 关系；model_inferred 不可取代 user_stated/tool_verified"
                     }
                 }
             }),

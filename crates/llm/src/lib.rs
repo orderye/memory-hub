@@ -20,12 +20,13 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use common::{AppConfig, HubError, Result};
 use mem_core::{
-    ChatCognitiveExtractor, ChatCognitiveInput, CognitiveCandidate, CognitiveLayer, LlmUsageEvent,
-    LlmUsageSink, MemoryScene,
+    ChatCognitiveExtractor, ChatCognitiveInput, CognitiveCandidate, CognitiveLayer,
+    ExistingMemoryHint, LlmUsageEvent, LlmUsageSink, MemoryRelationKind, MemoryScene,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{warn, Instrument};
@@ -47,10 +48,11 @@ const SYSTEM_PROMPT: &str = r#"你是 Memory Hub 的记忆整理器，不是对�
 
 任务：判断哪些信息值得跨会话长期记住，并输出结构化候选。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
-{"candidates":[{"content":"独立、可验证的陈述","scene":"chat|working|coding","layer":"raw|fact|summary|identity|knowledge|schema|intention","confidence":0.0,"tags":["..."],"valid_from":null,"valid_until":null,"occurred_at":null}]}
+{"candidates":[{"content":"独立、可验证的陈述","scene":"chat|working|coding","layer":"raw|fact|summary|identity|knowledge|schema|intention","confidence":0.0,"tags":["..."],"valid_from":null,"valid_until":null,"occurred_at":null,"supersedes_memory_id":null}]}
 
 规则：
 - 只记未来大概率复用的事实、稳定偏好、身份/角色、领域知识、稳定模式、明确意图；
+- 若输入包含 existing_memories 且新对话明确反转、废止或更新其中某条旧记忆，填写对应的 supersedes_memory_id（必须是 existing_memories 中已有的 id，严禁编造）；
 - 一次性的寒暄、临时状态、重复内容、模型自己的猜测不要记；
 - 不记凭证、密钥、密码、邮箱、电话、身份证号等敏感信息；
 - 每条 content 独立成句、可被证据支持，不超过 500 字；最多 20 条；
@@ -187,8 +189,11 @@ impl LlmCognitiveExtractor {
         (messages, truncated)
     }
 
-    /// 解析模型返回文本：允许 Markdown 围栏与前后说明，只取第一个 JSON 对象。
-    fn parse_candidates(text: &str) -> Result<Vec<CognitiveCandidate>> {
+    /// 解析模型返回文本，并将 `supersedes_memory_id` 限制在传入的历史白名单内（防幻觉编造 UUID）。
+    fn parse_candidates_with_allowed(
+        text: &str,
+        allowed_supersedes: &HashSet<Uuid>,
+    ) -> Result<Vec<CognitiveCandidate>> {
         let trimmed = text.trim();
         let json_text = match (trimmed.find('{'), trimmed.rfind('}')) {
             (Some(start), Some(end)) if end > start => &trimmed[start..=end],
@@ -209,7 +214,7 @@ impl LlmCognitiveExtractor {
             if out.len() >= MAX_CANDIDATES {
                 break;
             }
-            let Some(candidate) = Self::to_candidate(c) else {
+            let Some(candidate) = Self::to_candidate(c, allowed_supersedes) else {
                 continue;
             };
             out.push(candidate);
@@ -217,7 +222,10 @@ impl LlmCognitiveExtractor {
         Ok(out)
     }
 
-    fn to_candidate(c: ModelCandidate) -> Option<CognitiveCandidate> {
+    fn to_candidate(
+        c: ModelCandidate,
+        allowed_supersedes: &HashSet<Uuid>,
+    ) -> Option<CognitiveCandidate> {
         let content = c.content.trim().to_string();
         if content.is_empty() || content.chars().count() > MAX_CANDIDATE_CHARS {
             return None;
@@ -235,6 +243,12 @@ impl LlmCognitiveExtractor {
         let mut tags = c.tags;
         tags.truncate(32);
         let confidence = c.confidence.unwrap_or(0.7).clamp(0.0, 1.0);
+        let target_memory_id = c
+            .supersedes_memory_id
+            .as_deref()
+            .and_then(|raw| Uuid::parse_str(raw.trim()).ok())
+            .filter(|id| allowed_supersedes.contains(id));
+        let relation_kind = target_memory_id.map(|_| MemoryRelationKind::Supersedes);
         Some(CognitiveCandidate {
             content,
             scene,
@@ -245,8 +259,8 @@ impl LlmCognitiveExtractor {
             occurred_at: parse_time(c.occurred_at.as_deref()),
             tags,
             metadata: Value::Null,
-            relation_kind: None,
-            target_memory_id: None,
+            relation_kind,
+            target_memory_id,
         })
     }
 }
@@ -267,6 +281,14 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
         &self,
         input: &ChatCognitiveInput,
     ) -> Result<Vec<CognitiveCandidate>> {
+        self.extract_candidates_with_context(input, &[]).await
+    }
+
+    async fn extract_candidates_with_context(
+        &self,
+        input: &ChatCognitiveInput,
+        existing_context: &[ExistingMemoryHint],
+    ) -> Result<Vec<CognitiveCandidate>> {
         let (messages, truncated) = Self::build_messages(input);
         if messages.is_empty() {
             return Ok(Vec::new());
@@ -280,12 +302,38 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
             );
         }
 
-        let user_payload = json!({
-            "namespace": input.namespace,
-            "session_id": input.session_id,
-            "truncated": truncated,
-            "messages": messages,
-        });
+        let allowed_supersedes: HashSet<Uuid> = existing_context.iter().map(|h| h.id).collect();
+        let existing_memories: Vec<Value> = existing_context
+            .iter()
+            .take(20)
+            .map(|h| {
+                json!({
+                    "id": h.id,
+                    "kind": h.kind.as_str(),
+                    "layer": h.layer.map(|l| l.as_str()),
+                    "content": h.content_excerpt,
+                    "tags": h.tags,
+                    "occurred_at": h.occurred_at,
+                })
+            })
+            .collect();
+
+        let user_payload = if existing_memories.is_empty() {
+            json!({
+                "namespace": input.namespace,
+                "session_id": input.session_id,
+                "truncated": truncated,
+                "messages": messages,
+            })
+        } else {
+            json!({
+                "namespace": input.namespace,
+                "session_id": input.session_id,
+                "truncated": truncated,
+                "existing_memories": existing_memories,
+                "messages": messages,
+            })
+        };
         let body = json!({
             "model": self.model,
             "temperature": 0.0,
@@ -340,7 +388,7 @@ impl ChatCognitiveExtractor for LlmCognitiveExtractor {
             .ok_or_else(|| {
                 HubError::Internal(anyhow::anyhow!("LLM 响应缺少 choices[0].message.content"))
             })?;
-        let candidates = Self::parse_candidates(&content)?;
+        let candidates = Self::parse_candidates_with_allowed(&content, &allowed_supersedes)?;
         self.report_usage(input, started, true, usage, None).await;
         Ok(candidates)
     }
@@ -397,6 +445,8 @@ struct ModelCandidate {
     valid_until: Option<String>,
     #[serde(default)]
     occurred_at: Option<String>,
+    #[serde(default)]
+    supersedes_memory_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -616,5 +666,46 @@ mod usage_tests {
         assert_eq!(events[0].prompt_tokens, 12);
         assert_eq!(events[0].completion_tokens, 3);
         assert_eq!(events[0].model, "test-model");
+    }
+
+    #[test]
+    fn parse_candidates_whitelists_supersedes_memory_id() {
+        let valid_id = Uuid::new_v4();
+        let hallucinated_id = Uuid::new_v4();
+        let mut allowed = HashSet::new();
+        allowed.insert(valid_id);
+
+        let raw = json!({
+            "candidates": [
+                {
+                    "content": "用户现在偏好浅色主题",
+                    "scene": "chat",
+                    "layer": "schema",
+                    "confidence": 0.92,
+                    "supersedes_memory_id": valid_id.to_string()
+                },
+                {
+                    "content": "用户偏好早间同步",
+                    "scene": "chat",
+                    "layer": "schema",
+                    "confidence": 0.85,
+                    "supersedes_memory_id": hallucinated_id.to_string()
+                }
+            ]
+        })
+        .to_string();
+
+        let parsed = LlmCognitiveExtractor::parse_candidates_with_allowed(&raw, &allowed).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0].relation_kind,
+            Some(MemoryRelationKind::Supersedes)
+        );
+        assert_eq!(parsed[0].target_memory_id, Some(valid_id));
+        assert_eq!(
+            parsed[1].relation_kind, None,
+            "白名单外 UUID 必须丢弃防幻觉"
+        );
+        assert_eq!(parsed[1].target_memory_id, None);
     }
 }

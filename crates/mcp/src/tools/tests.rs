@@ -2430,6 +2430,7 @@ async fn test_memory_write_invalidates_context_cache() {
                 occurred_at: None,
                 provenance: None,
                 pinned: None,
+                supersedes: None,
             },
         )
         .await
@@ -2444,4 +2445,50 @@ async fn test_memory_write_invalidates_context_cache() {
         1,
         "写入后不应返回旧缓存"
     );
+
+    // 写入未决冲突提案，验证 context_get 透出 has_open_conflict 以及 used=true 反馈触发 FC-06 访问统计
+    let internal = mem_core::scope_name(&auth.account_id, "cache-ns");
+    let mem_id = uuid::Uuid::parse_str(
+        second["must_know"].as_array().unwrap()[0]["memory_id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let proposal = mem_core::IntegrationProposal {
+        id: uuid::Uuid::new_v4(),
+        namespace: internal.clone(),
+        kind: mem_core::IntegrationKind::Conflict,
+        member_ids: vec![mem_id, uuid::Uuid::new_v4()],
+        similarity: 0.88,
+        suggested_survivor: Some(mem_id),
+        status: mem_core::ProposalStatus::Open,
+        resolution_note: None,
+        created_at: chrono::Utc::now(),
+        resolved_at: None,
+        metadata: serde_json::json!({}),
+    };
+    mem_core::IntegrationStore::save_proposal(store.as_ref(), &proposal)
+        .await
+        .unwrap();
+
+    let with_conflict = context
+        .get(&auth, "cache-ns", Some(500), true)
+        .await
+        .unwrap();
+    assert_eq!(with_conflict["index"]["open_conflicts"].as_u64(), Some(1));
+    assert_eq!(
+        with_conflict["must_know"].as_array().unwrap()[0]["has_open_conflict"].as_bool(),
+        Some(true)
+    );
+
+    let context_id = uuid::Uuid::parse_str(with_conflict["context_id"].as_str().unwrap()).unwrap();
+    context
+        .record_feedback(&auth, "cache-ns", context_id, &[mem_id], true, None)
+        .await
+        .unwrap();
+    let reloaded = mem_core::MemoryStore::get(store.as_ref(), &internal, mem_id)
+        .await
+        .unwrap();
+    assert_eq!(reloaded.spaced_access_count, 1);
+    assert!(reloaded.last_accessed_at.is_some());
 }
