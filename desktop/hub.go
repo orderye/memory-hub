@@ -174,6 +174,9 @@ func (h *Hub) SaveConfig(cfg config.Config) error {
 	if _, _, err := net.SplitHostPort(cfg.MCPBind); err != nil {
 		return fmt.Errorf("MCP 监听地址 %q 应为 host:port", cfg.MCPBind)
 	}
+	if _, _, err := net.SplitHostPort(cfg.AuthBind); err != nil {
+		return fmt.Errorf("授权服务监听地址 %q 应为 host:port", cfg.AuthBind)
+	}
 	if cfg.Profile != "lite" && cfg.Profile != "production" {
 		return fmt.Errorf("部署档位 %q 只能是 lite 或 production", cfg.Profile)
 	}

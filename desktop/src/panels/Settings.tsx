@@ -78,6 +78,21 @@ export default function Settings() {
       </Field>
 
       <Field className="flex flex-col gap-1.5">
+        <FieldLabel className="text-sm font-medium">授权服务监听地址</FieldLabel>
+        <GlassInput
+          size="lg"
+          value={cfg.authBind}
+          onValueChange={(value) => update({ authBind: value })}
+          clearLabel="清除"
+          className="w-full"
+        />
+        <span className="text-xs text-neutral-500 dark:text-neutral-400">
+          外部 Agent 取令牌与登录控制台的地址。默认只绑回环（127.0.0.1），不暴露到网络；
+          改成对外地址前请确认这台机器在可信网络里。
+        </span>
+      </Field>
+
+      <Field className="flex flex-col gap-1.5">
         <FieldLabel className="text-sm font-medium">PostgreSQL 端口</FieldLabel>
         <GlassInput
           size="lg"
