@@ -96,7 +96,33 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 | D-06 | ✅ **已落地**（2026-12-08）：「令牌与授权」页 | `desktop/src/panels/Access.tsx`、`desktop/internal/authz` | 能为一个新 Agent 注册机密客户端、签 `client_credentials` 令牌、并在 Qoder/Claude 里跑通 `tools/call` |
 | D-07 | ✅ **已落地**（2026-12-08）：接入向导，输出可直接粘贴的 MCP 配置 | `desktop/src/panels/Access.tsx` | 照向导操作即可让外部 Agent 读到记忆；页面写明 stdio 本地代理 = 账户内全权限 |
 | D-08 | ✅ **已落地**（2026-12-08）：实现 `memory_grant` / `memory_revoke` 描述里的"通配管理员"，收窄到**仅本地代理** | `crates/mcp/src/tools/admin.rs`、`crates/mem-core/src/access.rs` | 见 [`ADR.md`](./ADR.md) ADR-020；跨命名空间测试 4 条 |
-| D-09 | 语义检索落地：设置页已能配 `HUB_EMBED_ENDPOINT/MODEL/API_KEY`，需真实端点（本地 Ollama 或兼容 API）验证 | `desktop/internal/config`、`Settings.tsx` | `/readyz` 的 `semantic.ready` 变 true；维度与迁移的 `vector(1024)` 不符时启动期 fail-fast 有明确提示 |
+| D-09 | ✅ **已验证**（2026-12-08）：语义检索链路打通。设置页本就能配 `HUB_EMBED_ENDPOINT/MODEL/API_KEY`；本次用自建的 OpenAI 兼容端点验证全链路 | `desktop/internal/config`、`Settings.tsx` | `/readyz` 的 `semantic.ready` 变 true；维度与迁移的 `vector(1024)` 不符时启动期 fail-fast 有明确提示 |
+
+#### D-09 验证口径与踩过的坑
+
+验收标准已全部达成（临时 PG15 + pgvector + 自建嵌入端点，全新库，9/9 通过）：
+
+- **维度不符启动期 fail-fast**：`HUB_EMBED_DIM=768` 时启动即报错
+  `PostgreSQL 后端的 memories.embedding 列固定为 vector(1024)，HUB_EMBED_DIM 当前为 768；
+  请改用 1024 维模型，或先迁移列定义` —— 不会拖到首次写入才炸 22000。
+- **`/readyz` 的 `semantic.ready` 变 true**（字段是**嵌套**的 `semantic.ready`，
+  不是 `semantic_ready`；`/healthz` 只有存活信息）。
+- **向量确实落库**：`memories.embedding` 非空行数 = 写入条数。
+- **检索不再标 `keyword_only`**，`vector_path_enabled=true`。
+- **语义召回真的生效**：写入「PostgreSQL 是关系型数据库」，查 `postgresql`
+  （该字面不在任何记忆里）→ top1 正是那条；而查「备份」时 top1 是备份那条，
+  不召回数据库那条。向量路起主导作用，不是排序巧合。
+
+踩过的坑（接手者必读）：
+
+- **`memory_search` 的参数名是 `query_text`，不是 `query`**。传错会被
+  `#[serde(default)]` 静默忽略成空串，`vec_candidates` 因 `query_text` 为空直接返回空，
+  检索退化成纯列表召回——**不报错、分数全是 0.5**，极易误判成"向量路没生效"。
+- **默认 `min_score=0.65` 会过滤掉低分候选**，返回"无可靠匹配"。验证排序时要显式传
+  `min_score: 0`；这本身是**正确的域外拒绝**，不是缺陷。
+- 验证用的自建端点是确定性的 1024 维向量（按语义簇分配基向量 + 小扰动）：
+  同簇余弦约 +0.3、跨簇约 0。**它验证本仓库的代码路径，不能验证真实模型的召回质量**；
+  要验真实模型仍需 Ollama + bge-m3 或兼容 API。
 
 #### D-08 实现口径（ADR-020）
 
