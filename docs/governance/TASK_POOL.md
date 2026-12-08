@@ -74,3 +74,5 @@
 | 19 | 文档阅读路径仍以历史设计文档为首选 | `docs/README.md` 改为现行契约优先；历史文档补状态横幅 | ✅ 对齐 |
 | 20 | 运行时 `AssetRegistry`（动态资产类型） | 当前用 `RestoreSnapshot` + `load_assets` 编译期登记；动态注册表待评估 | ⏸ 待定 |
 | 21 | 原始 `memory_put` 是否也拒绝凭证 | 需产品确认（见 §四） | ⏸ 待定 |
+| 22 | 本机门禁与 CI 口径不一致：本地不跑 `--all-features` 也不跑 `cargo deny`，而 CI 两者都跑 | 2026-12-08 发现 CI 已连续 4 次红（`288c115` / `9943064` / `3333b7a` / `ab14c3d`）而本地全绿：`pg_integration` 的 E0063 只在 `--all-features` 下暴露（已由 BUG-010 修掉）；`url` / `serde_json` 漏洞与 `pin-project-lite` 被撤回只在 `cargo deny` 下暴露（已升级）。处置：把 `cargo check -p store --all-features --all-targets` 与 `cargo deny check` 补进本机校验清单，或提供一个与 CI 同口径的脚本 | 🔴 待办 |
+| 23 | `chrono` 与 `unsafe-libyaml` 停维护（均无 CVE，已在 `deny.toml` 带理由豁免） | `chrono` 是直接依赖，340 处引用遍布数据模型、时间有效性区间与迁移；`unsafe-libyaml` 经已 deprecated 的 `serde_yaml` 传入，只用于解析 Eva 核心文件的 YAML 参数块（`mem-core/src/eva/policy.rs` 两处）。替换前者是跨 crate 重构，后者会改动受控规程的解析路径——都需单独分支与完整回归 | ⏸ 待评估 |
