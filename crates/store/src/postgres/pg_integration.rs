@@ -37,6 +37,11 @@ fn entry(ns: &str, agent: &str, content: &str) -> MemoryEntry {
         valid_from: None,
         valid_until: None,
         occurred_at: None,
+        provenance: Default::default(),
+        pinned: false,
+        last_accessed_at: None,
+        spaced_access_count: 0,
+        retention_tier: Default::default(),
     }
 }
 
@@ -91,6 +96,63 @@ async fn pg_memory_crud_and_namespace_isolation() {
     // 清理
     store.delete(ns, e.id).await.unwrap();
     assert!(store.get(ns, e.id).await.is_err());
+}
+
+/// 带期望版本的修订：`memory_update`、`memory_delete`（归档）与 upsert 的落点。
+/// 版本相符才写入并追加版本历史；版本不符必须冲突，而不是静默覆盖。
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_revise_with_expected_version_updates_and_archives() {
+    let store = store().await;
+    let ns = "it-ns-revise";
+    store
+        .ensure_namespace(ns, &AgentId::from("it-agent"))
+        .await
+        .unwrap();
+
+    let e = entry(ns, "it-agent", "初始内容");
+    store.insert(&e).await.unwrap();
+
+    // 内容修订
+    let mut updated = e.clone();
+    updated.content = "修订后的内容".to_string();
+    updated.version = 2;
+    updated.updated_at = Utc::now();
+    store
+        .revise(&updated, 1, VersionChange::Updated)
+        .await
+        .unwrap();
+    let got = store.get(ns, e.id).await.unwrap();
+    assert_eq!(got.content, "修订后的内容");
+    assert_eq!(got.version, 2);
+
+    // 归档
+    let mut archived = got.clone();
+    archived.status = MemoryStatus::Archived;
+    let expected = archived.version;
+    archived.version += 1;
+    archived.updated_at = Utc::now();
+    store
+        .revise(&archived, expected, VersionChange::Archived)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.get(ns, e.id).await.unwrap().status,
+        MemoryStatus::Archived
+    );
+
+    // 版本不符：冲突，且不得写入
+    let mut stale = store.get(ns, e.id).await.unwrap();
+    stale.content = "不该写进去".to_string();
+    stale.version += 1;
+    assert!(matches!(
+        store.revise(&stale, 1, VersionChange::Updated).await,
+        Err(HubError::Conflict)
+    ));
+    assert_eq!(store.get(ns, e.id).await.unwrap().content, "修订后的内容");
+
+    // 清理
+    store.delete(ns, e.id).await.unwrap();
 }
 
 #[tokio::test]

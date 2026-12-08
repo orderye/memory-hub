@@ -55,6 +55,7 @@ previous_release.env
 **/.DS_Store
 Thumbs.db
 .zcode/
+.qoder/
 .idea/
 .vscode/
 *.swp

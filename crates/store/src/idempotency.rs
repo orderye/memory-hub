@@ -151,10 +151,14 @@ mod pg_integration {
 
     async fn store() -> PostgresIdempotencyStore {
         let url = std::env::var("DATABASE_URL").expect("需设置 DATABASE_URL");
-        let s = PostgresIdempotencyStore::connect(&url)
+        // 迁移只由 PostgresHubStore::connect 执行：幂等存储自己不跑迁移，
+        // 全新库上本模块先于 postgres 模块运行时，会因表不存在而失败。
+        crate::postgres::PostgresHubStore::connect(&url, 1, 0)
             .await
-            .expect("连接失败");
-        s
+            .expect("连接失败（将自动执行迁移）");
+        PostgresIdempotencyStore::connect(&url)
+            .await
+            .expect("连接失败")
     }
 
     /// 幂等键表对 agent_id 有外键约束，被测 Agent 必须先在 agents 表登记。

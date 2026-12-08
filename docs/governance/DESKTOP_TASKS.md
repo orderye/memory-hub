@@ -1,0 +1,167 @@
+# 桌面端（macOS App）· 后续任务交接
+
+> **状态：待接手 (Handoff)** —— 2026-12-08
+> 目标：把服务端（Memory Hub）封装成本地 macOS 应用，本地开 MCP，并用 liquid-glass 做管理界面。
+> 进度：Stage 0 探针、Stage 1 生命周期/配置/日志、Stage 2 记忆浏览与检索 **已完成并实测**；
+> 过程中发现并修复了服务端 4 个问题（见 [`BUGS.md`](./BUGS.md) BUG-008~011、[`ADR.md`](./ADR.md) ADR-019）。
+> **D-01（提交）、D-02（写入前引导与续期）、D-03（写入/修订/归档界面）已落地**；P0 剩余 D-04（界面视觉验收）待录屏权限。
+
+---
+
+## 一、接手前必读
+
+1. 根目录 [`AGENTS.md`](../../AGENTS.md)：硬规则与验证命令。
+2. [`docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md)：同一业务概念的权威实现；改已登记概念要在同一提交里更新该行。
+3. [`docs/README.md`](../README.md)「当前口径速查」：工具数 53、迁移 28。
+4. [`GEMINI.md`](../../GEMINI.md)：GitHub 主目录提交、CNB 在 `.cnb-worktree` 重放，禁止混用身份。
+5. 桌面端子项目：[`desktop/`](../../desktop)（Go 模块 + Vite/React 前端，独立于 Rust workspace）。
+
+## 二、现状快照
+
+```
+记忆中枢.app（mygo v1.0.0-beta.6：Go 外壳 + WKWebView）
+├─ main.go / hub.go            Hub 服务（绑定给页面）
+├─ internal/pg                 自管 PostgreSQL 15 集群（initdb / 启停 / 建角色库扩展）
+├─ internal/sidecar            HTTP 模式 mcp-server 进程管理（健康、重启、日志环形缓冲）
+├─ internal/mcpclient          HTTP JSON-RPC 客户端 + stdio 会话（页面读写走这条）
+├─ internal/config             hub.json 配置 + 密钥（dev 用 0600 文件，生产用钥匙串）
+├─ memory.go                   Namespaces / Search / List / Get
+└─ src/                        React 19 + Tailwind v4 + components/liquid-glass（37 文件，原样复制不可改）
+   └─ src/panels/{Overview,Memory,Tools,Logs,Settings}.tsx
+resources/darwin-arm64/bin/mcp-server   Rust sidecar（已 .gitignore，需脚本产出）
+```
+
+数据与密钥位置（dev 构建）：
+
+| 项 | 位置 |
+|---|---|
+| 配置 | `~/Library/Application Support/记忆中枢 Dev/hub.json` |
+| 密钥 | 同目录 `secrets.json`（0600；生产构建走钥匙串 service `com.orderye.memoryhub`） |
+| 数据库 | `~/Library/Application Support/记忆中枢 Dev/pgdata`，端口 **5433**，角色 `hub_app`，库 `memory_hub` |
+| 日志 | `~/Library/Logs/记忆中枢 Dev/postgres.log` |
+| MCP HTTP | `http://127.0.0.1:3000/mcp`（发现类接口公开，`tools/call` 需 Bearer） |
+
+## 三、环境与约定坑（已实测，别再踩）
+
+| 现象 | 结论 |
+|---|---|
+| `mygo build` 生成 dmg 失败 | `hdiutil attach` 在外置盘挂载点被拒。仓库在 `/Volumes/WD Drive`，**必须** `mygo build -o <内盘路径>` |
+| `cargo build` 产物不在外置盘 | 本机 cargo 是 huacnlee fork `0.103.0-2`，**不读** `.cargo/config.toml` 的 `build.target-dir`，实际写到仓库 `target/` |
+| `pg_ctl start` 报 `无效参数: "Support/记忆中枢"` | `pg_ctl -o` 的选项串按空格切分，socket 目录**不能含空格**（现用 `$TMPDIR/memoryhub-pg`） |
+| postmaster `became multithreaded during startup` | macOS 上环境变量无 locale 时必现。所有 PG 命令固定 `LC_ALL/LANG=en_US.UTF-8` |
+| 迁移报 `permission denied to create role` | 迁移 001 会 `create role audit_writer`；应用角色需 `CREATEROLE`（compose 是靠超级用户绕过的） |
+| `create extension "vector"` 装不上 | `brew install pgvector` 面向默认 postgres（现为 **19**）。必须为 `postgresql@15` 源码编译：`make PG_CONFIG=/opt/homebrew/opt/postgresql@15/bin/pg_config install` |
+| 启动卡在钥匙串 | ad-hoc 签名的 dev 构建每次重建都会弹授权。已改为 dev 用文件、生产用钥匙串（`mygo.IsDev()`） |
+| 无法截屏验收界面 | 运行环境无录屏权限，`screencapture` 返回 `could not create image from display`。视觉验证目前靠 DOM 探针 |
+| liquid-glass 组件 | 必须**原样复制**，只通过 props/className/`--glass-tint` 定制；依赖 `@ui-sdk/{core,react}` `0.1.0-beta.13`，版本别动。模板的 `noUncheckedIndexedAccess` 会让组件过不了 tsc，已关闭 |
+| 本机没有 Developer ID | `codesign` 缺失，签名走 ad-hoc：只能在本机跑，且 helper 保留 cargo 的 linker 签名 |
+
+## 四、任务清单
+
+### P0 · 收尾与提交
+
+| # | 任务 | 涉及 | 验收标准 |
+|---|---|---|---|
+| D-01 | 提交当前改动（Rust 7 文件 + 文档 5 文件 + 新增 `desktop/`） | 全仓 | 按 GEMINI.md 双远程流程；CI 全绿；确认 `desktop/resources/darwin-*/bin/` 未被提交（58MB 二进制，已 .gitignore） |
+| D-02 | ✅ **已落地**（2026-12-08）：写入前自动 `eva_bootstrap` 并在 TTL 内续期 | `desktop/hub.go`、`desktop/internal/mcpclient/session.go` | 会话空闲超过 TTL 后仍能写入成功；未引导时给出可读提示而非 `HUB_EVA_BOOTSTRAP_REQUIRED` |
+| D-03 | ✅ **已落地**（2026-12-08）：记忆写入/修订/归档界面 | `desktop/src/panels/Memory.tsx`、`desktop/memory.go` | 真库上：创建 → 修订（`version` +1 且版本历史有记录）→ 归档（`status=archived`）；危险操作用 `GlassSlideToConfirm` |
+| D-04 | 界面视觉验收（玻璃质感、隐藏标题栏与红绿灯间距、明暗模式） | `desktop/src/*` | 人工确认，或给运行环境授予录屏权限后用 `screencapture` 留证 |
+
+#### D-02 实现口径（接手者必读）
+
+服务端闸门的实际契约（回查 `crates/mcp/src/transport/dispatch.rs`）：
+
+- 引导态按 `{account_id}:{agent_id}` 归属；stdio 无 `mcp-session-id` 头，所以整个本地会话**共用一个键**。
+- 未引导时非只读工具返回 `structuredContent.code = HUB_EVA_BOOTSTRAP_REQUIRED` 且 `retryable: true`——客户端应重新引导后重试。
+- `requires_reacknowledge: true` 时服务端**不记引导态**（`BL-13`：宪法变更需人工在控制台确认），此时重复调用只是空转，**必须给出可读提示而非重试**。
+- `integrity_ok: false` 同样不可写。
+- TTL 由 `HUB_EVA_BOOTSTRAP_TTL_S` 控制（默认 1800，范围 1..=86400）。桌面端在 `hubEnv` 里**显式下发** `HUB_EVA_BOOTSTRAP_TTL_S=1800`，保证客户端续期口径与服务端强制值一致；续期间隔取 TTL 的三分之一（`bootstrapRenewMargin`），续期失败退避 1 分钟。
+- 写入统一走 `Hub.write`：被闸门拦下 → 引导一次 → 重试一次；其它错误不触发引导。
+- `LocalStatus` 新增 `bootstrapped` / `bootstrapError`，面板据此禁用写入入口并显示原因。
+
+#### D-03 实现口径
+
+- `Hub.Put` / `Hub.Update` / `Hub.Archive` 三个方法对应 `memory_put` / `memory_update` / `memory_delete`。
+- 归档是**软删除**（服务端置 `archived`，保留历史与备份价值）；已归档条目不可重复归档。
+- 危险操作（归档）用 `GlassSlideToConfirm`；正文与标签用原生 `<textarea>` + 与面板一致的玻璃类名——组件库无 textarea 组件，**不得为此改 `components/liquid-glass/`**。
+- 分类枚举取自 `mem_core::MemoryKind`（fact / preference / episode / note / skill / procedure），与 schema 同源。
+
+### P1 · 外部 Agent 接入（原 Stage 3 核心）
+
+| # | 任务 | 涉及 | 验收标准 |
+|---|---|---|---|
+| D-05 | 把 `auth-server` 作为第二个 sidecar 纳管（端口 8080，共享 `HUB_TOKEN_SECRET` 与同一库），健康/日志并入面板 | `desktop/internal/sidecar`、`hub.go`、`resources/darwin-arm64/bin/auth-server` | 两个 sidecar 同时运行无端口/迁移冲突；重启与退出都能干净收尾 |
+| D-06 | 「令牌与授权」页：DCR 注册 Agent、列表、scope、`memory_grant` / `memory_revoke` | 新 `desktop/src/panels/Access.tsx`、`desktop/internal/authz` | 能为一个新 Agent 注册机密客户端、签 `client_credentials` 令牌、并在 Qoder/Claude 里跑通 `tools/call` |
+| D-07 | 接入向导：输出可直接粘贴的 MCP 配置（HTTP + Bearer，或 stdio shim），并说明两者安全边界差异 | `desktop/src/panels/Access.tsx` | 照向导操作即可让外部 Agent 读到记忆；文档写明 stdio 本地代理 = 账户内全权限 |
+| D-08 | **服务端缺口**：实现 `memory_grant` / `memory_revoke` 描述里的"通配管理员"。现状是二者直接比对 `namespaces.owner_agent`，**不调用** `AccessChecker::is_owner`，因此桌面端无法为外部 Agent 转授他人拥有的命名空间 | `crates/mcp/src/tools/admin.rs`、`crates/mem-core/src/access.rs` | 需要 ADR（这是授权语义变更，必须显式收窄到"仅本地代理"）；补跨命名空间测试 |
+| D-09 | 语义检索落地：设置页已能配 `HUB_EMBED_ENDPOINT/MODEL/API_KEY`，需真实端点（本地 Ollama 或兼容 API）验证 | `desktop/internal/config`、`Settings.tsx` | `/readyz` 的 `semantic.ready` 变 true；维度与迁移的 `vector(1024)` 不符时启动期 fail-fast 有明确提示 |
+
+### P2 · 打包与发布（原 Stage 4）
+
+| # | 任务 | 涉及 | 验收标准 |
+|---|---|---|---|
+| D-10 | sidecar 构建脚本：release 构建两个 bin 并放进 `resources/darwin-<arch>/bin/`；记录 release 体积与耗时（当前是 58MB debug） | `desktop/scripts/`、`desktop/README.md` | `mygo build` 产出的 app 内是 release sidecar；脚本可在干净检出上重跑 |
+| D-11 | 处理 `.cargo/config.toml` 的 `build.target-dir` 未生效问题（改用 `CARGO_TARGET_DIR`，或更新 AGENTS.md 说明） | `.cargo/config.toml`、`AGENTS.md` | 构建产物位置与文档一致；系统盘不被占满 |
+| D-12 | Developer ID 签名 + 公证；sidecar 作为 helper 需要 hardened runtime，可能还要 `macos.helperEntitlements` | `desktop/mygo.config.ts`、`entitlements.plist` | 在**另一台** Mac 上能直接打开 dmg 安装并运行；`spctl -a` 通过 |
+| D-13 | 构建脚本固定 `-o` 到内盘，或把打包放到 CI（GitHub Actions 已有 mygo 官方工作流范式） | `desktop/scripts/`、`.github/workflows/` | 一键产出 app + dmg，不再出现 `hdiutil attach` 权限被拒 |
+| D-14 | 自动更新（mygo Updater + `updates` 配置 + 签名更新档案） | `desktop/mygo.config.ts` | 发一个补丁版本，已安装副本能检测到并完成更新 |
+| D-15 | universal 包（需同时提供 arm64 与 amd64 的 Rust 二进制，由 mygo `lipo` 合并）——首发可只做 arm64 | `desktop/scripts/` | 决定并记录：`darwin/universal` 或仅 arm64 |
+
+### P3 · 工程化与后续页面
+
+| # | 任务 | 说明 |
+|---|---|---|
+| D-16 | Go 侧单元测试 | 目前只有编译 + 手工端到端。至少覆盖：`withEnv` 覆盖顺序、`baseURL` 对 `0.0.0.0`/空 host 的处理、`pg` 的账户前缀剥离、`sidecar` 环形缓冲与订阅（含 `Stop` 后关闭通道）、`mcpclient` 的 stdio 帧匹配（跳过非本 id 的帧） |
+| D-17 | 降低状态轮询成本 | `Status()` 每 2s 会 fork `pg_config`×2 + `pg_isready` + `psql`；改为缓存不变项或降频 |
+| D-18 | 日志面板补 stdio 会话输出 | 现在只含 HTTP sidecar；会话的 stderr 只进终端，排障缺一块 |
+| D-19 | 确认生产构建的钥匙串行为 | dev 用文件、生产用钥匙串；正式发布前验证首次授权弹窗与升级后的可读性（service 名从 `…​.dev` 变为 `com.orderye.memoryhub`，两套密钥互不可见） |
+| D-20 | `desktop/README.md` | 如何装依赖、构建 sidecar、跑 dev、跑校验；以及"组件不可改"的硬约束 |
+| D-21 | 备份/恢复页 | v7 备份载荷；恢复属不可逆操作，用 `GlassSlideToConfirm` + `GlassDialog`，并展示 `memory_backup_list` |
+| D-22 | 工具台改为可调用 | 现在只列 53 个工具名；做成表单化 `tools/call` 调试台（参数来自 inputSchema） |
+| D-23 | 整合 / Eva 评审页 | `memory_integration_list` / `memory_consolidation_stats` / `eva_charter_get` 等待审队列 |
+| D-24 | 命名空间枚举的长期方案 | 目前 app 用一条只读 SQL 补上（无 MCP 工具能枚举）。若加 `memory_namespaces_list` 工具，需登记权威实现并刷新工具数与黄金快照 |
+
+## 五、验证命令
+
+服务端（本机，路径含空格，**不要**加 `--all-features`）：
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p mcp --test tool_schema_contract
+cargo test -p common --test env_example_contract
+```
+
+PG 集成测试（需真实库；**必须全新库**，否则计数类断言会因残留数据失败）：
+
+```bash
+brew install postgresql@15
+cd /tmp && git clone --depth 1 --branch v0.8.7 https://github.com/pgvector/pgvector && cd pgvector
+make PG_CONFIG=/opt/homebrew/opt/postgresql@15/bin/pg_config
+make install PG_CONFIG=/opt/homebrew/opt/postgresql@15/bin/pg_config
+# 启动一个集群后：
+DATABASE_URL="postgresql://<user>:<pass>@127.0.0.1:<port>/<fresh_db>" \
+  cargo test -p store --features pg-integration -- --ignored --test-threads=1
+```
+
+桌面端：
+
+```bash
+cd desktop
+bun install
+go build ./... && go vet ./...
+bun run typecheck
+bun run generate        # 重新生成 src/mygo.ts
+bun run dev             # 会自动 initdb、拉起 PG(5433) 与 mcp-server(3000)
+bun run build -- -o /tmp/hub-desktop-build   # dmg 必须输出到内盘
+```
+
+## 六、未完成 / 未验证清单
+
+- **D-01 已提交（本地，未推送）**；`desktop/` 与 Rust 改动已入库，两端远程待推送。
+- 未验证：release sidecar 的体积与构建耗时、Developer ID 签名与公证、自动更新、universal 包。
+- 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档的**功能**已按 D-02/D-03 验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
+- 依赖仍为 beta：`mygo 1.0.0-beta.6`、`@ui-sdk/{core,react} 0.1.0-beta.13`——升级要单独验证，别顺手 `latest`。
+- 服务端 `docs/README.md` 的"本机未跑真实 PostgreSQL 集成"口径已不再成立（本次已跑通 28 条迁移与 18 条集成测试），可考虑更新。
+- 新增 `desktop/bootstrap_test.go`（8 条）覆盖引导与续期判定；D-16 仍需补 `pg` / `sidecar` / `mcpclient` 三个包的测试。

@@ -362,3 +362,27 @@
   `payload_version_from_raw_rejects_unknown_versions`、
   `test_v1_to_v4_historical_sample_restore_and_checksum_verification`、
   `test_restore_rejects_unsupported_payload_version`。
+
+## ADR-019 本地代理的通配 ACL 真正生效；令牌侧一律丢弃通配授权
+
+- **日期**：2026-12-08
+- **批次**：桌面端接入（Stage 2）
+- **背景**：`stdio_local_auth_ctx` 为 lite 档位的 stdio 本地桥接构造 `Acl{read/write: {"*"}}`，
+  注释与日志都称“以 bootstrap 账户全权限运行”。但 `GrantChecker` 只查 `namespace_grants`，
+  从不读 `auth.acl`，而迁移 002 已废除 `*` 通配授权行——本地代理实际只能访问自己创建或
+  被显式授权的命名空间，桌面端因此读不到其它 Agent 写入的记忆。
+- **决策**：
+  1. `GrantChecker` 对**通配 ACL** 放行：`read_namespaces` / `write_namespaces` 含 `*` 时
+     `can_read` / `can_write` 返回 true。带作用域分隔符的内部键仍然拒绝。
+  2. 只信任通配：令牌里逐条列出的命名空间不参与判定，撤销依旧立即生效
+     （判定仍以存储里的授权行为准）。
+  3. 令牌路径拿不到通配：`authz` 校验器丢弃 `*` 授权，`auth-web` 签发时也不写入 `*`。
+  4. `is_owner` 不放行：`memory_grant` / `memory_revoke` 也不走它（直接比对
+     `owner_agent`），所以本地代理仍不能转授他人命名空间——工具描述里的“通配管理员”
+     目前没有实现，本 ADR 不引入它。
+- **影响**：lite + `HUB_STDIO_LOCAL_AGENT` 的本地会话在本账户内可读写全部命名空间；
+  HTTP/OAuth 令牌的能力不变；转授权仍要求真正拥有命名空间。
+- **兼容/回滚**：不改表结构与工具契约；回滚只需还原 `GrantChecker` 的两处通配判断。
+- **机器把关**：`access::gate_tests::grant_checker_follows_store_unless_acl_is_wildcard`、
+  `authz::validator::tests::test_wildcard_grant_is_dropped`、
+  `mcp::transport::tests::test_stdio_local_agent_reads_foreign_namespace`。

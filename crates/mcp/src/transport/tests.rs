@@ -402,6 +402,60 @@ async fn test_stdio_tools_call_with_local_agent_executes() {
     assert!(denied.error.is_some(), "未开启本地代理时不得放行");
 }
 
+/// 本地代理（通配 ACL）能读别的 Agent 拥有的命名空间；普通上下文不能。
+/// 这是 stdio 本地桥接"单机全权限"的落点：GrantChecker 只对通配 ACL 放行。
+#[tokio::test]
+async fn test_stdio_local_agent_reads_foreign_namespace() {
+    let s = state();
+
+    let owner = AuthCtx::new(
+        "owner-agent".to_string(),
+        common::BOOTSTRAP_ACCOUNT_ID,
+        common::Scope::all(),
+        Acl::default(),
+    );
+    let put = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_put","arguments":{"namespace":"foreign-ns","kind":"fact","content":"别人的记忆"}}}"#;
+    let written = handle_raw_frame(&s, put, Some(&owner))
+        .await
+        .expect("应有响应");
+    assert!(written.error.is_none(), "owner 首次写入应成功：{written:?}");
+
+    let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_list","arguments":{"namespace":"foreign-ns"}}}"#;
+    let denied = handle_raw_frame(&s, list, Some(&ctx()))
+        .await
+        .expect("应有响应");
+    assert_eq!(
+        denied.result.as_ref().expect("应有结果")["isError"],
+        json!(true),
+        "无授权的上下文不得读到别人的命名空间：{denied:?}"
+    );
+
+    let mut acl = Acl::default();
+    acl.read_namespaces.insert("*".to_string());
+    acl.write_namespaces.insert("*".to_string());
+    let local = AuthCtx::new(
+        "local-agent".to_string(),
+        common::BOOTSTRAP_ACCOUNT_ID,
+        common::Scope::all(),
+        acl,
+    );
+    let allowed = handle_raw_frame(&s, list, Some(&local))
+        .await
+        .expect("应有响应");
+    let result = allowed.result.as_ref().expect("应有结果");
+    assert_eq!(
+        result["isError"],
+        json!(false),
+        "本地代理应能读：{allowed:?}"
+    );
+    assert_eq!(
+        result["structuredContent"]["items"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
+
 /// 本地代理上下文：默认（未设置环境变量）为 None，构造出的上下文具备全权限
 #[test]
 fn test_stdio_local_auth_ctx_shape() {

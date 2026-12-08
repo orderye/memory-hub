@@ -645,6 +645,8 @@ impl AgentOAuthServer {
         let records: Vec<NamespaceGrantRecord> = self.store.grants_for(&agent.agent_id).await?;
         Ok(records
             .into_iter()
+            // 通配授权行不进令牌：`*` 授权已废除，资源服务器也会丢弃它。
+            .filter(|r| unscope_name(&agent.owner_account_id, &r.namespace) != "*")
             .map(|r| NamespaceGrant {
                 namespace: unscope_name(&agent.owner_account_id, &r.namespace),
                 read: r.can_read,

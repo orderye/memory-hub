@@ -19,7 +19,7 @@
 | 向量余弦相似度 | `mem-core/src/algorithm.rs`：`cosine_similarity`（输入已归一化） / `cosine_similarity_unnormalized`（真余弦） | 不要手写点积再叫“余弦” | `algorithm::tests::test_cosine_similarity_basic`、`store` 内存/ PG 对齐测试 |
 | 检索打分 / MMR / 场景权重 | `mem-core/src/algorithm.rs` + `retrieval/src/hybrid/mod.rs` | 不要在工具层重算分数 | `retrieval` 单测 + `eval_bench` |
 | 账户沙箱 / 命名空间前缀 | `mem-core/src/account_scope.rs`（`scope_name` / `AccountScopedStore`） | 不要手工拼 `{account}/{ns}` | `store/src/account_scope_tests.rs` |
-| 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`） | 不要在服务里手写 `has_scope + can_read` | `access::gate_tests` + 各服务跨命名空间测试 |
+| 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`；`GrantChecker` 对通配 ACL 放行） | 不要在服务里手写 `has_scope + can_read`；不要让令牌携带 `*` 授权 | `access::gate_tests`（含 `grant_checker_follows_store_unless_acl_is_wildcard`）+ `authz` `test_wildcard_grant_is_dropped` + 各服务跨命名空间测试 |
 | 命名空间/键名校验 | `mem-core/src/access.rs`（`validate_namespace` / `validate_key`） | 不要在各工具重复正则 | `access::tests::test_validate_*` |
 | 上下文使用反馈 | `ContextFeedbackStore` + `memory_context_feedback` | 不要把反馈当记忆事实 | ContextService 反馈测试 |
 | LLM 成本事件 | `LlmUsageStore` + `llm_usage` + `memory_cost_status` | 不要记录 prompt/会话正文 | LLM usage 单测/PG 往返 |

@@ -1,0 +1,20 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+}
+
+/* The window has no title bar: the top bar of the page is what drags it. */
+.titlebar {
+  --app-region: drag;
+  padding-left: var(--mygo-titlebar-inset-left, 16px);
+  padding-right: var(--mygo-titlebar-inset-right, 16px);
+}
+
+.titlebar :is(button, a, input, [role="tablist"], [role="tab"]) {
+  --app-region: no-drag;
+}

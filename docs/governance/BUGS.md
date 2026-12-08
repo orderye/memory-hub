@@ -96,3 +96,58 @@
 - **防回归**：`payload_version_dispatch_uses_only_declared_version`、
   `payload_version_from_raw_rejects_unknown_versions`、v1–v4 历史样本恢复测试。
 - **兼容性**：合法 v1–v6 载荷行为不变；版本与算法不一致的载荷改为 fail closed。
+
+## BUG-008 stdio 本地代理的通配 ACL 从未生效
+
+- **状态**：已修（ADR-019，2026-12-08）
+- **影响谁**：lite 档位下使用 `HUB_STDIO_LOCAL_AGENT` 的本地桥接（桌面端、单机 CLI）；
+  它们只能访问自己拥有的命名空间。
+- **复现**（修复前）：Agent A 写入 `ns-a`；Agent B（本地代理，acl 含 `*`）调用
+  `memory_list(namespace="ns-a")` → `E_INSUFFICIENT_SCOPE`。
+- **根因**：`GrantChecker::can_read/can_write/is_owner` 只查 `namespace_grants`，从不读
+  `auth.acl`；迁移 002 又废除了 `*` 授权行，于是本地代理的通配 ACL 是死字段。
+- **修复**：`GrantChecker` 对通配 ACL 放行（读 / 写）；令牌侧在 `authz` 与
+  `auth-web` 丢弃 `*`，保证通配只有本地代理能拿到。`is_owner` 与
+  `memory_grant` / `memory_revoke` 不变：转授权仍需真正拥有命名空间。
+- **防回归**：`grant_checker_follows_store_unless_acl_is_wildcard`、
+  `test_wildcard_grant_is_dropped`、`test_stdio_local_agent_reads_foreign_namespace`。
+- **兼容性**：HTTP/OAuth 令牌能力不变；本地代理从“仅自有命名空间”变为“账户内全部”。
+
+## BUG-009 带期望版本的修订守卫绑错参数，更新 / 归档 / upsert 全部失败
+
+- **状态**：已修（2026-12-08）
+- **影响谁**：所有调用 `memory_update`、`memory_delete`、`memory_put`（同 key upsert）的 Agent。
+- **复现**（修复前）：`memory_delete` 返回 `E_INTERNAL`；在库里执行等价语句得到
+  `ERROR: operator does not exist: bigint = text`。
+- **根因**：`apply_update_on` 的版本守卫写成 `and version = $23`，而 `$23` 绑的是
+  `provenance`（text），`expected_version` 是第 28 个绑定。
+- **修复**：守卫改为 `and version = $28`，并在代码里注明参数序号。
+- **防回归**：`pg_revise_with_expected_version_updates_and_archives`
+  （`--features pg-integration`，需 `DATABASE_URL`）；把守卫改回 `$23` 时该测试以
+  `bigint = text` 失败。
+- **兼容性**：无；修复前这些工具在真库上不可用。
+
+## BUG-010 PG 集成测试模块落后于 MemoryEntry 字段，整套 ignored 测试编不过
+
+- **状态**：已修（2026-12-08）
+- **影响谁**：CI 的 PG job（`cargo test -p store --features pg-integration`）与本地跑真库回归的人；
+  28 条 ignored 测试一条都跑不了，PG 侧回归实际处于失效状态——BUG-009 因此没被拦住。
+- **复现**（修复前）：`cargo test -p store --features pg-integration` →
+  `error[E0063]: missing fields last_accessed_at, pinned, provenance ...`。
+- **根因**：`pg_integration::entry()` 手写结构体字面量，`MemoryEntry` 后续新增字段没有同步。
+- **修复**：补齐 `provenance` / `pinned` / `last_accessed_at` / `spaced_access_count` / `retention_tier`。
+- **防回归**：字段缺失是编译错误，不会静默通过；`--features pg-integration` 已纳入本机校验清单。
+
+## BUG-011 PG 集成测试依赖执行顺序，全新库上 idempotency 模块必失败
+
+- **状态**：已修（2026-12-08）
+- **影响谁**：CI 的 PG job 与在全新库上跑 `--features pg-integration` 的人；
+  `idempotency::pg_integration` 的两条测试以 `relation "agents" does not exist` 失败。
+- **复现**（修复前）：全新库上执行
+  `cargo test -p store --features pg-integration -- --ignored --test-threads=1` →
+  `pg_register_is_idempotent_and_prunes`、`pg_response_hash_is_text_not_bytea` 失败。
+- **根因**：迁移只由 `PostgresHubStore::connect` 执行，`PostgresIdempotencyStore::connect` 不跑迁移；
+  而测试框架把 `idempotency` 模块排在 `postgres` 模块之前。
+- **修复**：测试侧 `store()` 先经 `PostgresHubStore::connect` 应用迁移，再连幂等存储。
+- **防回归**：全新库上全量 18 条 ignored 测试通过（`--test-threads=1`）。
+- **兼容性**：仅测试代码。

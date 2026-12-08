@@ -5,6 +5,7 @@
 > 基线：`d5aae1e`（2026-12-02）· 工作分支：`governance/architecture-entropy`（已合入 `main`）
 > 预算：最多 7 批（已完成 7/7）· 7 批之后的增量见 §六 · 排序口径：热点程度 × 份数 × 各份走样程度 ÷ 风险
 > 进度与验证证据见 [`PROGRESS.md`](./PROGRESS.md)，决策见 [`ADR.md`](./ADR.md)。
+> 桌面端（macOS App）的后续任务另见 [`DESKTOP_TASKS.md`](./DESKTOP_TASKS.md)。
 > **口径提示**：§二 的“现有份数”是 7 批开工时的摸底；当前 workspace 15 个 crate、
 > 45 个 MCP 工具、24 个迁移。
 

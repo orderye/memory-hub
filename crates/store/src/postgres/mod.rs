@@ -1081,8 +1081,11 @@ impl PostgresHubStore {
     ) -> Result<u64> {
         let embedding_param = entry.embedding.as_ref().map(|v| mapping::vector_param(v));
         let tsv_tokens = tsv_tokens_for(&entry.content);
+        // 期望版本是最后一个绑定参数（$28）：$23 是 provenance。守卫写错会让
+        // 比较变成 `version = provenance`，触发 bigint = text 的类型错误，
+        // 于是所有带期望版本的修订（更新、归档、upsert）都以 E_INTERNAL 失败。
         let guard = if expected_version.is_some() {
-            " and version = $23"
+            " and version = $28"
         } else {
             ""
         };

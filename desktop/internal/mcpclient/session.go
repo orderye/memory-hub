@@ -1,0 +1,251 @@
+package mcpclient
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Session talks MCP to a child process over its standard input and
+// output, one JSON-RPC frame per line.
+type Session struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	lines   chan []byte
+	readErr error
+
+	mu     sync.Mutex
+	nextID int
+	closed bool
+}
+
+// StartSession runs bin with env and returns a session that speaks MCP
+// with it. onLog receives the process's standard error, line by line.
+func StartSession(bin string, env []string, onLog func(string)) (*Session, error) {
+	cmd := exec.Command(bin)
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	s := &Session{cmd: cmd, stdin: stdin, lines: make(chan []byte, 16)}
+	go s.read(stdout)
+	go func() {
+		scanner := bufio.NewScanner(stderr)
+		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+		for scanner.Scan() {
+			onLog(scanner.Text())
+		}
+	}()
+	return s, nil
+}
+
+func (s *Session) read(stdout io.Reader) {
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	for scanner.Scan() {
+		line := make([]byte, len(scanner.Bytes()))
+		copy(line, scanner.Bytes())
+		s.lines <- line
+	}
+	s.readErr = scanner.Err()
+	if s.readErr == nil {
+		s.readErr = errors.New("MCP 会话已结束")
+	}
+	close(s.lines)
+}
+
+// Close ends the session: the server stops when its input closes.
+func (s *Session) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+
+	_ = s.stdin.Close()
+	done := make(chan struct{})
+	go func() {
+		_ = s.cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = s.cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = s.cmd.Process.Kill()
+			<-done
+		}
+	}
+}
+
+func (s *Session) call(ctx context.Context, method string, params any, out any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("MCP 会话已关闭")
+	}
+	s.nextID++
+	id := s.nextID
+	body, err := json.Marshal(request{JSONRPC: "2.0", ID: id, Method: method, Params: params})
+	if err != nil {
+		return err
+	}
+	if _, err := s.stdin.Write(append(body, '\n')); err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	for {
+		select {
+		case line, ok := <-s.lines:
+			if !ok {
+				return fmt.Errorf("%s: %w", method, s.readErr)
+			}
+			var rpc response
+			if err := json.Unmarshal(line, &rpc); err != nil {
+				continue // not a frame we can read: keep waiting for ours
+			}
+			if rpc.ID != id {
+				continue
+			}
+			if rpc.Error != nil {
+				return fmt.Errorf("%s: %s (%d)", method, rpc.Error.Message, rpc.Error.Code)
+			}
+			if out == nil {
+				return nil
+			}
+			return json.Unmarshal(rpc.Result, out)
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", method, ctx.Err())
+		}
+	}
+}
+
+// Initialize performs the MCP handshake.
+func (s *Session) Initialize(ctx context.Context) error {
+	params := map[string]any{
+		"protocolVersion": "2025-11-25",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "memory-hub-desktop", "version": "0.1.0"},
+	}
+	return s.call(ctx, "initialize", params, nil)
+}
+
+// Tools lists the tools the server offers.
+func (s *Session) Tools(ctx context.Context) ([]Tool, error) {
+	var result struct {
+		Tools []Tool `json:"tools"`
+	}
+	if err := s.call(ctx, "tools/list", map[string]any{}, &result); err != nil {
+		return nil, err
+	}
+	return result.Tools, nil
+}
+
+// ToolResult is what a tool call returns.
+type ToolResult struct {
+	IsError    bool            `json:"isError"`
+	Structured json.RawMessage `json:"structuredContent"`
+	Content    []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+}
+
+// ToolError is a tool that reported an error: the tool's own message,
+// plus the structured code the server assigns it when it sends one.
+type ToolError struct {
+	Tool    string
+	Message string
+	Code    string
+	// Retryable is the server's own verdict on whether calling again can
+	// succeed; false when it says nothing.
+	Retryable bool
+}
+
+func (e *ToolError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("%s: %s (%s)", e.Tool, e.Message, e.Code)
+	}
+	return fmt.Sprintf("%s: %s", e.Tool, e.Message)
+}
+
+// HasCode reports whether err is a tool error carrying the given code.
+func HasCode(err error, code string) bool {
+	var toolErr *ToolError
+	return errors.As(err, &toolErr) && toolErr.Code == code
+}
+
+// CallTool calls one tool and decodes its structured result into out.
+// A tool that reports an error becomes a Go error carrying its message.
+func (s *Session) CallTool(ctx context.Context, name string, args map[string]any, out any) error {
+	params := map[string]any{"name": name, "arguments": args}
+	var result ToolResult
+	if err := s.call(ctx, "tools/call", params, &result); err != nil {
+		return err
+	}
+	if result.IsError {
+		return result.toolError(name)
+	}
+	if out == nil || len(result.Structured) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(result.Structured, out); err != nil {
+		return fmt.Errorf("%s: 无法解析结果: %w", name, err)
+	}
+	return nil
+}
+
+// toolError reads the server's standard error object out of a failed
+// result. Its code is what tells the app apart cases it can act on from
+// ones it can only report.
+func (r ToolResult) toolError(name string) error {
+	out := &ToolError{Tool: name, Message: r.text()}
+	if len(r.Structured) > 0 {
+		var detail struct {
+			Code      string `json:"code"`
+			MessageZh string `json:"message_zh"`
+			Retryable bool   `json:"retryable"`
+		}
+		if err := json.Unmarshal(r.Structured, &detail); err == nil {
+			out.Code = detail.Code
+			out.Retryable = detail.Retryable
+			if detail.MessageZh != "" {
+				out.Message = detail.MessageZh
+			}
+		}
+	}
+	return out
+}
+
+func (r ToolResult) text() string {
+	for _, part := range r.Content {
+		if part.Text != "" {
+			return part.Text
+		}
+	}
+	return "工具返回了错误"
+}

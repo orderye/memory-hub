@@ -1,0 +1,260 @@
+// Package config keeps the app's settings in a JSON file under the app's
+// user data directory, and its secrets in the system credential store.
+package config
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/egoist/mygo"
+)
+
+// Config is what the user can change from the settings screen.
+type Config struct {
+	Profile       string `json:"profile"`
+	MCPBind       string `json:"mcpBind"`
+	PGPort        int    `json:"pgPort"`
+	DBName        string `json:"dbName"`
+	DBUser        string `json:"dbUser"`
+	EmbedProvider string `json:"embedProvider"`
+	EmbedEndpoint string `json:"embedEndpoint"`
+	EmbedModel    string `json:"embedModel"`
+	EmbedDim      int    `json:"embedDim"`
+	AutoStart     bool   `json:"autoStart"`
+}
+
+// Default is the configuration of a fresh install: the lite profile, an
+// app-managed PostgreSQL on its own port, and no embedding service.
+func Default() Config {
+	return Config{
+		Profile:       "lite",
+		MCPBind:       "127.0.0.1:3000",
+		PGPort:        5433,
+		DBName:        "memory_hub",
+		DBUser:        "hub_app",
+		EmbedProvider: "off",
+		EmbedModel:    "bge-m3",
+		EmbedDim:      1024,
+		AutoStart:     true,
+	}
+}
+
+// Secret keys in the credential store.
+const (
+	SecretToken        = "token-secret"
+	SecretDBPassword   = "db-password"
+	SecretEmbedAPIKey  = "embed-api-key"
+	SecretPGSuperUser  = "pg-superuser"
+	tokenSecretBytes   = 32
+	minimumSecretBytes = 32
+)
+
+// Path is the file the configuration is kept in.
+func Path() (string, error) {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "hub.json"), nil
+}
+
+// Load reads the configuration, or returns the default one when there is
+// no file yet.
+func Load() (Config, error) {
+	path, err := Path()
+	if err != nil {
+		return Config{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Default(), nil
+	}
+	if err != nil {
+		return Config{}, err
+	}
+	cfg := Default()
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Save writes the configuration.
+func Save(cfg Config) error {
+	path, err := Path()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+// Secret reads a secret, or "" when it is not stored.
+//
+// The credential store comes first where it is used. When it refuses the
+// app, the secrets fall back to a file only the user can read, so that
+// starting the app never depends on answering a system prompt.
+func Secret(key string) (string, error) {
+	secretMu.Lock()
+	defer secretMu.Unlock()
+	if useKeychain() {
+		value, err := mygo.Secrets.Get(key)
+		if err == nil {
+			return string(value), nil
+		}
+		if !errors.Is(err, mygo.ErrSecretNotFound) {
+			keychainBroken = true
+		}
+	}
+	secrets, ferr := fileSecrets()
+	if ferr != nil {
+		return "", ferr
+	}
+	return secrets[key], nil
+}
+
+// SetSecret stores a secret, or removes it when value is empty.
+func SetSecret(key, value string) error {
+	secretMu.Lock()
+	defer secretMu.Unlock()
+	if value == "" {
+		if useKeychain() {
+			_ = mygo.Secrets.Delete(key)
+		}
+		secrets, err := fileSecrets()
+		if err != nil {
+			return err
+		}
+		delete(secrets, key)
+		return writeFileSecrets(secrets)
+	}
+	if useKeychain() {
+		if err := mygo.Secrets.Set(key, []byte(value)); err == nil {
+			return nil
+		}
+		keychainBroken = true
+	}
+	secrets, err := fileSecrets()
+	if err != nil {
+		return err
+	}
+	secrets[key] = value
+	return writeFileSecrets(secrets)
+}
+
+// SecretStore names where the secrets are kept, for the settings screen.
+func SecretStore() string {
+	secretMu.Lock()
+	defer secretMu.Unlock()
+	if useKeychain() {
+		return "keychain"
+	}
+	return "file"
+}
+
+var (
+	secretMu sync.Mutex
+	// keychain is whether the credential store is used.
+	keychain       bool
+	keychainSet    bool
+	keychainBroken bool
+)
+
+// useKeychain decides once whether the credential store is used. It asks
+// for permission again on every rebuild of an ad-hoc signed development
+// app, which blocks startup until someone answers, so a development build
+// keeps its secrets in a file only the user can read. A production build
+// has a stable identity and uses the Keychain.
+func useKeychain() bool {
+	if !keychainSet {
+		keychain = !mygo.IsDev()
+		keychainSet = true
+	}
+	return keychain && !keychainBroken
+}
+
+func secretsPath() (string, error) {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "secrets.json"), nil
+}
+
+func fileSecrets() (map[string]string, error) {
+	path, err := secretsPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	secrets := map[string]string{}
+	if err := json.Unmarshal(data, &secrets); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return secrets, nil
+}
+
+func writeFileSecrets(secrets map[string]string) error {
+	path, err := secretsPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(secrets, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o600)
+}
+
+// TokenSecret returns the signing root shared by mcp-server and
+// auth-server, creating it on first use. The server refuses to start
+// without at least 32 bytes, so this is the one secret the app must own.
+func TokenSecret() (string, error) {
+	secret, err := Secret(SecretToken)
+	if err != nil {
+		return "", err
+	}
+	if len(secret) >= minimumSecretBytes {
+		return secret, nil
+	}
+	buf := make([]byte, tokenSecretBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	secret = hex.EncodeToString(buf)
+	if err := SetSecret(SecretToken, secret); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// RandomSecret returns a new random secret, hex encoded so that it needs
+// no escaping in a PostgreSQL connection string.
+func RandomSecret() (string, error) {
+	buf := make([]byte, tokenSecretBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}

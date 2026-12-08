@@ -70,6 +70,11 @@ impl AccessChecker for GrantChecker {
             // 一律拒绝，防止绕过作用域直接指定内部键。
             return Ok(false);
         }
+        // 通配 ACL 只有 stdio 本地代理会话能拿到（令牌路径在 authz 里过滤掉
+        // `*`），因此这里放行不会让已撤销的授权借令牌里的 ACL 复活。
+        if auth.acl.read_namespaces.contains("*") {
+            return Ok(true);
+        }
         self.store
             .can_read(&scope_name(&auth.account_id, namespace), &auth.agent_id)
             .await
@@ -78,6 +83,9 @@ impl AccessChecker for GrantChecker {
     async fn can_write(&self, auth: &AuthCtx, namespace: &str) -> Result<bool> {
         if namespace.contains(crate::account_scope::SCOPE_SEPARATOR) {
             return Ok(false);
+        }
+        if auth.acl.write_namespaces.contains("*") {
+            return Ok(true);
         }
         self.store
             .can_write(&scope_name(&auth.account_id, namespace), &auth.agent_id)
@@ -189,6 +197,7 @@ mod tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
+    use crate::domain::{Namespace, NamespaceGrantRecord, NamespaceInfo};
     use async_trait::async_trait;
     use common::{AccountId, Acl};
 
@@ -245,5 +254,89 @@ mod gate_tests {
             ensure_write(Some(&checker), &rw, "ns").await,
             Err(HubError::InsufficientScope)
         ));
+    }
+
+    /// 授权表一律拒绝的存储替身：用来证明 GrantChecker 的判定来自存储，
+    /// 以及通配 ACL 是唯一的例外。
+    struct DenyAllGrants;
+
+    #[async_trait]
+    impl GrantStore for DenyAllGrants {
+        async fn ensure_namespace(
+            &self,
+            _namespace: &str,
+            _owner: &common::AgentId,
+        ) -> Result<(NamespaceInfo, bool)> {
+            unimplemented!("本测试不注册命名空间")
+        }
+        async fn get_namespace(&self, _namespace: &str) -> Result<Option<NamespaceInfo>> {
+            Ok(None)
+        }
+        async fn list_namespace_infos(&self) -> Result<Vec<NamespaceInfo>> {
+            Ok(Vec::new())
+        }
+        async fn grant(&self, _record: &NamespaceGrantRecord) -> Result<()> {
+            unimplemented!("本测试不写授权")
+        }
+        async fn revoke(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<()> {
+            unimplemented!("本测试不撤销授权")
+        }
+        async fn grants_for(
+            &self,
+            _agent_id: &common::AgentId,
+        ) -> Result<Vec<NamespaceGrantRecord>> {
+            Ok(Vec::new())
+        }
+        async fn can_read(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<bool> {
+            Ok(false)
+        }
+        async fn can_write(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<bool> {
+            Ok(false)
+        }
+        async fn owned_namespaces(&self, _agent_id: &common::AgentId) -> Result<Vec<Namespace>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn auth_with_acl(scopes: Vec<Scope>, acl: Acl) -> AuthCtx {
+        AuthCtx {
+            agent_id: "agent-a".to_string(),
+            account_id: AccountId::from_u128(1),
+            scopes,
+            acl,
+        }
+    }
+
+    /// GrantChecker 只认存储里的授权行；唯一的例外是通配 ACL（stdio 本地代理）。
+    /// 令牌里逐条列出的命名空间不算数，否则撤销要等令牌过期才生效。
+    #[tokio::test]
+    async fn grant_checker_follows_store_unless_acl_is_wildcard() {
+        let checker = GrantChecker::new(Arc::new(DenyAllGrants));
+
+        let plain = auth(vec![Scope::Read, Scope::Write]);
+        assert!(!checker.can_read(&plain, "ns").await.unwrap());
+        assert!(!checker.can_write(&plain, "ns").await.unwrap());
+        assert!(!checker.is_owner(&plain, "ns").await.unwrap());
+
+        let mut named = Acl::default();
+        named.read_namespaces.insert("ns".to_string());
+        named.write_namespaces.insert("ns".to_string());
+        let listed = auth_with_acl(vec![Scope::Read, Scope::Write], named);
+        assert!(!checker.can_read(&listed, "ns").await.unwrap());
+        assert!(!checker.can_write(&listed, "ns").await.unwrap());
+
+        let mut wildcard = Acl::default();
+        wildcard.read_namespaces.insert("*".to_string());
+        wildcard.write_namespaces.insert("*".to_string());
+        let local = auth_with_acl(vec![Scope::Read, Scope::Write], wildcard);
+        assert!(checker.can_read(&local, "ns").await.unwrap());
+        assert!(checker.can_write(&local, "ns").await.unwrap());
+        // owner 判定仍只看存储：通配不代替 owner，转授权仍需真正拥有命名空间
+        assert!(!checker.is_owner(&local, "ns").await.unwrap());
+
+        // 内部键（带作用域分隔符）仍然拒绝，通配也救不了
+        let internal = format!("acc{}ns", crate::account_scope::SCOPE_SEPARATOR);
+        assert!(!checker.can_read(&local, &internal).await.unwrap());
+        assert!(!checker.can_write(&local, &internal).await.unwrap());
     }
 }

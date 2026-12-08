@@ -88,11 +88,23 @@ impl TokenValidator {
             return Err(HubError::AuthRequired);
         };
 
+        // 6. 令牌里的通配授权一律丢弃：`GrantChecker` 只对 stdio 本地代理的
+        // 通配 ACL 放行，令牌路径绝不能拿到它（`*` 授权已废除）。
+        let grants: Vec<NamespaceGrant> = claims
+            .grants
+            .iter()
+            .filter(|grant| grant.namespace != "*")
+            .cloned()
+            .collect();
+        if grants.len() != claims.grants.len() {
+            tracing::warn!(agent = %claims.sub, "令牌携带通配命名空间授权：已丢弃");
+        }
+
         Ok(AuthCtx {
             agent_id: claims.sub.clone(),
             account_id,
             scopes: claims.scopes.clone(),
-            acl: Acl::from_grants(&claims.grants),
+            acl: Acl::from_grants(&grants),
         })
     }
 
@@ -147,6 +159,21 @@ mod tests {
         assert!(validator
             .enforce_tool_scope(&auth_ctx, &Scope::Admin)
             .is_err());
+    }
+
+    /// 令牌里的通配授权必须被丢弃：否则任何拿到这种令牌的人都能读全部命名空间。
+    #[test]
+    fn test_wildcard_grant_is_dropped() {
+        let validator = TokenValidator::new("https://hub.example.com", "https://auth.example.com");
+        let mut claims = claims_with(Some(Uuid::from_u128(9)));
+        claims.grants.push(NamespaceGrant::read_write("*"));
+
+        let auth_ctx = validator
+            .validate_claims(&claims)
+            .expect("Claims should be valid");
+        assert!(!auth_ctx.can_read_namespace("team-y"));
+        assert!(!auth_ctx.can_write_namespace("team-y"));
+        assert!(auth_ctx.can_read_namespace("team-x"), "逐条授权仍然有效");
     }
 
     #[test]
