@@ -111,6 +111,9 @@ jobs:
         uses: rustsec/audit-check@v1.4.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # cargo-audit 的 ignore 独立于 deny.toml：后者只管 cargo-deny，
+          # 两条豁免要各自声明，否则 cargo-deny 绿了 cargo-audit 仍红。
+          #
           # RUSTSEC-2023-0071（Marvin Attack）：rsa 0.9.10 私钥运算非恒定时间，
           # 可经网络时序侧信道恢复私钥。上游暂无修复版本（advisory 的 patched 列表为空，
           # 0.10.0-rc.x 同样受影响），故只能显式豁免。
@@ -120,7 +123,18 @@ jobs:
           # Cargo.lock 里被 cargo-audit 扫到。锁文件与特性无关（可选依赖恒被解析进锁文件），
           # 关闭 migrate 等特性无法让它消失；升级同样无效——sqlx 0.9 的 MySQL 驱动仍依赖 rsa。
           # 仓库只用 PostgreSQL，MySQL 认证路径不编译进任何产物。
-          ignore: RUSTSEC-2023-0071
+          #
+          # RUSTSEC-2026-0459（CVE-2026-119375）：libsqlite3-sys 0.30.1 捆绑的 SQLite
+          # 早于 3.54.0，同进程打开库文件与页面大小不同的 -wal 文件时可能返回未初始化的
+          # 页缓存内存（本地攻击向量，需受害者打开攻击者构造的文件对）。
+          #
+          # 风险敞口同样为零，理由与 rsa 一致：libsqlite3-sys 由 sqlx-sqlite 引入，而
+          # 本项目的 sqlx 以 `default-features = false` 只启用 postgres，sqlx-sqlite 与
+          # libsqlite3-sys 都不参与编译（cargo tree -i libsqlite3-sys 输出为空），
+          # 只作为可选依赖留在 Cargo.lock 里被 cargo-audit 扫到。修复需 libsqlite3-sys
+          # 0.39+（要求 Rust 1.88）并连带 rusqlite 0.41（要求 Rust 1.89），
+          # 而仓库不使用 SQLite，升级 sqlx 主版本会波及驱动、宏与迁移，需完整回归。
+          ignore: RUSTSEC-2023-0071,RUSTSEC-2026-0459
 
   # ---------- 4. 产物构建（Release） ----------
   build:
