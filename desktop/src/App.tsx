@@ -11,6 +11,7 @@ import { GlassToaster, toast } from "@/components/liquid-glass/glass-toast";
 import { Hub, events, type Status } from "./mygo";
 import Overview from "./panels/Overview";
 import MemoryPanel from "./panels/Memory";
+import Access from "./panels/Access";
 import Tools from "./panels/Tools";
 import Logs from "./panels/Logs";
 import Settings from "./panels/Settings";
@@ -18,6 +19,7 @@ import Settings from "./panels/Settings";
 const tabs = [
   { value: "overview", label: "概览" },
   { value: "memory", label: "记忆" },
+  { value: "access", label: "令牌与授权" },
   { value: "tools", label: "工具" },
   { value: "logs", label: "日志" },
   { value: "settings", label: "设置" },
@@ -92,6 +94,12 @@ export default function App() {
             ready={status?.local.ready ?? false}
             writable={status?.local.bootstrapped ?? false}
             writeError={status?.local.bootstrapError}
+          />
+        )}
+        {tab === "access" && (
+          <Access
+            ready={status?.auth.state === "running"}
+            authEndpoint={status?.authEndpoint}
           />
         )}
         {tab === "tools" && <Tools ready={status?.ready ?? false} />}

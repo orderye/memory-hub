@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/orderye/memory-hub/desktop/internal/authz"
 	"github.com/orderye/memory-hub/desktop/internal/config"
 	"github.com/orderye/memory-hub/desktop/internal/mcpclient"
 	"github.com/orderye/memory-hub/desktop/internal/pg"
@@ -464,6 +465,132 @@ func (h *Hub) write(ctx context.Context, name string, args map[string]any, out a
 		return bootErr
 	}
 	return session.CallTool(ctx, name, args, out)
+}
+
+// authClient signs in to the account console and returns a client for it.
+// The console is where agents and grants are managed: MCP exposes grant
+// and revoke but no listing, so the lists come from the console.
+func (h *Hub) authClient(ctx context.Context) (*authz.Client, error) {
+	h.mu.Lock()
+	base, running := baseURL(h.cfg.AuthBind), h.auth != nil
+	h.mu.Unlock()
+	if !running {
+		return nil, errors.New("授权服务未运行")
+	}
+	password, err := config.ConsolePassword()
+	if err != nil {
+		return nil, err
+	}
+	return authz.Login(ctx, base, "bootstrap", password)
+}
+
+// Agents lists the agents registered to the account.
+func (h *Hub) Agents() ([]authz.Agent, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close(ctx)
+	return client.Agents(ctx)
+}
+
+// AuthNamespaces lists the account's namespaces and their owners. It is
+// the console's view, which names an owner; Namespaces in memory.go is
+// the list of names for the memory browser.
+func (h *Hub) AuthNamespaces() ([]authz.Namespace, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close(ctx)
+	return client.Namespaces(ctx)
+}
+
+// Grants lists the account's namespace grants.
+func (h *Hub) Grants() ([]authz.Grant, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close(ctx)
+	return client.Grants(ctx)
+}
+
+// RegisterAgent registers a confidential agent and returns it with the
+// secret the authorization server generated. The secret is shown once,
+// so this is the only call that returns it.
+//
+// The server upserts on agent_id: registering an id that already exists
+// replaces its name and its secret, and the old secret stops working at
+// once. An existing id is refused here rather than let that happen
+// unnoticed; rotating a secret is done by revoking and registering
+// again under a new id, or through the console.
+func (h *Hub) RegisterAgent(id, name, kind string) (*authz.Registered, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" {
+		return nil, errors.New("Agent ID 与名称都不能为空")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close(ctx)
+
+	agents, err := client.Agents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, agent := range agents {
+		if agent.ID == id {
+			return nil, fmt.Errorf("「%s」已注册（%s）：重新注册会换掉它的 client_secret，旧的立即失效", id, agent.Name)
+		}
+	}
+	return client.RegisterAgent(ctx, id, name, kind)
+}
+
+// Grant gives one agent access to one namespace, through the local
+// session: the app runs as the bootstrap account, which owns the
+// namespaces it wrote, and the tool requires Admin plus ownership.
+func (h *Hub) Grant(namespace, agent string, canRead, canWrite bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return h.write(ctx, "memory_grant", map[string]any{
+		"namespace": namespace,
+		"agent_id":  agent,
+		"can_read":  canRead,
+		"can_write": canWrite,
+	}, nil)
+}
+
+// RevokeGrant removes one namespace grant.
+func (h *Hub) RevokeGrant(namespace, agent string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close(ctx)
+	return client.RevokeGrant(ctx, namespace, agent)
+}
+
+// SetAgentStatus suspends or restores one agent.
+func (h *Hub) SetAgentStatus(id, status string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close(ctx)
+	return client.SetAgentStatus(ctx, id, status)
 }
 
 // forwardLogs writes a sidecar's output to the app's own log, so that

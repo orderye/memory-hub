@@ -4,10 +4,27 @@ import { bind, event, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
+/** Agent is one agent registered to the account. */
+export interface Agent {
+  id: string;
+  name: string;
+  kind: string;
+  confidential: boolean;
+  status: string;
+  maxScopes: string[];
+}
+
 /** Config is what the user can change from the settings screen. */
 export interface Config {
   profile: string;
   mcpBind: string;
+  /**
+   * AuthBind is where the authorization server listens. It defaults to
+   * the loopback interface: the app is local, and the agents that use
+   * it run on the same machine, so the authorization endpoints are not
+   * exposed to the network.
+   */
+  authBind: string;
   pgPort: number;
   dbName: string;
   dbUser: string;
@@ -16,6 +33,15 @@ export interface Config {
   embedModel: string;
   embedDim: number;
   autoStart: boolean;
+}
+
+/** Grant is one namespace grant: which agent may do what where. */
+export interface Grant {
+  namespace: string;
+  agent: string;
+  read: boolean;
+  write: boolean;
+  grantedBy: string;
 }
 
 /** ListResult is one page of memory_list. */
@@ -57,6 +83,13 @@ export interface Memory {
   updated_at?: string;
 }
 
+/** Namespace is one namespace of the account, and which agent owns it. */
+export interface Namespace {
+  name: string;
+  owner: string;
+  createdAt: string;
+}
+
 /** Status is what the settings screen shows about the database. */
 export interface PgStatus {
   installed: boolean;
@@ -69,6 +102,15 @@ export interface PgStatus {
   vectorAvailable: boolean;
   databaseReady: boolean;
   error?: string;
+}
+
+/**
+ * Registered is the result of registering an agent. The secret is shown
+ * by the console exactly once, so it is returned here and nowhere else.
+ */
+export interface Registered {
+  agent: Agent;
+  secret?: string;
 }
 
 /** SearchHit is one result of a search. */
@@ -106,8 +148,15 @@ export type State = "stopped" | "starting" | "running" | "failed";
 export interface Status {
   pg: PgStatus;
   mcp: SidecarStatus;
+  /**
+   * Auth is the authorization server: it issues the tokens external
+   * agents use, and serves the account console.
+   */
+  auth: SidecarStatus;
   local: LocalStatus;
   endpoint: string;
+  /** AuthEndpoint is where external agents get their tokens. */
+  authEndpoint: string;
   tools: number;
   ready: boolean;
   message?: string;
@@ -126,15 +175,31 @@ export interface Tool {
  * sidecar and the MCP client, and is callable from the page.
  */
 export const Hub = {
+  /** Agents lists the agents registered to the account. */
+  agents: bind<[], Agent[]>("Hub.Agents", () => []),
   /**
    * Archive stops using one memory. The server archives it rather than
    * deleting it, so its history and its place in backups stay.
    */
   archive: bind<[string, string], void>("Hub.Archive", (namespace: string, id: string) => [namespace, id]),
+  /**
+   * AuthNamespaces lists the account's namespaces and their owners. It is
+   * the console's view, which names an owner; Namespaces in memory.go is
+   * the list of names for the memory browser.
+   */
+  authNamespaces: bind<[], Namespace[]>("Hub.AuthNamespaces", () => []),
   /** Config returns the settings. */
   config: bind<[], Config>("Hub.Config", () => []),
   /** Get returns one memory by id. */
   get: bind<[string, string], Memory>("Hub.Get", (namespace: string, id: string) => [namespace, id]),
+  /**
+   * Grant gives one agent access to one namespace, through the local
+   * session: the app runs as the bootstrap account, which owns the
+   * namespaces it wrote, and the tool requires Admin plus ownership.
+   */
+  grant: bind<[string, string, boolean, boolean], void>("Hub.Grant", (namespace: string, agent: string, canRead: boolean, canWrite: boolean) => [namespace, agent, canRead, canWrite]),
+  /** Grants lists the account's namespace grants. */
+  grants: bind<[], Grant[]>("Hub.Grants", () => []),
   /** HasEmbedAPIKey reports whether a key is stored, without returning it. */
   hasEmbedAPIKey: bind<[], boolean>("Hub.HasEmbedAPIKey", () => []),
   /** List returns one page of the memories in a namespace, newest first. */
@@ -151,8 +216,16 @@ export const Hub = {
    * with that key is revised and its version goes up by one.
    */
   put: bind<[string, string, string, string, string[]], Memory>("Hub.Put", (namespace: string, key: string, kind: string, content: string, tags: string[]) => [namespace, key, kind, content, tags]),
+  /**
+   * RegisterAgent registers a confidential agent and returns it with the
+   * secret the authorization server generated. The secret is shown once,
+   * so this is the only call that returns it.
+   */
+  registerAgent: bind<[string, string, string], Registered | null>("Hub.RegisterAgent", (id: string, name: string, kind: string) => [id, name, kind]),
   /** Restart applies changed settings by starting the stack again. */
   restart: bind<[], void>("Hub.Restart", () => []),
+  /** RevokeGrant removes one namespace grant. */
+  revokeGrant: bind<[string, string], void>("Hub.RevokeGrant", (namespace: string, agent: string) => [namespace, agent]),
   /**
    * SaveConfig stores the settings. Ports and paths are read when the stack
    * starts, so a restart applies them.
@@ -162,6 +235,8 @@ export const Hub = {
   search: bind<[string, string, number], SearchResult>("Hub.Search", (query: string, namespace: string, topK: number) => [query, namespace, topK]),
   /** SecretStore names where the secrets are kept: "keychain" or "file". */
   secretStore: bind<[], string>("Hub.SecretStore", () => []),
+  /** SetAgentStatus suspends or restores one agent. */
+  setAgentStatus: bind<[string, string], void>("Hub.SetAgentStatus", (id: string, status: string) => [id, status]),
   /**
    * SetEmbedAPIKey stores the embedding service's key, or clears it when
    * key is empty.
@@ -171,7 +246,7 @@ export const Hub = {
   start: bind<[], void>("Hub.Start", () => []),
   /** Status returns the current state of the database and the sidecar. */
   status: bind<[], Status>("Hub.Status", () => []),
-  /** Stop shuts the sidecar and the database down. */
+  /** Stop shuts both sidecars and the database down. */
   stop: bind<[], void>("Hub.Stop", () => []),
   /** Tools lists the tools the running server offers. */
   tools: bind<[], Tool[]>("Hub.Tools", () => []),
