@@ -61,6 +61,7 @@ type Sidecar struct {
 	restarts int
 	stopping bool
 	cancel   context.CancelFunc
+	done     chan struct{}
 	ring     []string
 	subs     map[int]chan string
 	nextSub  int
@@ -135,8 +136,10 @@ func (s *Sidecar) Start() error {
 		return errors.New(s.lastErr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	s.cmd = cmd
 	s.cancel = cancel
+	s.done = done
 	s.state = StateStarting
 	s.lastErr = ""
 	s.healthy = false
@@ -144,14 +147,20 @@ func (s *Sidecar) Start() error {
 	s.mu.Unlock()
 
 	s.log(fmt.Sprintf("sidecar 已启动 pid=%d", cmd.Process.Pid))
-	go s.supervise(ctx, cmd)
+	// 只有这个 goroutine 调用 cmd.Wait。Stop 和 supervise 观察 done；
+	// 对同一个 exec.Cmd 重复调用 Wait 会永久阻塞。
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	go s.supervise(ctx, cmd, done)
 	return nil
 }
 
 // Stop ends the process, killing it when it does not exit in time.
 func (s *Sidecar) Stop() {
 	s.mu.Lock()
-	cmd, cancel := s.cmd, s.cancel
+	cmd, cancel, done := s.cmd, s.cancel, s.done
 	if cmd == nil {
 		s.mu.Unlock()
 		return
@@ -159,6 +168,7 @@ func (s *Sidecar) Stop() {
 	s.stopping = true
 	s.cmd = nil
 	s.cancel = nil
+	s.done = nil
 	s.state = StateStopped
 	s.healthy = false
 	// Take the subscribers so that emit cannot send to a channel that
@@ -171,11 +181,6 @@ func (s *Sidecar) Stop() {
 		cancel()
 	}
 	s.log("sidecar 正在停止")
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-done:
@@ -226,10 +231,7 @@ func (s *Sidecar) Subscribe() (<-chan string, func()) {
 	}
 }
 
-func (s *Sidecar) supervise(ctx context.Context, cmd *exec.Cmd) {
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-
+func (s *Sidecar) supervise(ctx context.Context, cmd *exec.Cmd, done <-chan struct{}) {
 	if err := s.waitHealthy(ctx); err != nil {
 		s.fail(cmd, fmt.Errorf("健康检查未通过: %w", err))
 		return
@@ -248,8 +250,8 @@ func (s *Sidecar) supervise(ctx context.Context, cmd *exec.Cmd) {
 		select {
 		case <-ctx.Done():
 			return
-		case err := <-exited:
-			s.exited(cmd, err)
+		case <-done:
+			s.exited(cmd, nil)
 			return
 		case <-ticker.C:
 			if !s.probe() {
