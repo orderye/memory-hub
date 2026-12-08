@@ -17,8 +17,13 @@ import (
 
 // Config is what the user can change from the settings screen.
 type Config struct {
-	Profile       string `json:"profile"`
-	MCPBind       string `json:"mcpBind"`
+	Profile string `json:"profile"`
+	MCPBind string `json:"mcpBind"`
+	// AuthBind is where the authorization server listens. It defaults to
+	// the loopback interface: the app is local, and the agents that use
+	// it run on the same machine, so the authorization endpoints are not
+	// exposed to the network.
+	AuthBind      string `json:"authBind"`
 	PGPort        int    `json:"pgPort"`
 	DBName        string `json:"dbName"`
 	DBUser        string `json:"dbUser"`
@@ -35,6 +40,7 @@ func Default() Config {
 	return Config{
 		Profile:       "lite",
 		MCPBind:       "127.0.0.1:3000",
+		AuthBind:      "127.0.0.1:8080",
 		PGPort:        5433,
 		DBName:        "memory_hub",
 		DBUser:        "hub_app",
@@ -47,12 +53,17 @@ func Default() Config {
 
 // Secret keys in the credential store.
 const (
-	SecretToken        = "token-secret"
-	SecretDBPassword   = "db-password"
-	SecretEmbedAPIKey  = "embed-api-key"
-	SecretPGSuperUser  = "pg-superuser"
-	tokenSecretBytes   = 32
-	minimumSecretBytes = 32
+	SecretToken       = "token-secret"
+	SecretDBPassword  = "db-password"
+	SecretEmbedAPIKey = "embed-api-key"
+	// SecretConsolePassword is the bootstrap account's password. The
+	// account console is where a human confirms charter changes and
+	// manages agents, so it needs one; without it the console cannot be
+	// signed into at all.
+	SecretConsolePassword = "console-password"
+	SecretPGSuperUser     = "pg-superuser"
+	tokenSecretBytes      = 32
+	minimumSecretBytes    = 32
 )
 
 // Path is the file the configuration is kept in.
@@ -257,4 +268,30 @@ func RandomSecret() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// ConsolePassword returns the bootstrap account's password, creating it
+// on first use.
+//
+// The account console is where a human confirms charter changes and
+// manages agents; without a password the bootstrap account cannot be
+// signed into, so the app makes one rather than leave the console
+// unreachable. It is never shown in the app: the console is signed into
+// by the user in a browser, and a password on screen would leak it.
+func ConsolePassword() (string, error) {
+	password, err := Secret(SecretConsolePassword)
+	if err != nil {
+		return "", err
+	}
+	if len(password) >= minimumSecretBytes {
+		return password, nil
+	}
+	password, err = RandomSecret()
+	if err != nil {
+		return "", err
+	}
+	if err := SetSecret(SecretConsolePassword, password); err != nil {
+		return "", fmt.Errorf("保存控制台口令失败: %w", err)
+	}
+	return password, nil
 }

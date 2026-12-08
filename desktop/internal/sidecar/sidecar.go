@@ -95,6 +95,27 @@ func (s *Sidecar) Status() Status {
 	return st
 }
 
+// WaitHealthy blocks until the sidecar reports healthy, until it fails,
+// or until timeout passes.
+//
+// Start only launches the process: the server may still be running its
+// migrations when it returns. A second server that also migrates has to
+// wait for the first, or the two race for the same migration lock.
+func (s *Sidecar) WaitHealthy(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		st := s.Status()
+		switch {
+		case st.Healthy:
+			return nil
+		case st.State == StateFailed:
+			return errors.New(st.Error)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("等待 %s 就绪超时（%s）", s.healthURL, timeout)
+}
+
 // Start launches the process and waits until it is healthy.
 func (s *Sidecar) Start() error {
 	s.mu.Lock()

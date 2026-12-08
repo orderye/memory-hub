@@ -35,13 +35,18 @@ type LocalStatus struct {
 
 // Status is what the page shows about the whole stack.
 type Status struct {
-	PG       pg.Status      `json:"pg"`
-	MCP      sidecar.Status `json:"mcp"`
+	PG  pg.Status      `json:"pg"`
+	MCP sidecar.Status `json:"mcp"`
+	// Auth is the authorization server: it issues the tokens external
+	// agents use, and serves the account console.
+	Auth     sidecar.Status `json:"auth"`
 	Local    LocalStatus    `json:"local"`
 	Endpoint string         `json:"endpoint"`
-	Tools    int            `json:"tools"`
-	Ready    bool           `json:"ready"`
-	Message  string         `json:"message,omitempty"`
+	// AuthEndpoint is where external agents get their tokens.
+	AuthEndpoint string `json:"authEndpoint"`
+	Tools        int    `json:"tools"`
+	Ready        bool   `json:"ready"`
+	Message      string `json:"message,omitempty"`
 }
 
 // StatusChanged is sent to every page when the stack's state changes.
@@ -55,6 +60,10 @@ type Hub struct {
 	cfg config.Config
 	pg  *pg.Manager
 	mcp *sidecar.Sidecar
+	// auth is the authorization server. It is started after mcp-server
+	// is healthy, because both run the migrations on start and running
+	// them at once makes them conflict.
+	auth *sidecar.Sidecar
 	// local is the app's own session with the server, which the page's
 	// reads and writes go through.
 	local *mcpclient.Session
@@ -105,6 +114,7 @@ func (h *Hub) Status() Status {
 	h.mu.Lock()
 	cfg := h.cfg
 	manager, server, tools, message := h.pg, h.mcp, h.tools, h.message
+	auth := h.auth
 	local, localErr := h.local, h.localErr
 	boot := h.boot
 	h.mu.Unlock()
@@ -116,7 +126,12 @@ func (h *Hub) Status() Status {
 	// which clears it before retrying.
 	writable := !boot.at.IsZero() && time.Since(boot.at) < bootstrapTTL && boot.err == ""
 
-	st := Status{Tools: tools, Message: message, Endpoint: baseURL(cfg.MCPBind) + "/mcp"}
+	st := Status{
+		Tools:        tools,
+		Message:      message,
+		Endpoint:     baseURL(cfg.MCPBind) + "/mcp",
+		AuthEndpoint: baseURL(cfg.AuthBind),
+	}
 	st.Local = LocalStatus{
 		Ready:          local != nil,
 		Error:          localErr,
@@ -131,6 +146,11 @@ func (h *Hub) Status() Status {
 		st.MCP = server.Status()
 	} else {
 		st.MCP = sidecar.Status{State: sidecar.StateStopped}
+	}
+	if auth != nil {
+		st.Auth = auth.Status()
+	} else {
+		st.Auth = sidecar.Status{State: sidecar.StateStopped}
 	}
 	st.Ready = st.PG.DatabaseReady && st.MCP.State == sidecar.StateRunning && st.MCP.Healthy
 	return st
@@ -218,7 +238,11 @@ func (h *Hub) Start() error {
 	}
 	log.Printf("启动：数据库 %s 已就绪", cfg.DBName)
 
-	bin, err := sidecarBinary()
+	bin, err := sidecarBinary("mcp-server")
+	if err != nil {
+		return h.fail(err)
+	}
+	authBin, err := sidecarBinary("auth-server")
 	if err != nil {
 		return h.fail(err)
 	}
@@ -230,14 +254,24 @@ func (h *Hub) Start() error {
 	if err != nil {
 		return h.fail(fmt.Errorf("读取嵌入密钥失败: %w", err))
 	}
+	consolePassword, err := config.ConsolePassword()
+	if err != nil {
+		return h.fail(err)
+	}
 
 	base := baseURL(cfg.MCPBind)
-	server := sidecar.New(bin, sidecarEnv(cfg, manager.DSN(password), tokenSecret, embedKey), base+"/healthz")
-	go forwardLogs(server)
+	dsn := manager.DSN(password)
+	server := sidecar.New(bin, sidecarEnv(cfg, dsn, tokenSecret, embedKey), base+"/healthz")
+	go forwardLogs("mcp-server", server)
+
+	authBase := baseURL(cfg.AuthBind)
+	authServer := sidecar.New(authBin, authEnv(cfg, dsn, tokenSecret, consolePassword), authBase+"/healthz")
+	go forwardLogs("auth-server", authServer)
 
 	h.mu.Lock()
 	h.pg = manager
 	h.mcp = server
+	h.auth = authServer
 	h.tools = 0
 	h.message = ""
 	h.mu.Unlock()
@@ -247,7 +281,22 @@ func (h *Hub) Start() error {
 	}
 	log.Printf("启动：sidecar 已拉起，等待 %s", base+"/healthz")
 
-	session, sessionErr := h.startSession(bin, cfg, manager.DSN(password), tokenSecret, embedKey)
+	// Both servers run the migrations when they connect, and two of them
+	// doing it at once conflict. The authorization server therefore
+	// starts only once the first one has finished its own.
+	if err := server.WaitHealthy(60 * time.Second); err != nil {
+		return h.fail(fmt.Errorf("MCP 服务未就绪: %w", err))
+	}
+	if err := authServer.Start(); err != nil {
+		return h.fail(fmt.Errorf("授权服务启动失败: %w", err))
+	}
+	log.Printf("启动：授权服务已拉起，等待 %s", authBase+"/healthz")
+	if err := authServer.WaitHealthy(60 * time.Second); err != nil {
+		return h.fail(fmt.Errorf("授权服务未就绪: %w", err))
+	}
+	log.Printf("启动：授权服务就绪（%s）", authBase)
+
+	session, sessionErr := h.startSession(bin, cfg, dsn, tokenSecret, embedKey)
 	h.mu.Lock()
 	h.local, h.localErr = session, ""
 	if sessionErr != nil {
@@ -417,25 +466,27 @@ func (h *Hub) write(ctx context.Context, name string, args map[string]any, out a
 	return session.CallTool(ctx, name, args, out)
 }
 
-// forwardLogs writes the sidecar's output to the app's own log, so that
+// forwardLogs writes a sidecar's output to the app's own log, so that
 // `mygo dev` shows what the server printed.
-func forwardLogs(server *sidecar.Sidecar) {
+func forwardLogs(name string, server *sidecar.Sidecar) {
 	lines, unsubscribe := server.Subscribe()
 	defer unsubscribe()
 	for line := range lines {
-		log.Printf("sidecar │ %s", line)
+		log.Printf("%s │ %s", name, line)
 	}
 }
 
-// Stop shuts the sidecar and the database down.
+// Stop shuts both sidecars and the database down.
 func (h *Hub) Stop() error {
 	h.op.Lock()
 	defer h.op.Unlock()
 
 	h.mu.Lock()
 	server, manager, session := h.mcp, h.pg, h.local
+	authServer := h.auth
 	stop := h.bootstrapStop
 	h.mcp = nil
+	h.auth = nil
 	h.local = nil
 	h.localErr = ""
 	h.boot = bootstrapState{}
@@ -448,6 +499,11 @@ func (h *Hub) Stop() error {
 	}
 	if session != nil {
 		session.Close()
+	}
+	// The authorization server first: it holds the tokens, and the
+	// database it shares with mcp-server goes away last.
+	if authServer != nil {
+		authServer.Stop()
 	}
 	if server != nil {
 		server.Stop()
@@ -605,20 +661,46 @@ func (h *Hub) countTools(server *sidecar.Sidecar) {
 	}
 }
 
-func sidecarBinary() (string, error) {
+func sidecarBinary(name string) (string, error) {
 	resources, err := mygo.App.Path(mygo.PathResources)
 	if err != nil {
 		return "", err
 	}
-	bin := filepath.Join(resources, "bin", "mcp-server")
+	bin := filepath.Join(resources, "bin", name)
 	if _, err := os.Stat(bin); err != nil {
 		return "", fmt.Errorf("应用包内缺少 %s", bin)
 	}
 	return bin, nil
 }
 
+// sidecarEnv is the environment of mcp-server, the resource server. It
+// carries the same issuer and resource URI as the authorization server:
+// the tokens it accepts are minted for those two values, and a token
+// minted for a different host is rejected.
 func sidecarEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
-	return withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey), "HUB_SERVE_MODE", "http")
+	return withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
+		"HUB_SERVE_MODE", "http",
+		"AUTH_ISSUER", baseURL(cfg.AuthBind),
+		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
+	)
+}
+
+// authEnv is the environment of the authorization server. It shares the
+// database and the token secret with mcp-server, so the tokens it issues
+// are the ones the resource server accepts.
+//
+// The issuer and resource URIs are derived from the addresses the app
+// binds: a token minted for one host is rejected by another, and the app
+// knows both ends.
+func authEnv(cfg config.Config, dsn, tokenSecret, consolePassword string) []string {
+	authBase := baseURL(cfg.AuthBind)
+	return withEnv(hubEnv(cfg, dsn, tokenSecret, ""),
+		"AUTH_BIND", cfg.AuthBind,
+		"AUTH_EXTERNAL_BASE_URL", authBase,
+		"AUTH_ISSUER", authBase,
+		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
+		"HUB_BOOTSTRAP_PASSWORD", consolePassword,
+	)
 }
 
 // sessionEnv is the environment of the app's own session with the
