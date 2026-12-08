@@ -34,6 +34,11 @@ cargo test --workspace
 > 本机检出路径含空格：**不要**加 `--all-features`（`tikv-jemalloc-sys` 会失败）。
 > CI 在无空格路径下跑 `scripts/ci/quality-gate.sh`（含 `--all-features`），以它为准。
 
+桌面端 release 构建的 Cargo 产物统一落在仓库根目录 `target/`；使用
+`desktop/scripts/build-release.sh`，不要依赖被 Git 忽略且含机器绝对路径的本机
+`.cargo/config.toml`。脚本会显式设置 `CARGO_TARGET_DIR`，并兼容本机 Cargo fork
+固定使用 `./target/` 的行为。
+
 涉及以下区域时额外跑：
 
 ```bash

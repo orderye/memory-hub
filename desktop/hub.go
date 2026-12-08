@@ -103,6 +103,11 @@ const bootstrapTTL = 1800 * time.Second
 // the session has not passed eva_bootstrap.
 const bootstrapCode = "HUB_EVA_BOOTSTRAP_REQUIRED"
 
+const (
+	statusPollInterval = 5 * time.Second
+	pgStatusCacheTTL   = 10 * time.Second
+)
+
 func newHub() *Hub {
 	cfg, err := config.Load()
 	if err != nil {
@@ -143,7 +148,7 @@ func (h *Hub) Status() Status {
 	if manager == nil {
 		manager = h.newPG(cfg)
 	}
-	st.PG = manager.Detect()
+	st.PG = manager.DetectCached(pgStatusCacheTTL)
 	if server != nil {
 		st.MCP = server.Status()
 	} else {
@@ -743,6 +748,62 @@ func (h *Hub) Restart() error {
 	return h.Start()
 }
 
+// ToolCallContent is one human-readable content part returned by a tool call.
+type ToolCallContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// ToolCallResult is a JSON-safe result for the tools console.
+type ToolCallResult struct {
+	Structured string            `json:"structured,omitempty"`
+	Content    []ToolCallContent `json:"content,omitempty"`
+}
+
+// CallTool invokes a running MCP tool with a JSON object of arguments.
+// Authorization, ACL and Eva gates remain enforced by the MCP server.
+func (h *Hub) CallTool(name, argumentsJSON string) (*ToolCallResult, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("工具名称为空")
+	}
+	args := map[string]any{}
+	if strings.TrimSpace(argumentsJSON) != "" {
+		if err := json.Unmarshal([]byte(argumentsJSON), &args); err != nil {
+			return nil, fmt.Errorf("工具参数必须是 JSON 对象：%w", err)
+		}
+	}
+
+	h.mu.Lock()
+	session, cfg, running := h.local, h.cfg, h.mcp != nil
+	h.mu.Unlock()
+	if !running {
+		return nil, errors.New("MCP 服务未启动")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var result mcpclient.ToolResult
+	var err error
+	if session != nil {
+		result, err = session.CallToolResult(ctx, name, args)
+	} else {
+		client := mcpclient.New(baseURL(cfg.MCPBind), "")
+		if err = client.Initialize(ctx); err == nil {
+			result, err = client.CallTool(ctx, name, args)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := &ToolCallResult{Content: make([]ToolCallContent, 0, len(result.Content))}
+	if len(result.Structured) > 0 {
+		out.Structured = string(result.Structured)
+	}
+	for _, part := range result.Content {
+		out.Content = append(out.Content, ToolCallContent{Type: part.Type, Text: part.Text})
+	}
+	return out, nil
+}
+
 // Tools lists the tools the running server offers.
 func (h *Hub) Tools() ([]mcpclient.Tool, error) {
 	h.mu.Lock()
@@ -772,41 +833,72 @@ func (h *Hub) toolList(ctx context.Context) ([]mcpclient.Tool, error) {
 	return client.Tools(ctx)
 }
 
-// Logs sends the sidecar's recent output to the page, then every line as
-// it arrives, until the page stops listening.
+// Logs sends recent output from the HTTP sidecar and local stdio session,
+// then streams both sources until the page stops listening.
 func (h *Hub) Logs(ctx context.Context, lines *mygo.Channel[string]) error {
 	h.mu.Lock()
-	server := h.mcp
+	server, session := h.mcp, h.local
 	h.mu.Unlock()
 	if server == nil {
 		return errors.New("MCP 服务未启动")
 	}
+
+	send := func(line string) bool {
+		return lines.Send(line) == nil
+	}
 	for _, line := range server.Recent(200) {
-		if err := lines.Send(line); err != nil {
+		if !send(line) {
 			return nil
 		}
 	}
-	live, unsubscribe := server.Subscribe()
-	defer unsubscribe()
-	for {
+	if session != nil {
+		for _, line := range session.Recent(200) {
+			if !send("stdio │ " + line) {
+				return nil
+			}
+		}
+	}
+
+	mcpLive, unsubscribeMCP := server.Subscribe()
+	defer unsubscribeMCP()
+	var stdioLive <-chan string
+	unsubscribeStdio := func() {}
+	if session != nil {
+		stdioLive, unsubscribeStdio = session.Subscribe()
+	}
+	defer unsubscribeStdio()
+
+	for mcpLive != nil || stdioLive != nil {
 		select {
 		case <-ctx.Done():
 			return nil
-		case line, ok := <-live:
+		case line, ok := <-mcpLive:
 			if !ok {
+				mcpLive = nil
+				continue
+			}
+			if !send(line) {
 				return nil
 			}
-			if err := lines.Send(line); err != nil {
+		case line, ok := <-stdioLive:
+			if !ok {
+				stdioLive = nil
+				continue
+			}
+			if !send("stdio │ " + line) {
 				return nil
 			}
 		}
 	}
+	return nil
 }
 
 // watch publishes the status whenever it changes.
 func (h *Hub) watch() {
 	last := ""
-	for range time.Tick(2 * time.Second) {
+	ticker := time.NewTicker(statusPollInterval)
+	defer ticker.Stop()
+	for range ticker.C {
 		st := h.Status()
 		key := fmt.Sprintf("%+v", st)
 		if key != last {

@@ -11,8 +11,9 @@ if [[ "$ARCH" != "arm64" ]]; then
   exit 1
 fi
 
-# 本机 cargo 是 fork 版本，会忽略 CARGO_TARGET_DIR 和 build.target-dir；
-# 统一使用工作区 target，保证构建与复制路径一致。
+# release 构建的正式产物目录是仓库根目录的 target/。显式设置环境变量，
+# 让标准 Cargo 覆盖任何本机 .cargo/config.toml；本机 cargo fork 会忽略该变量，
+# 但同样固定使用 ./target，保证两种 Cargo 的构建与复制路径一致。
 TARGET_DIR="$ROOT/target"
 OUTPUT_DIR="${1:-$HOME/Library/Application Support/Memory Hub/build}"
 BIN_DIR="$DESKTOP/resources/darwin-arm64/bin"
@@ -26,7 +27,7 @@ PY
 echo "构建 release sidecar（target=${TARGET_DIR}）"
 (
   cd "$ROOT"
-  cargo build --locked --release -p mcp-server -p auth-server
+  CARGO_TARGET_DIR="$TARGET_DIR" cargo build --locked --release -p mcp-server -p auth-server
 )
 
 for name in mcp-server auth-server; do

@@ -1,6 +1,6 @@
 //! MCP 工具执行器与双模输出生成
 //!
-//! 45 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
+//! 46 个工具覆盖**存储**（put/get/update/delete/search/list/stats/history）、
 //! **备份**（backup_create/backup_list/restore）、**整合**（integrate_scan/
 //! integration_list/integration_resolve），外加命名空间共享（grant/revoke）。
 //!
@@ -175,6 +175,35 @@ pub(super) struct SearchScope {
 }
 
 impl ToolDispatcher {
+    /// 列出当前账户内调用方可读的命名空间。
+    async fn namespaces_list(&self, auth: &AuthCtx, arguments: Value) -> ToolCallResult {
+        if !arguments.as_object().is_some_and(|obj| obj.is_empty()) {
+            return ToolCallResult::error(&HubError::InvalidArgument(
+                "memory_namespaces_list 不接受参数".into(),
+            ));
+        }
+        if !auth.has_scope(&Scope::Read) {
+            return ToolCallResult::error(&HubError::InsufficientScope);
+        }
+        let mut infos = match self.store.list_namespace_infos().await {
+            Ok(infos) => infos,
+            Err(err) => return ToolCallResult::error(&err),
+        };
+        if !auth.acl.read_namespaces.contains("*") {
+            let mut visible = Vec::with_capacity(infos.len());
+            for info in infos {
+                match self.store.can_read(&info.namespace, &auth.agent_id).await {
+                    Ok(true) => visible.push(info),
+                    Ok(false) => {}
+                    Err(err) => return ToolCallResult::error(&err),
+                }
+            }
+            infos = visible;
+        }
+        infos.sort_by(|left, right| left.namespace.cmp(&right.namespace));
+        ToolCallResult::success(json!(infos))
+    }
+
     /// 解析检索范围：namespace 与 collection 必须且只能提供一个。
     async fn resolve_search_scope(
         &self,
@@ -365,6 +394,7 @@ impl ToolDispatcher {
             "memory_list" => self.list(auth, arguments).await,
             "memory_stats" => self.stats(auth, arguments).await,
             "memory_history" => self.history(auth, arguments).await,
+            "memory_namespaces_list" => self.namespaces_list(auth, arguments).await,
             "memory_backup_create" => self.backup_create(auth, arguments).await,
             "memory_backup_list" => self.backup_list(auth, arguments).await,
             "memory_restore" => self.restore(auth, arguments).await,

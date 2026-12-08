@@ -1,6 +1,6 @@
 //! MCP 工具 JSON Schema 规范定义
 //!
-//! 53 个工具覆盖**存储**、**备份**、**整合**，认知记忆（Chat/Working/Coding）、
+//! 54 个工具覆盖**存储**、**备份**、**整合**，认知记忆（Chat/Working/Coding）、
 //! Agent 记忆集合治理，以及 Eva 核心引导/规程与动态工具治理。
 //! 每个 schema 都关闭 `additionalProperties` 并给出边界约束——
 //! 这是与调用方 Agent 的契约：schema 之外的字段一律拒绝。
@@ -180,7 +180,7 @@ fn collection_filter_schema() -> Value {
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// 全局缓存：53 个 ToolDefinition 仅构建一次
+/// 全局缓存：54 个 ToolDefinition 仅构建一次
 static TOOL_DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
 
 /// 全局缓存：工具名 → 作用域的快速查找表
@@ -505,6 +505,20 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
                     "namespace": ns_prop(),
                     "id": { "type": "string", "format": "uuid" }
                 }
+            }),
+        },
+        ToolDefinition {
+            name: "memory_namespaces_list",
+            description: "列出当前账户内调用方可读取的命名空间，结果按名称稳定排序。",
+            read_only: true,
+            destructive: false,
+            idempotent: true,
+            open_world: false,
+            required_scope: common::Scope::Read,
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
             }),
         },
         // ===== 备份 =====
@@ -1787,7 +1801,7 @@ mod tests {
     #[test]
     fn test_tool_count_and_names() {
         let defs = get_tool_definitions();
-        assert_eq!(defs.len(), 53, "共应有 45 个原工具 + 8 个 Eva 核心工具");
+        assert_eq!(defs.len(), 54, "共应有 46 个原工具 + 8 个 Eva 核心工具");
         let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
         // 原有 18 个基础工具 100% 保留
         for expected in [

@@ -49,7 +49,7 @@ pub async fn handle_jsonrpc_ext(
         "ping" => JsonRpcResponse::ok(id, json!({})),
 
         "tools/list" => {
-            // 静态 53 个工具是契约；动态工具（常态 + 本会话临时）只对本人可见，
+            // 静态 54 个工具是契约；动态工具（常态 + 本会话临时）只对本人可见，
             // 所以清单必须按身份生成，不能走共享缓存（`cacheScope: private`）。
             let Some(auth) = auth else {
                 return JsonRpcResponse::ok(id, handle_tools_list());

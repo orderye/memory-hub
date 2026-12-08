@@ -8,7 +8,7 @@
 [![Edition](https://img.shields.io/badge/edition-2021-blue.svg)](https://doc.rust-lang.org/edition-guide/rust-2021/index.html)
 [![Tests](https://img.shields.io/badge/tests-passing-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
-[![MCP](https://img.shields.io/badge/MCP-53%20tools-purple.svg)](https://modelcontextprotocol.io/)
+[![MCP](https://img.shields.io/badge/MCP-54%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 [![M8ven Score](https://m8ven.ai/badge/mcp/orderye/memory-hub)](https://m8ven.ai/mcp/orderye/memory-hub?s=readme)
@@ -35,7 +35,7 @@ AI 助手一关窗口就失忆，几个助手还各记各的，时间一长就�
 - [四、记忆与检索](#四记忆与检索)
 - [五、快速开始](#五快速开始)
 - [六、安全整合与备份](#六安全整合与备份)
-- [七、MCP 工具清单（53 个）](#七mcp-工具清单53-个)
+- [七、MCP 工具清单（54 个）](#七mcp-工具清单54-个)
 - [八、项目结构](#八项目结构)
 - [九、开发测试与下一步](#九开发测试与下一步)
 - [十、文档导航](#十文档导航)
@@ -56,7 +56,7 @@ AI 助手一关窗口就失忆，几个助手还各记各的，时间一长就�
 | **Eva** | 规程宪法、引导闸门、工具分层与评审上岗、遗忘曲线分级、备份 v7 | ✅ 新阶段重点，见第三节 |
 | 代码治理 | 七批架构收敛：每件事一个权威实现，文档与代码机器对账 | ✅ |
 
-当前口径：**53 个工具 · 28 次迁移 · 备份 v7 · 评测集 480 文档 / 600 查询**。
+当前口径：**54 个工具 · 28 次迁移 · 备份 v7 · 评测集 480 文档 / 600 查询**。
 最近一次提交已过格式、代码检查与全部单元测试；⚠️ 本机未跑真实 PostgreSQL 集成（无 PG 环境）。
 
 还差三件事（细节见第九节）：🟡 真实语义检索未接生产（默认假向量只保字面检索）；
@@ -68,7 +68,7 @@ AI 助手一关窗口就失忆，几个助手还各记各的，时间一长就�
 
 | 进程 | 对外形态 | 管什么 |
 | :--- | :--- | :--- |
-| **`mcp-server`** | HTTP `:3000`（`/mcp` 推荐、`/sse` 兼容旧客户端）与 stdio | 前台：接读写请求，共 53 个工具 |
+| **`mcp-server`** | HTTP `:3000`（`/mcp` 推荐、`/sse` 兼容旧客户端）与 stdio | 前台：接读写请求，共 54 个工具 |
 | **`auth-server`** | HTTP `:8080`，带网页控制台 | 门卫：注册账户、登记助手、发令牌 |
 | **`backup-worker`** | 后台常驻 | 夜班：定时备份、清理过期、离线扫描 |
 | **PostgreSQL 15 + pgvector** | 数据库 | 仓库本体（调试可换纯内存模式，重启即失忆） |
@@ -224,7 +224,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" -H "
     "namespace":"infra-team","query_text":"生产数据库用的哪个版本？","scene":"working","top_k":3}}}' | jq .
 ```
 
-### 接入你的助手：三种接法，跑的是同一套 53 个工具
+### 接入你的助手：三种接法，跑的是同一套 54 个工具
 
 | 客户端选项 | 填什么 | 何时用 |
 | :--- | :--- | :--- |
@@ -265,9 +265,9 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" -H "
 
 ---
 
-## 七、MCP 工具清单（53 个）
+## 七、MCP 工具清单（54 个）
 
-53 个 = 45 个原有工具 + 8 个 Eva 工具。权限三档：`memory:read` 读、`memory:write` 写、`memory:admin` 管理。
+54 个 = 46 个原有工具 + 8 个 Eva 工具。权限三档：`memory:read` 读、`memory:write` 写、`memory:admin` 管理。
 
 ### 1. 基础存取（4 个）
 
@@ -278,7 +278,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" -H "
 | `memory_update` | `memory:write` | 改部分字段 |
 | `memory_delete` | `memory:write` | 软删除（归档，保留历史） |
 
-### 2. 检索与统计（4 个）
+### 2. 检索与统计（5 个）
 
 | 工具 | 权限 | 干什么 |
 | :--- | :--- | :--- |
@@ -286,6 +286,7 @@ curl -s -X POST http://localhost:3000/mcp -H "Authorization: Bearer $TOKEN" -H "
 | `memory_list` | `memory:read` | 按条件列举，游标分页 |
 | `memory_stats` | `memory:read` | 资料室统计 |
 | `memory_history` | `memory:read` | 一条记忆的版本变更史 |
+| `memory_namespaces_list` | `memory:read` | 列出当前账户内调用方可读取的命名空间，按名称稳定排序 |
 
 ### 3. 整理记忆（5 个）
 
@@ -380,7 +381,7 @@ crates/
 ├── retrieval/     检索：分词、双路召回、打分、去重
 ├── llm/           模型客户端：对话提炼 + 规程评审（默认关闭）
 ├── authz/ auth-core/ auth-web/  鉴权三件套
-├── mcp/           MCP 协议层：53 工具、三种传输
+├── mcp/           MCP 协议层：54 工具、三种传输
 ├── worker/        后台作业：备份、清理、扫描、Eva 维护
 └── bins/          mcp-server / auth-server / backup-worker
 ```

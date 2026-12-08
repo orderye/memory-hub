@@ -15,12 +15,16 @@ import Access from "./panels/Access";
 import Tools from "./panels/Tools";
 import Logs from "./panels/Logs";
 import Settings from "./panels/Settings";
+import BackupRestore from "./panels/BackupRestore";
+import ConsolidationEva from "./panels/ConsolidationEva";
 
 const tabs = [
   { value: "overview", label: "概览" },
   { value: "memory", label: "记忆" },
   { value: "access", label: "令牌与授权" },
   { value: "tools", label: "工具" },
+  { value: "backup", label: "备份与恢复" },
+  { value: "consolidation", label: "整合 / Eva" },
   { value: "logs", label: "日志" },
   { value: "settings", label: "设置" },
 ] as const;
@@ -103,6 +107,8 @@ export default function App() {
           />
         )}
         {tab === "tools" && <Tools ready={status?.ready ?? false} />}
+        {tab === "backup" && <BackupRestore ready={status?.local.ready ?? false} />}
+        {tab === "consolidation" && <ConsolidationEva ready={status?.local.ready ?? false} />}
         {tab === "logs" && <Logs running={status?.mcp.pid !== undefined && status.mcp.pid > 0} />}
         {tab === "settings" && <Settings />}
       </main>

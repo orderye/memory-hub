@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "tool_count": 53,
+  "tool_count": 54,
   "tools": [
     {
       "destructive": false,
@@ -1664,6 +1664,20 @@
       "required": [
         "namespace"
       ],
+      "required_scope": "memory:read"
+    },
+    {
+      "destructive": false,
+      "idempotent": true,
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "memory_namespaces_list",
+      "open_world": false,
+      "read_only": true,
+      "required": [],
       "required_scope": "memory:read"
     },
     {

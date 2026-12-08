@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -40,14 +41,17 @@ type Status struct {
 
 // Manager owns one cluster.
 type Manager struct {
-	binDir    string
-	dataDir   string
-	sockDir   string
-	logFile   string
-	port      int
-	dbName    string
-	dbUser    string
-	superUser string
+	detectMu   sync.Mutex
+	detected   Status
+	detectedAt time.Time
+	binDir     string
+	dataDir    string
+	sockDir    string
+	logFile    string
+	port       int
+	dbName     string
+	dbUser     string
+	superUser  string
 }
 
 // New returns a manager for a cluster in dataDir, listening on port and
@@ -97,7 +101,34 @@ func Locate() (string, error) {
 func (m *Manager) bin(name string) string { return filepath.Join(m.binDir, name) }
 
 // Detect fills in what can be learned without touching the server.
+// It always refreshes the result. Call DetectCached from status polling.
 func (m *Manager) Detect() Status {
+	return m.DetectCached(0)
+}
+
+// DetectCached returns a recent Detect result when it is younger than ttl.
+// A zero or negative ttl always refreshes. The cache covers both static
+// installation checks and dynamic readiness probes because status polling
+// otherwise forks several PostgreSQL commands every time the UI refreshes.
+func (m *Manager) DetectCached(ttl time.Duration) Status {
+	m.detectMu.Lock()
+	defer m.detectMu.Unlock()
+	if ttl > 0 && !m.detectedAt.IsZero() && time.Since(m.detectedAt) < ttl {
+		return m.detected
+	}
+	m.detected = m.detect()
+	m.detectedAt = time.Now()
+	return m.detected
+}
+
+// InvalidateDetectCache forces the next cached read to probe PostgreSQL.
+func (m *Manager) InvalidateDetectCache() {
+	m.detectMu.Lock()
+	m.detectedAt = time.Time{}
+	m.detectMu.Unlock()
+}
+
+func (m *Manager) detect() Status {
 	st := Status{DataDir: m.dataDir, Port: m.port}
 	binDir, err := Locate()
 	if err != nil {
@@ -169,6 +200,7 @@ func (m *Manager) Init(ctx context.Context) error {
 		"--auth-local=trust",
 		"--auth-host=scram-sha-256",
 	)
+	m.InvalidateDetectCache()
 	return err
 }
 
@@ -192,15 +224,18 @@ func (m *Manager) Start(ctx context.Context) error {
 	if !m.accepting() {
 		return fmt.Errorf("PostgreSQL 启动后仍未接受连接，见 %s", m.logFile)
 	}
+	m.InvalidateDetectCache()
 	return nil
 }
 
 // Stop shuts the server down, waiting for it to finish.
 func (m *Manager) Stop(ctx context.Context) error {
 	if !m.accepting() {
+		m.InvalidateDetectCache()
 		return nil
 	}
 	_, err := m.run(ctx, m.bin("pg_ctl"), "-D", m.dataDir, "-m", "fast", "-w", "-t", "30", "stop")
+	m.InvalidateDetectCache()
 	return err
 }
 
@@ -236,12 +271,13 @@ func (m *Manager) Bootstrap(ctx context.Context, password string) error {
 	// The migrations run `create extension if not exists`, which a
 	// non-superuser cannot do: create them here, as the cluster's owner.
 	_, err = m.psql(ctx, m.dbName, `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE EXTENSION IF NOT EXISTS vector;`)
+	m.InvalidateDetectCache()
 	return err
 }
 
-// Namespaces lists the namespaces that hold memories, without the account
-// prefix the store keeps them under. No MCP tool enumerates namespaces,
-// so the app reads them from its own database.
+// Namespaces is retained only for legacy PG-manager tests and diagnostics.
+// Deprecated: desktop UI code must call memory_namespaces_list through MCP so
+// account isolation and ACL filtering remain authoritative.
 func (m *Manager) Namespaces(ctx context.Context) ([]string, error) {
 	out, err := m.psql(ctx, m.dbName,
 		"select namespace from namespaces union select distinct namespace from memories order by 1;")

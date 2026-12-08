@@ -73,7 +73,7 @@ pub fn handle_tools_list() -> Value {
     handle_tools_list_with(Vec::new())
 }
 
-/// 工具清单（静态 53 个 + 账户/会话内的动态工具）。
+/// 工具清单（静态 54 个 + 账户/会话内的动态工具）。
 ///
 /// `cacheScope` 必须是 `private`：清单随账户的常态工具与会话的临时工具变化，
 /// 标成 `shared` 会让中间缓存把 A 账户的工具返回给 B 账户。
@@ -120,8 +120,8 @@ mod tests {
         let list = tools["tools"].as_array().expect("tools 应为数组");
         assert_eq!(
             list.len(),
-            53,
-            "应暴露全部 53 个工具（45 原工具 + 8 Eva 核心工具）"
+            54,
+            "应暴露全部 54 个工具（46 原工具 + 8 Eva 核心工具）"
         );
         assert!(list.iter().any(|t| t["name"] == "memory_put"));
         assert!(list.iter().any(|t| t["name"] == "memory_search"));

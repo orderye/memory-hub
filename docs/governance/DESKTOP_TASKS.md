@@ -13,7 +13,7 @@
 
 1. 根目录 [`AGENTS.md`](../../AGENTS.md)：硬规则与验证命令。
 2. [`docs/architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](../architecture/AUTHORITATIVE_IMPLEMENTATIONS.md)：同一业务概念的权威实现；改已登记概念要在同一提交里更新该行。
-3. [`docs/README.md`](../README.md)「当前口径速查」：工具数 53、迁移 28。
+3. [`docs/README.md`](../README.md)「当前口径速查」：工具数 54、迁移 28。
 4. [`GEMINI.md`](../../GEMINI.md)：GitHub 主目录提交、CNB 在 `.cnb-worktree` 重放，禁止混用身份。
 5. 桌面端子项目：[`desktop/`](../../desktop)（Go 模块 + Vite/React 前端，独立于 Rust workspace）。
 
@@ -79,7 +79,7 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 - **明暗双模**：切换系统外观后应用跟随（用 `dark:` 变体，非应用内开关）。两种模式下文字对比度都够，
   开关的蓝色强调色在暗色下保持不变。
 - **六页渲染**：概览（PG/MCP/授权服务状态）、记忆（命名空间选择器 + 检索/新建/刷新）、
-  令牌与授权（Agent 列表 + 授权/接入向导/停用）、工具（53 个）、日志、设置。
+  令牌与授权（Agent 列表 + 授权/接入向导/停用）、工具（54 个）、日志、设置。
 
 **验收时发现一个缺口（已修）**：D-05 给配置加了 `AuthBind`（授权服务监听地址，默认
 `127.0.0.1:8080`），但设置页当时没暴露这个字段——只显示「MCP 监听地址」与「PostgreSQL 端口」，
@@ -211,7 +211,7 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 | # | 任务 | 涉及 | 验收标准 |
 |---|---|---|---|
 | D-10 | ✅ **已落地**（2026-12-08）：`desktop/scripts/build-release.sh` release 构建两个 bin 并放进 `resources/darwin-arm64/bin/`，记录体积与耗时 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 脚本先重建两个 sidecar，再调用 `mygo build`；可在干净检出上重跑 |
-| D-11 | 处理 `.cargo/config.toml` 的 `build.target-dir` 未生效问题（改用 `CARGO_TARGET_DIR`，或更新 AGENTS.md 说明） | `.cargo/config.toml`、`AGENTS.md` | 构建产物位置与文档一致；系统盘不被占满 |
+| D-11 | ✅ **已落地**（2026-12-08）：将仓库根目录 `target/` 固化为 release 产物目录；脚本显式设置 `CARGO_TARGET_DIR`，并记录本机 Cargo fork 忽略该变量、固定使用 `./target/` 的行为 | `desktop/scripts/build-release.sh`、`desktop/README.md`、`AGENTS.md` | 标准 Cargo 与本机 Cargo fork 均从同一路径产出 sidecar；本机 `.cargo/config.toml` 不参与 release 契约 |
 | D-12 | Developer ID 签名 + 公证；sidecar 作为 helper 需要 hardened runtime，可能还要 `macos.helperEntitlements` | `desktop/mygo.config.ts`、`entitlements.plist` | 在**另一台** Mac 上能直接打开 dmg 安装并运行；`spctl -a` 通过 |
 | D-13 | ✅ **已落地**（2026-12-08）：`build-release.sh` 默认把 `.app` 与 DMG 输出到 macOS 内盘 Application Support 目录，并支持传入内盘输出目录 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 一键构建 `darwin/arm64`；当前受限执行环境仍可能拒绝 `hdiutil`，正式 DMG 需在有磁盘映像权限的 Mac/CI 执行 |
 | D-14 | 自动更新（mygo Updater + `updates` 配置 + 签名更新档案） | `desktop/mygo.config.ts` | 发一个补丁版本，已安装副本能检测到并完成更新 |
@@ -221,15 +221,15 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 
 | # | 任务 | 说明 |
 |---|---|---|
-| D-16 | Go 侧单元测试 | 目前只有编译 + 手工端到端。至少覆盖：`withEnv` 覆盖顺序、`baseURL` 对 `0.0.0.0`/空 host 的处理、`pg` 的账户前缀剥离、`sidecar` 环形缓冲与订阅（含 `Stop` 后关闭通道）、`mcpclient` 的 stdio 帧匹配（跳过非本 id 的帧） |
-| D-17 | 降低状态轮询成本 | `Status()` 每 2s 会 fork `pg_config`×2 + `pg_isready` + `psql`；改为缓存不变项或降频 |
-| D-18 | 日志面板补 stdio 会话输出 | 现在只含 HTTP sidecar；会话的 stderr 只进终端，排障缺一块 |
+| D-16 | ✅ **已完成**（2026-12-08）：补齐 `withEnv` 覆盖顺序、`baseURL` 对 `0.0.0.0`/空 host/IPv6 通配地址/非法地址的处理，以及 PG、sidecar、MCP 三个包的核心测试 | `desktop/hub_test.go`、`desktop/internal/pg/pg_test.go`、`desktop/internal/sidecar/sidecar_test.go`、`desktop/internal/mcpclient/session_test.go` | 桌面端 Go 单元测试通过；网络监听受限环境下的既有 authz 测试另行在本机正常权限环境执行 |
+| D-17 | ✅ **已完成**（2026-12-08）：状态广播轮询从 2 秒调整为 5 秒，PG 状态检测增加 10 秒缓存；初始化、启动、停止、Bootstrap 后主动失效缓存 | `desktop/hub.go`、`desktop/internal/pg/pg.go`、`desktop/internal/pg/pg_test.go` | 状态页继续获得动态状态，同时避免每次轮询 fork 多个 PostgreSQL 探测命令 |
+| D-18 | ✅ **已完成**（2026-12-08）：stdio Session 增加 stderr 环形缓存与订阅，Hub.Logs 合并 sidecar 与 stdio 输出，页面以 `stdio │` 标识来源 | `desktop/internal/mcpclient/session.go`、`desktop/hub.go`、`desktop/src/panels/Logs.tsx` | 定向 Go 测试通过；`-race` 暴露的是既有 sidecar Stop/Wait 并发问题，非本次 stdio 日志改动 |
 | D-19 | 确认生产构建的钥匙串行为 | dev 用文件、生产用钥匙串；正式发布前验证首次授权弹窗与升级后的可读性（service 名从 `…​.dev` 变为 `com.orderye.memoryhub`，两套密钥互不可见） |
 | D-20 | `desktop/README.md` | 如何装依赖、构建 sidecar、跑 dev、跑校验；以及"组件不可改"的硬约束 |
-| D-21 | 备份/恢复页 | v7 备份载荷；恢复属不可逆操作，用 `GlassSlideToConfirm` + `GlassDialog`，并展示 `memory_backup_list` |
-| D-22 | 工具台改为可调用 | 现在只列 53 个工具名；做成表单化 `tools/call` 调试台（参数来自 inputSchema） |
-| D-23 | 整合 / Eva 评审页 | `memory_integration_list` / `memory_consolidation_stats` / `eva_charter_get` 等待审队列 |
-| D-24 | 命名空间枚举的长期方案 | 目前 app 用一条只读 SQL 补上（无 MCP 工具能枚举）。若加 `memory_namespaces_list` 工具，需登记权威实现并刷新工具数与黄金快照 |
+| D-21 | ✅ **已完成（编译级）**（2026-12-08）：备份/恢复页支持列表、创建快照、dry-run/merge；replace 只提交人工审批 | `desktop/memory.go`、`desktop/src/panels/BackupRestore.tsx`、`desktop/src/App.tsx` | MyGo 生成、Go 定向测试与 TypeScript 检查通过；待真实 PG 端到端验收 |
+| D-22 | ✅ **已完成**（2026-12-08）：保留服务端 inputSchema/annotations，新增 Hub.callTool，Tools 页支持基础类型/枚举动态表单、JSON 参数回退、破坏性调用确认和结构化结果展示 | `desktop/internal/mcpclient/{client,session}.go`、`desktop/hub.go`、`desktop/src/panels/Tools.tsx`、`desktop/src/mygo.ts` | Go 测试、TypeScript 类型检查和前端生产构建通过；服务端工具清单现为 54 项 |
+| D-23 | ✅ **已完成（编译级）**（2026-12-08）：整合提案列表、统计、dry-run 扫描、merge/dismiss 与 Eva 只读摘要 | `desktop/src/panels/ConsolidationEva.tsx`、`desktop/src/App.tsx` | 前端生产构建通过；人工审批仍留在 auth-web；待真实 PG/服务端端到端验收 |
+| D-24 | ✅ **已完成（编译级）**（2026-12-08）：新增 `memory_namespaces_list`（Read scope），按账户隔离并按 ACL 过滤、稳定排序；桌面端改走本地 MCP，不再直接 SQL 枚举 | `crates/mcp/src/schema.rs`、`crates/mcp/src/tools/mod.rs`、`desktop/memory.go` | Go 定向测试通过；契约快照/完整 Rust 测试受本机 Cargo 目录权限与离线依赖状态影响，待可写 Cargo 环境复跑 |
 
 ## 五、验证命令
 
@@ -270,13 +270,14 @@ bun run build:release   # 重建两个 release sidecar，并输出到内盘
 ## 六、未完成 / 未验证清单
 
 - **P0（D-01/D-02/D-03）与 P1（D-05/D-06/D-07）均已提交并推送两端**（GitHub + CNB）。
-- 已落地：release sidecar 的重建、体积/耗时记录、内盘输出和 arm64 首发决策；仍未验证 Developer ID 签名与公证、自动更新、universal 包。
+- 已落地：release sidecar 的重建、仓库 `target/` 产物目录、体积/耗时记录、内盘输出和 arm64 首发决策；仍未验证 Developer ID 签名与公证、自动更新、universal 包。
 - 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档、令牌授权与接入向导的**功能**
   都已按验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
 - 依赖仍为 beta：`mygo 1.0.0-beta.6`、`@ui-sdk/{core,react} 0.1.0-beta.13`——升级要单独验证，别顺手 `latest`。
 - 服务端 `docs/README.md` 的"本机未跑真实 PostgreSQL 集成"口径已不再成立（本次已跑通 28 条迁移与 18 条集成测试），可考虑更新。
 - Go 侧测试：`desktop/bootstrap_test.go`（10 条，引导与续期判定）、
   `desktop/internal/authz/authz_test.go`（13 条，控制台解析与令牌签发；测试服务器固定 IPv4 loopback）。
-  D-16 仍需补 `pg` / `sidecar` / `mcpclient` 三个包的测试。
+- D-16 已完成：`hub` 配置边界、`pg`、`sidecar`、`mcpclient` 测试均已补齐。
+- D-17 已完成：状态广播改为 5 秒轮询，PG 检测使用 10 秒缓存，并在 PG 生命周期变更后主动失效。
 - 本机门禁与 CI 口径不一致（见 `TASK_POOL.md` §六 #22）：本机不跑 `--all-features` 也不跑
   `cargo deny` / `cargo audit`，而 CI 三者都跑——曾致 CI 连续 4 次红而本地全绿。

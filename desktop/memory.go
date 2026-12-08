@@ -48,17 +48,75 @@ type ListResult struct {
 	NextCursor string   `json:"nextCursor,omitempty"`
 }
 
-// Namespaces lists the namespaces that hold memories.
+// Namespaces lists namespaces visible to the local MCP session.
 func (h *Hub) Namespaces() ([]string, error) {
-	h.mu.Lock()
-	manager := h.pg
-	h.mu.Unlock()
-	if manager == nil {
-		return nil, errors.New("数据库未启动")
+	session, err := h.session()
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return manager.Namespaces(ctx)
+	var infos []struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := session.CallTool(ctx, "memory_namespaces_list", map[string]any{}, &infos); err != nil {
+		return nil, err
+	}
+	namespaces := make([]string, 0, len(infos))
+	for _, info := range infos {
+		namespaces = append(namespaces, info.Namespace)
+	}
+	return namespaces, nil
+}
+
+// Backups lists snapshots visible to the local MCP session.
+func (h *Hub) Backups(namespace string) (string, error) {
+	session, err := h.session()
+	if err != nil {
+		return "", err
+	}
+	args := map[string]any{}
+	if namespace != "" {
+		args["namespace"] = namespace
+	}
+	var raw json.RawMessage
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := session.CallTool(ctx, "memory_backup_list", args, &raw); err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// CreateBackup creates a snapshot through the authoritative backup service.
+func (h *Hub) CreateBackup(namespace, note string) (string, error) {
+	args := map[string]any{"namespace": namespace}
+	if note != "" {
+		args["note"] = note
+	}
+	var raw json.RawMessage
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := h.write(ctx, "memory_backup_create", args, &raw); err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// RestoreBackup performs dry-run, merge, or replace-request through MCP.
+// replace only queues human approval; it does not execute in the desktop.
+func (h *Hub) RestoreBackup(backupID, mode string) (string, error) {
+	args := map[string]any{"backup_id": backupID}
+	if mode != "" {
+		args["mode"] = mode
+	}
+	var raw json.RawMessage
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := h.write(ctx, "memory_restore", args, &raw); err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 // Search runs memory_search in one namespace.

@@ -21,10 +21,19 @@ type Session struct {
 	lines   chan []byte
 	readErr error
 
-	mu     sync.Mutex
-	nextID int
-	closed bool
+	mu         sync.Mutex
+	nextID     int
+	closed     bool
+	logRing    []string
+	logSubs    map[int]chan string
+	nextLogSub int
+	logsClosed bool
 }
+
+const (
+	logRingSize       = 1000
+	logSubscriberSize = 256
+)
 
 // StartSession runs bin with env and returns a session that speaks MCP
 // with it. onLog receives the process's standard error, line by line.
@@ -47,14 +56,24 @@ func StartSession(bin string, env []string, onLog func(string)) (*Session, error
 		return nil, err
 	}
 
-	s := &Session{cmd: cmd, stdin: stdin, lines: make(chan []byte, 16)}
+	s := &Session{
+		cmd:     cmd,
+		stdin:   stdin,
+		lines:   make(chan []byte, 16),
+		logSubs: map[int]chan string{},
+	}
 	go s.read(stdout)
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
 		for scanner.Scan() {
-			onLog(scanner.Text())
+			line := scanner.Text()
+			s.emitLog(line)
+			if onLog != nil {
+				onLog(line)
+			}
 		}
+		s.closeLogSubscribers()
 	}()
 	return s, nil
 }
@@ -82,6 +101,7 @@ func (s *Session) Close() {
 		return
 	}
 	s.closed = true
+	s.closeLogSubscribersLocked()
 	s.mu.Unlock()
 
 	_ = s.stdin.Close()
@@ -100,6 +120,77 @@ func (s *Session) Close() {
 			_ = s.cmd.Process.Kill()
 			<-done
 		}
+	}
+}
+
+// Recent returns the last n stderr lines from the child process.
+func (s *Session) Recent(n int) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > len(s.logRing) {
+		n = len(s.logRing)
+	}
+	out := make([]string, n)
+	copy(out, s.logRing[len(s.logRing)-n:])
+	return out
+}
+
+// Subscribe returns stderr lines from now on and an idempotent unsubscribe
+// function. A session that has already stopped returns a closed channel.
+func (s *Session) Subscribe() (<-chan string, func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logsClosed {
+		ch := make(chan string)
+		close(ch)
+		return ch, func() {}
+	}
+	id := s.nextLogSub
+	s.nextLogSub++
+	ch := make(chan string, logSubscriberSize)
+	s.logSubs[id] = ch
+	return ch, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if existing, ok := s.logSubs[id]; ok {
+			delete(s.logSubs, id)
+			close(existing)
+		}
+	}
+}
+
+func (s *Session) emitLog(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logsClosed {
+		return
+	}
+	s.logRing = append(s.logRing, line)
+	if len(s.logRing) > logRingSize {
+		s.logRing = s.logRing[len(s.logRing)-logRingSize:]
+	}
+	for _, ch := range s.logSubs {
+		select {
+		case ch <- line:
+		default:
+		}
+	}
+}
+
+func (s *Session) closeLogSubscribers() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeLogSubscribersLocked()
+}
+
+func (s *Session) closeLogSubscribersLocked() {
+	if s.logsClosed {
+		return
+	}
+	s.logsClosed = true
+	for id, ch := range s.logSubs {
+		close(ch)
+		delete(s.logSubs, id)
 	}
 }
 
@@ -199,16 +290,25 @@ func HasCode(err error, code string) bool {
 	return errors.As(err, &toolErr) && toolErr.Code == code
 }
 
-// CallTool calls one tool and decodes its structured result into out.
-// A tool that reports an error becomes a Go error carrying its message.
-func (s *Session) CallTool(ctx context.Context, name string, args map[string]any, out any) error {
+// CallToolResult calls one tool and returns its structured result and content.
+func (s *Session) CallToolResult(ctx context.Context, name string, args map[string]any) (ToolResult, error) {
 	params := map[string]any{"name": name, "arguments": args}
 	var result ToolResult
 	if err := s.call(ctx, "tools/call", params, &result); err != nil {
-		return err
+		return ToolResult{}, err
 	}
 	if result.IsError {
-		return result.toolError(name)
+		return ToolResult{}, result.toolError(name)
+	}
+	return result, nil
+}
+
+// CallTool calls one tool and decodes its structured result into out.
+// A tool that reports an error becomes a Go error carrying its message.
+func (s *Session) CallTool(ctx context.Context, name string, args map[string]any, out any) error {
+	result, err := s.CallToolResult(ctx, name, args)
+	if err != nil {
+		return err
 	}
 	if out == nil || len(result.Structured) == 0 {
 		return nil

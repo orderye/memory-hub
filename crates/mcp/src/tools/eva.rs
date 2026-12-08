@@ -221,7 +221,7 @@ impl ToolDispatcher {
 
     /// 账户下 active 常态工具 + 本会话存活临时工具的 MCP 工具定义（`tools/list` 用）。
     ///
-    /// 静态 53 个工具是契约；动态工具只对**本账户**（常态）与**本会话**（临时）可见，
+    /// 静态 54 个工具是契约；动态工具只对**本账户**（常态）与**本会话**（临时）可见，
     /// 所以清单不能标 `cacheScope: shared`。
     pub async fn list_dynamic_tool_definitions(
         &self,

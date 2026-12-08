@@ -98,8 +98,8 @@ fn test_snapshot_covers_all_tools_and_keeps_base_tools() {
     let current = snapshot();
     assert_eq!(
         current["tool_count"],
-        json!(53),
-        "工具总数应为 45 个原工具 + 8 个 Eva 核心工具"
+        json!(54),
+        "工具总数应为 46 个原工具 + 8 个 Eva 核心工具"
     );
 
     let names: Vec<&str> = current["tools"]
@@ -119,6 +119,7 @@ fn test_snapshot_covers_all_tools_and_keeps_base_tools() {
         "memory_list",
         "memory_stats",
         "memory_history",
+        "memory_namespaces_list",
         "memory_backup_create",
         "memory_backup_list",
         "memory_restore",

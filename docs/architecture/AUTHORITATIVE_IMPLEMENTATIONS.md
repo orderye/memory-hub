@@ -42,6 +42,7 @@
 | 备份多命名空间合并 | `mem-core/src/domain.rs`（`RestoreSnapshot::append`） | 不要在 create 里抄 10 段循环 | 新增字段会编译失败 |
 | 全量快照的实体清单 | `backup_service::load_assets` | 不要在 `create` / `system_snapshot` 各列一份 | 编译期字段解构 + 备份测试 |
 | MCP 工具定义 / scope | `mcp/src/schema.rs`（`ToolDefinition.required_scope: common::Scope`） | 不要再写字符串 scope 或第二份工具清单 | `tool_schema_contract`（黄金快照 + schema↔dispatch↔scope） |
+| 可见命名空间枚举 | `mcp/src/tools/mod.rs::namespaces_list` + `GrantStore::list_namespace_infos` / `can_read` | 桌面端不要直接 SQL 枚举；不要跨账户拼接命名空间 | `tool_schema_contract` + 命名空间 ACL/账户隔离测试 |
 | MCP 工具参数错误 | `mcp/src/tools/mod.rs::invalid_args` | 不要手写“参数不符合 X schema” | `test_tool_handlers_use_shared_invalid_args_helper` |
 | Eva 核心文件种子与只读宪法指纹 | `mem-core/src/eva/charter.rs`（`seed_content` / `sha256_hex` / `verify_read_only_integrity`） | 不要在别处 `include_str!` 第二份核心文件 | `eva::charter` 单测 + `eva_clause_ledger` |
 | 规程 YAML 参数块解析与防弱化门禁 | `mem-core/src/eva/policy.rs`（`parse_and_validate_*_policy` / `validate_charter_revision`） | 不要在治理服务里重写下限判断 | `eva::policy` 单测、`eva_clause_ledger` |

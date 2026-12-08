@@ -43,7 +43,7 @@ export default function Logs({ running }: { running: boolean }) {
 
   return (
     <section className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] rounded-2xl border border-black/10 bg-white/70 p-4 dark:border-white/10 dark:bg-neutral-900/60">
-      <h2 className="mb-2 text-sm font-semibold">sidecar 日志</h2>
+          <h2 className="mb-2 text-sm font-semibold">服务日志</h2>
       {error ? (
         <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
       ) : (

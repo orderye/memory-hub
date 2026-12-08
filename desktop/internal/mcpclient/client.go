@@ -14,8 +14,18 @@ import (
 
 // Tool is one tool the server offers.
 type Tool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+	Annotations ToolAnnotations `json:"annotations"`
+}
+
+// ToolAnnotations describe the server's hints for rendering and confirmation.
+type ToolAnnotations struct {
+	ReadOnlyHint    bool `json:"readOnlyHint"`
+	DestructiveHint bool `json:"destructiveHint"`
+	IdempotentHint  bool `json:"idempotentHint"`
+	OpenWorldHint   bool `json:"openWorldHint"`
 }
 
 // Client calls one MCP server.
@@ -112,6 +122,18 @@ func (c *Client) Tools(ctx context.Context) ([]Tool, error) {
 		return nil, err
 	}
 	return result.Tools, nil
+}
+
+// CallTool invokes one tool and returns its structured result and content.
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (ToolResult, error) {
+	var result ToolResult
+	if err := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, &result); err != nil {
+		return ToolResult{}, err
+	}
+	if result.IsError {
+		return ToolResult{}, result.toolError(name)
+	}
+	return result, nil
 }
 
 func snippet(payload []byte) string {

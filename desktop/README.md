@@ -17,6 +17,10 @@ bun run build:web
 
 如果运行环境禁止 IPv6 loopback，测试已经固定使用 `127.0.0.1` 的 IPv4 listener，不应依赖 `[::1]`。
 
+## Cargo 产物目录
+
+release 构建统一使用仓库根目录的 `target/`，sidecar 从 `target/release/` 复制到桌面端资源目录。`build-release.sh` 会显式设置 `CARGO_TARGET_DIR`，覆盖标准 Cargo 读取的本机 `.cargo/config.toml`；本机使用的 huacnlee Cargo fork 会忽略该变量，但固定使用同一个 `./target/`。`.cargo/` 含机器绝对路径并被 Git 忽略，不能作为 release 链路的共享配置。
+
 ## Release 构建
 
 从仓库根目录执行：

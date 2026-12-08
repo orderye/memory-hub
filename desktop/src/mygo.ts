@@ -190,6 +190,28 @@ export interface Token {
 export interface Tool {
   name: string;
   description: string;
+  inputSchema: unknown;
+  annotations: ToolAnnotations;
+}
+
+/** ToolAnnotations describe the server's hints for rendering and confirmation. */
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
+/** ToolCallContent is one human-readable content part returned by a tool call. */
+export interface ToolCallContent {
+  type: string;
+  text: string;
+}
+
+/** ToolCallResult is a JSON-safe result for the tools console. */
+export interface ToolCallResult {
+  structured?: string;
+  content?: ToolCallContent[];
 }
 
 // ---- Services ----
@@ -212,8 +234,17 @@ export const Hub = {
    * the list of names for the memory browser.
    */
   authNamespaces: bind<[], Namespace[]>("Hub.AuthNamespaces", () => []),
+  /** Backups lists snapshots visible to the local MCP session. */
+  backups: bind<[string], string>("Hub.Backups", (namespace: string) => [namespace]),
+  /**
+   * CallTool invokes a running MCP tool with a JSON object of arguments.
+   * Authorization, ACL and Eva gates remain enforced by the MCP server.
+   */
+  callTool: bind<[string, string], ToolCallResult | null>("Hub.CallTool", (name: string, argumentsJSON: string) => [name, argumentsJSON]),
   /** Config returns the settings. */
   config: bind<[], Config>("Hub.Config", () => []),
+  /** CreateBackup creates a snapshot through the authoritative backup service. */
+  createBackup: bind<[string, string], string>("Hub.CreateBackup", (namespace: string, note: string) => [namespace, note]),
   /** Get returns one memory by id. */
   get: bind<[string, string], Memory>("Hub.Get", (namespace: string, id: string) => [namespace, id]),
   /**
@@ -238,8 +269,8 @@ export const Hub = {
   /** List returns one page of the memories in a namespace, newest first. */
   list: bind<[string, number, string], ListResult>("Hub.List", (namespace: string, limit: number, cursor: string) => [namespace, limit, cursor]),
   /**
-   * Logs sends the sidecar's recent output to the page, then every line as
-   * it arrives, until the page stops listening.
+   * Logs sends recent output from the HTTP sidecar and local stdio session,
+   * then streams both sources until the page stops listening.
    */
   logs: bind<[Channel<string>], void>("Hub.Logs", (lines: Channel<string>) => [lines]),
   /**
@@ -272,6 +303,11 @@ export const Hub = {
   registerAgent: bind<[string, string, string], Registered | null>("Hub.RegisterAgent", (id: string, name: string, kind: string) => [id, name, kind]),
   /** Restart applies changed settings by starting the stack again. */
   restart: bind<[], void>("Hub.Restart", () => []),
+  /**
+   * RestoreBackup performs dry-run, merge, or replace-request through MCP.
+   * replace only queues human approval; it does not execute in the desktop.
+   */
+  restoreBackup: bind<[string, string], string>("Hub.RestoreBackup", (backupID: string, mode: string) => [backupID, mode]),
   /** RevokeGrant removes one namespace grant. */
   revokeGrant: bind<[string, string], void>("Hub.RevokeGrant", (namespace: string, agent: string) => [namespace, agent]),
   /**
