@@ -16,7 +16,16 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 ignore = [
-    # 例："RUSTSEC-2021-0145",
+    # chrono 全版本被标为停维护（上游公告 chronotope/chrono#1768），但**没有 CVE**：
+    # 它是本项目的直接依赖，340 处引用遍布数据模型、时间有效性区间与迁移，
+    # 官方建议的替代品（jiff / time）是跨 crate 的重构，须单独分支与完整回归。
+    # 漏洞类告警仍一律拒绝；这里只放行"上游不再维护"这一状态。
+    "RUSTSEC-2026-0543",
+    # unsafe-libyaml 是 libyaml C 代码的 c2rust 机器翻译，上游仓库已于 2024-03-25 归档。
+    # 它经已 deprecated 的 serde_yaml 传入，只用于解析 Eva 核心文件的 YAML 参数块
+    # （mem-core/src/eva/policy.rs 两处）；同样无 CVE。替换它会改动受控规程的解析路径，
+    # 需与 Eva 核心文件的回归一并评估。
+    "RUSTSEC-2024-0449",
 ]
 
 [licenses]
