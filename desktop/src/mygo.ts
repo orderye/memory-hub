@@ -66,6 +66,23 @@ export interface LocalStatus {
   bootstrapError?: string;
 }
 
+/** MCPConfig is a ready-to-paste MCP server entry for one agent. */
+export interface MCPConfig {
+  /**
+   * JSON is the block to paste into an MCP client's configuration,
+   * under "mcpServers".
+   */
+  json: string;
+  /** Endpoint is the URL the entry points at. */
+  endpoint: string;
+  /** ExpiresIn is how long the token in the entry stays valid, in seconds. */
+  expiresIn: number;
+  /** Scopes are the scopes the token carries. */
+  scopes: string[];
+  /** Grants are the namespaces this agent may reach with that token. */
+  grants: Grant[];
+}
+
 /** Memory is one entry as the server returns it. */
 export interface Memory {
   id: string;
@@ -162,6 +179,13 @@ export interface Status {
   message?: string;
 }
 
+/** Token is an access token issued for an agent. */
+export interface Token {
+  accessToken: string;
+  expiresIn: number;
+  scopes: string[];
+}
+
 /** Tool is one tool the server offers. */
 export interface Tool {
   name: string;
@@ -202,6 +226,15 @@ export const Hub = {
   grants: bind<[], Grant[]>("Hub.Grants", () => []),
   /** HasEmbedAPIKey reports whether a key is stored, without returning it. */
   hasEmbedAPIKey: bind<[], boolean>("Hub.HasEmbedAPIKey", () => []),
+  /**
+   * IssueToken signs an access token for one agent with the
+   * client_credentials grant, and returns it with the scopes it carries.
+   *
+   * This is what an external agent's configuration holds: the token is
+   * minted for the resource server's own audience, so the agent can call
+   * tools with it and nothing else.
+   */
+  issueToken: bind<[string, string], Token | null>("Hub.IssueToken", (agentID: string, clientSecret: string) => [agentID, clientSecret]),
   /** List returns one page of the memories in a namespace, newest first. */
   list: bind<[string, number, string], ListResult>("Hub.List", (namespace: string, limit: number, cursor: string) => [namespace, limit, cursor]),
   /**
@@ -209,6 +242,15 @@ export const Hub = {
    * it arrives, until the page stops listening.
    */
   logs: bind<[Channel<string>], void>("Hub.Logs", (lines: Channel<string>) => [lines]),
+  /**
+   * MCPConfigFor mints a token for one agent and returns the MCP server
+   * entry that uses it.
+   *
+   * The agent's grants are returned alongside so the page can say what
+   * this token actually reaches: a token carries no authority of its own,
+   * only the grants that were resolved into it.
+   */
+  mcpConfigFor: bind<[string, string], MCPConfig | null>("Hub.MCPConfigFor", (agentID: string, clientSecret: string) => [agentID, clientSecret]),
   /** Namespaces lists the namespaces that hold memories. */
   namespaces: bind<[], string[]>("Hub.Namespaces", () => []),
   /**
@@ -220,6 +262,12 @@ export const Hub = {
    * RegisterAgent registers a confidential agent and returns it with the
    * secret the authorization server generated. The secret is shown once,
    * so this is the only call that returns it.
+   *
+   * The server upserts on agent_id: registering an id that already exists
+   * replaces its name and its secret, and the old secret stops working at
+   * once. An existing id is refused here rather than let that happen
+   * unnoticed; rotating a secret is done by revoking and registering
+   * again under a new id, or through the console.
    */
   registerAgent: bind<[string, string, string], Registered | null>("Hub.RegisterAgent", (id: string, name: string, kind: string) => [id, name, kind]),
   /** Restart applies changed settings by starting the stack again. */

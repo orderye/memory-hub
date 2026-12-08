@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Copy01Icon,
   PlusSignIcon,
   RefreshIcon,
   SecurityLockIcon,
@@ -25,6 +26,7 @@ import {
   Hub,
   type Agent,
   type Grant,
+  type MCPConfig,
   type Namespace,
   type Registered,
 } from "../mygo";
@@ -58,6 +60,36 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <p className="text-sm text-neutral-500">{children}</p>;
 }
 
+// Copies text to the clipboard, or says so when the app cannot.
+async function copy(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success(`已复制${label}`);
+  } catch {
+    toast.error("复制失败：请手动选中后复制");
+  }
+}
+
+// What the two ways of connecting differ in. The stdio way is not offered
+// as a one-click configuration: it needs the database credentials and the
+// token secret, and runs as the bootstrap account with every scope.
+function BoundaryNote() {
+  return (
+    <div className="flex flex-col gap-2 text-xs text-neutral-600 dark:text-neutral-300">
+      <p>
+        <strong>HTTP + Bearer（本向导生成）</strong>：令牌只带这个 Agent 被授予的命名空间与
+        scope。撤销授权或停用 Agent 后，重新签发的令牌立即失去对应能力。
+      </p>
+      <p>
+        <strong>stdio 本地代理（不提供一键配置）</strong>：需要把数据库连接串与令牌密钥交给
+        外部进程，并以 <code>HUB_STDIO_LOCAL_AGENT</code> 启动——它等于
+        <strong>本账户内全权限</strong>，可读写全部命名空间并带 Admin scope。桌面端内部用的就是
+        这一种；外部 Agent 请用 HTTP。
+      </p>
+    </div>
+  );
+}
+
 export default function Access({
   ready,
   authEndpoint,
@@ -87,6 +119,13 @@ export default function Access({
   const [grantScopes, setGrantScopes] = useState<string[]>(["memory:read"]);
   const [grantingBusy, setGrantingBusy] = useState(false);
   const [grantError, setGrantError] = useState("");
+
+  // The onboarding guide: a ready-to-paste MCP entry for one agent.
+  const [guideFor, setGuideFor] = useState<string | null>(null);
+  const [guideSecret, setGuideSecret] = useState("");
+  const [guideConfig, setGuideConfig] = useState<MCPConfig | null>(null);
+  const [guideBusy, setGuideBusy] = useState(false);
+  const [guideError, setGuideError] = useState("");
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -141,10 +180,17 @@ export default function Access({
     setFormError("");
     try {
       const result = await Hub.registerAgent(id, name, draftKind);
+      if (!result) {
+        setFormError("注册失败：授权服务没有返回结果");
+        throw new Error("授权服务没有返回结果");
+      }
       setCreating(false);
       setRegistered(result);
       toast.success("已注册");
       await load();
+      // The secret is in hand right now, which is the only time it is:
+      // hand it to the guide rather than make the user paste it back.
+      startGuide(result.agent.id, result.secret);
     } catch (err) {
       setFormError(message(err));
       throw err;
@@ -197,6 +243,33 @@ export default function Access({
     await Hub.setAgentStatus(agent.id, next);
     toast.success(next === "active" ? "已恢复" : "已停用");
     await load();
+  };
+
+  // The secret is only ever in memory: it was shown once when the agent
+  // was registered, and the guide asks for it again rather than store it.
+  const startGuide = (agentID: string, secret = "") => {
+    setGuideFor(agentID);
+    setGuideSecret(secret);
+    setGuideConfig(null);
+    setGuideError("");
+  };
+
+  const generateGuide = async () => {
+    if (!guideFor) return;
+    if (guideSecret.trim() === "") {
+      setGuideError("需要这个 Agent 的 client_secret 才能签发令牌。");
+      throw new Error("缺少 client_secret");
+    }
+    setGuideBusy(true);
+    setGuideError("");
+    try {
+      setGuideConfig(await Hub.mcpConfigFor(guideFor, guideSecret.trim()));
+    } catch (err) {
+      setGuideError(message(err));
+      throw err;
+    } finally {
+      setGuideBusy(false);
+    }
   };
 
   if (!ready) {
@@ -259,6 +332,9 @@ export default function Access({
                   onClick={() => startGrant(agent.id)}
                 >
                   授权
+                </GlassButton>
+                <GlassButton size="sm" onClick={() => startGuide(agent.id)}>
+                  接入向导
                 </GlassButton>
                 <GlassButton size="sm" onClick={() => void toggleStatus(agent)}>
                   {agent.status === "active" ? "停用" : "恢复"}
@@ -385,12 +461,106 @@ export default function Access({
             <pre className="select-all break-all rounded-2xl border border-black/10 bg-white/70 p-3 font-mono text-xs dark:border-white/10 dark:bg-neutral-900/70">
               {registered?.secret}
             </pre>
+            <div className="mt-2 flex justify-end">
+              <GlassButton
+                size="sm"
+                icon={<HugeiconsIcon icon={Copy01Icon} />}
+                iconPosition="start"
+                onClick={() => void copy(registered?.secret ?? "", " client_secret")}
+              >
+                复制
+              </GlassButton>
+            </div>
             <p className="mt-3 text-xs text-neutral-500">
-              接下来给它授权一个命名空间，然后用 client_credentials 换令牌即可接入。
+              接下来给它授权一个命名空间，然后生成接入配置即可。
             </p>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose variant="solid">我已保存</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
+
+      {/* Onboarding: a ready-to-paste MCP entry for one agent. */}
+      <GlassDialog open={guideFor !== null} onOpenChange={(open) => !open && setGuideFor(null)}>
+        <GlassDialogContent>
+          <GlassDialogTitle>接入向导：{guideFor}</GlassDialogTitle>
+          <GlassDialogDescription>
+            生成一份可直接粘贴的 MCP 配置，内含为这个 Agent 现签的令牌。
+          </GlassDialogDescription>
+          <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+            {!guideConfig && (
+              <Field className="flex flex-col gap-1.5">
+                <FieldLabel className="text-sm font-medium">client_secret</FieldLabel>
+                <GlassInput
+                  value={guideSecret}
+                  placeholder="注册时显示的那一串"
+                  onValueChange={setGuideSecret}
+                  clearLabel="清除"
+                  className="w-full"
+                />
+                <span className="text-xs text-neutral-500">
+                  授权服务只保存它的哈希，签发令牌时需要原值。它不会被存进配置文件以外的地方。
+                </span>
+              </Field>
+            )}
+
+            {guideConfig && (
+              <>
+                <pre className="select-all whitespace-pre-wrap break-all rounded-2xl border border-black/10 bg-white/70 p-3 font-mono text-xs dark:border-white/10 dark:bg-neutral-900/70">
+                  {guideConfig.json}
+                </pre>
+                <div className="flex items-center gap-2">
+                  <GlassButton
+                    size="sm"
+                    icon={<HugeiconsIcon icon={Copy01Icon} />}
+                    iconPosition="start"
+                    onClick={() => void copy(guideConfig.json, "配置")}
+                  >
+                    复制配置
+                  </GlassButton>
+                  <span className="text-xs text-neutral-500">
+                    令牌约 {Math.round(guideConfig.expiresIn / 60)} 分钟后过期，过期后回来重新生成。
+                  </span>
+                </div>
+                <div className="text-xs text-neutral-600 dark:text-neutral-300">
+                  <p className="font-medium">这个令牌能访问：</p>
+                  {guideConfig.grants.length === 0 ? (
+                    <p className="mt-1 text-amber-600 dark:text-amber-400">
+                      还没有任何授权——先在「授权」里给它一个命名空间，否则它读不到记忆。
+                    </p>
+                  ) : (
+                    <ul className="mt-1 list-inside list-disc">
+                      {guideConfig.grants.map((grant) => (
+                        <li key={grant.namespace}>
+                          <code>{grant.namespace}</code>
+                          {grant.read && grant.write ? " 读写" : grant.read ? " 只读" : " 只写"}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="mt-1">scope：{guideConfig.scopes.join(" ") || "—"}</p>
+                </div>
+              </>
+            )}
+
+            <BoundaryNote />
+
+            {guideError && (
+              <p className="text-sm text-red-600 dark:text-red-400">{guideError}</p>
+            )}
+          </div>
+          <GlassDialogFooter>
+            <GlassDialogClose variant="quiet">关闭</GlassDialogClose>
+            {!guideConfig && (
+              <GlassDialogClose
+                variant="solid"
+                action={() => generateGuide().catch(() => undefined)}
+                disabled={guideBusy}
+              >
+                {guideBusy ? "签发中…" : "生成配置"}
+              </GlassDialogClose>
+            )}
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>

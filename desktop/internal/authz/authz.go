@@ -14,6 +14,7 @@ package authz
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -398,6 +399,81 @@ func (c *Client) RevokeGrant(ctx context.Context, namespace, agent string) error
 		return fmt.Errorf("撤销授权失败")
 	}
 	return nil
+}
+
+// Token is an access token issued for an agent.
+type Token struct {
+	AccessToken string   `json:"accessToken"`
+	ExpiresIn   int64    `json:"expiresIn"`
+	Scopes      []string `json:"scopes"`
+}
+
+// IssueToken signs an access token for one agent with the
+// client_credentials grant. The scopes asked for are the ones the agent
+// was registered with; the server refuses anything wider.
+func (c *Client) IssueToken(ctx context.Context, agentID, clientSecret string) (*Token, error) {
+	form := url.Values{
+		"grant_type":    {"client_credentials"},
+		"client_id":     {agentID},
+		"client_secret": {clientSecret},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/oauth/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("签发令牌失败: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPageBytes))
+	if err != nil {
+		return nil, fmt.Errorf("签发令牌失败: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("签发令牌失败（HTTP %d）：%s", resp.StatusCode, tokenError(body))
+	}
+	var parsed struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+		Scope       string `json:"scope"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("签发令牌失败：授权服务的响应不是预期的 JSON")
+	}
+	if parsed.AccessToken == "" {
+		return nil, fmt.Errorf("签发令牌失败：授权服务没有返回 access_token")
+	}
+	return &Token{
+		AccessToken: parsed.AccessToken,
+		ExpiresIn:   parsed.ExpiresIn,
+		Scopes:      strings.Fields(parsed.Scope),
+	}, nil
+}
+
+// tokenError reads the reason out of an OAuth error response, which is
+// JSON when it can be and plain text otherwise.
+func tokenError(body []byte) string {
+	var parsed struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	if err := json.Unmarshal(body, &parsed); err == nil && parsed.Error != "" {
+		if parsed.ErrorDescription != "" {
+			return parsed.Error + "：" + parsed.ErrorDescription
+		}
+		return parsed.Error
+	}
+	text := strings.TrimSpace(tagRe.ReplaceAllString(string(body), ""))
+	if len(text) > 200 {
+		text = text[:200]
+	}
+	if text == "" {
+		return "授权服务未给出原因"
+	}
+	return text
 }
 
 // ConsoleURL is where a person signs in to the account console.

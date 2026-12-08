@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -591,6 +592,93 @@ func (h *Hub) SetAgentStatus(id, status string) error {
 	}
 	defer client.Close(ctx)
 	return client.SetAgentStatus(ctx, id, status)
+}
+
+// IssueToken signs an access token for one agent with the
+// client_credentials grant, and returns it with the scopes it carries.
+//
+// This is what an external agent's configuration holds: the token is
+// minted for the resource server's own audience, so the agent can call
+// tools with it and nothing else.
+func (h *Hub) IssueToken(agentID, clientSecret string) (*authz.Token, error) {
+	if strings.TrimSpace(agentID) == "" || strings.TrimSpace(clientSecret) == "" {
+		return nil, errors.New("Agent ID 与 client_secret 都不能为空")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := h.authClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close(ctx)
+	return client.IssueToken(ctx, agentID, clientSecret)
+}
+
+// MCPConfig is a ready-to-paste MCP server entry for one agent.
+type MCPConfig struct {
+	// JSON is the block to paste into an MCP client's configuration,
+	// under "mcpServers".
+	JSON string `json:"json"`
+	// Endpoint is the URL the entry points at.
+	Endpoint string `json:"endpoint"`
+	// ExpiresIn is how long the token in the entry stays valid, in seconds.
+	ExpiresIn int64 `json:"expiresIn"`
+	// Scopes are the scopes the token carries.
+	Scopes []string `json:"scopes"`
+	// Grants are the namespaces this agent may reach with that token.
+	Grants []authz.Grant `json:"grants"`
+}
+
+// MCPConfigFor mints a token for one agent and returns the MCP server
+// entry that uses it.
+//
+// The agent's grants are returned alongside so the page can say what
+// this token actually reaches: a token carries no authority of its own,
+// only the grants that were resolved into it.
+func (h *Hub) MCPConfigFor(agentID, clientSecret string) (*MCPConfig, error) {
+	h.mu.Lock()
+	mcpBase, running := baseURL(h.cfg.MCPBind), h.mcp != nil
+	h.mu.Unlock()
+	if !running {
+		return nil, errors.New("MCP 服务未运行")
+	}
+
+	token, err := h.IssueToken(agentID, clientSecret)
+	if err != nil {
+		return nil, err
+	}
+	grants, err := h.Grants()
+	if err != nil {
+		return nil, err
+	}
+	var mine []authz.Grant
+	for _, grant := range grants {
+		if grant.Agent == agentID {
+			mine = append(mine, grant)
+		}
+	}
+
+	endpoint := mcpBase + "/mcp"
+	entry := map[string]any{
+		"memory-hub": map[string]any{
+			"type": "http",
+			"url":  endpoint,
+			"headers": map[string]string{
+				"Authorization": "Bearer " + token.AccessToken,
+			},
+		},
+	}
+	encoded, err := json.MarshalIndent(map[string]any{"mcpServers": entry}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return &MCPConfig{
+		JSON:      string(encoded),
+		Endpoint:  endpoint,
+		ExpiresIn: token.ExpiresIn,
+		Scopes:    token.Scopes,
+		Grants:    mine,
+	}, nil
 }
 
 // forwardLogs writes a sidecar's output to the app's own log, so that

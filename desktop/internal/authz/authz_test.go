@@ -231,3 +231,90 @@ func TestRegisterAgentReportsReason(t *testing.T) {
 		t.Errorf("应透出服务端原因，实际：%v", err)
 	}
 }
+
+// tokenServer serves a token endpoint that answers with the given status
+// and body.
+func tokenServer(t *testing.T, status int, body string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/account/login", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "hub_session", Value: "ok", Path: "/"})
+		w.Header().Set("Location", "/console")
+		w.WriteHeader(http.StatusSeeOther)
+	})
+	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.FormValue("grant_type") != "client_credentials" {
+			t.Errorf("grant_type 应为 client_credentials，实际 %q", r.FormValue("grant_type"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestIssueTokenParsesScopes(t *testing.T) {
+	srv := tokenServer(t, http.StatusOK,
+		`{"access_token":"tok","token_type":"Bearer","expires_in":900,"scope":"memory:read memory:write"}`)
+	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := client.IssueToken(context.Background(), "agent-a", "secret")
+	if err != nil {
+		t.Fatalf("签发应成功：%v", err)
+	}
+	if token.AccessToken != "tok" || token.ExpiresIn != 900 {
+		t.Errorf("令牌字段解析错误：%+v", token)
+	}
+	if len(token.Scopes) != 2 || token.Scopes[0] != "memory:read" {
+		t.Errorf("scope 应拆成两个，实际 %v", token.Scopes)
+	}
+}
+
+// 授权服务拒绝时要透出它给的原因，而不是只说"失败"。
+func TestIssueTokenReportsOAuthError(t *testing.T) {
+	srv := tokenServer(t, http.StatusUnauthorized,
+		`{"error":"invalid_client","error_description":"client_secret 不对"}`)
+	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.IssueToken(context.Background(), "agent-a", "wrong")
+	if err == nil {
+		t.Fatal("签发失败必须报错")
+	}
+	if !strings.Contains(err.Error(), "invalid_client") || !strings.Contains(err.Error(), "client_secret 不对") {
+		t.Errorf("应透出 OAuth 错误与原因，实际：%v", err)
+	}
+}
+
+// 200 但没有 access_token 不能当成成功：配置里会写进一个空令牌。
+func TestIssueTokenRejectsEmptyToken(t *testing.T) {
+	srv := tokenServer(t, http.StatusOK, `{"token_type":"Bearer","expires_in":900}`)
+	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IssueToken(context.Background(), "agent-a", "secret"); err == nil {
+		t.Fatal("没有 access_token 时必须报错")
+	}
+}
+
+// 非 JSON 响应（HTML 错误页之类）不能被当成令牌。
+func TestIssueTokenRejectsNonJSON(t *testing.T) {
+	srv := tokenServer(t, http.StatusOK, `<html><body>出错了</body></html>`)
+	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.IssueToken(context.Background(), "agent-a", "secret"); err == nil {
+		t.Fatal("非 JSON 响应必须报错")
+	}
+}
