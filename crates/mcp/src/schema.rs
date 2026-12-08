@@ -712,7 +712,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
         // ===== 命名空间共享 =====
         ToolDefinition {
             name: "memory_grant",
-            description: "把命名空间的读/写权限授予另一个 Agent。仅命名空间 owner（或通配管理员）可转授。",
+            description: "把命名空间的读/写权限授予另一个 Agent。仅命名空间 owner 可转授；本地代理（通配 ACL，仅 lite 档位的 stdio 会话）可转授本账户内任意命名空间。",
             read_only: false,
             destructive: false,
             idempotent: true,
@@ -737,7 +737,7 @@ pub fn get_tool_definitions() -> &'static Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "memory_revoke",
-            description: "撤销某 Agent 对命名空间的访问授权。仅 owner（或通配管理员）可操作。",
+            description: "撤销某 Agent 对命名空间的访问授权。仅 owner 可操作；本地代理（通配 ACL，仅 lite 档位的 stdio 会话）可撤销本账户内任意命名空间的授权。",
             read_only: false,
             destructive: true,
             idempotent: true,

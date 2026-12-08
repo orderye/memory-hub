@@ -386,3 +386,38 @@
 - **机器把关**：`access::gate_tests::grant_checker_follows_store_unless_acl_is_wildcard`、
   `authz::validator::tests::test_wildcard_grant_is_dropped`、
   `mcp::transport::tests::test_stdio_local_agent_reads_foreign_namespace`。
+- **后续**：决策 4 的"通配管理员"由 [ADR-020](#adr-020-通配管理员落地仅本地代理可转授他人命名空间)
+  落地，收窄到"仅本地代理"。
+
+## ADR-020 通配管理员落地：仅本地代理可转授他人命名空间
+
+- **日期**：2026-12-08
+- **批次**：桌面端接入（P1 · D-08）
+- **背景**：`memory_grant` / `memory_revoke` 的工具描述都写着"仅 owner（或通配管理员）
+  可转授"，但实现只比对 `namespaces.owner_agent == auth.agent_id`，通配管理员这条路径
+  从未存在——描述承诺的能力比实装多。
+
+  桌面端因此有个真实缺口：用户用 Qoder 写下的记忆（owner = qoder）要让 Claude 读，
+  桌面端（以 stdio 本地代理运行）却转授不了，因为 owner 不是 `desktop`。
+  ADR-019 决策 4 记下了这个缺口但明确"本 ADR 不引入它"。
+
+  另有一处静默：owner 判定用 `.ok().flatten().map(...).unwrap_or(false)`，把存储故障
+  吞成 `InsufficientScope`——库挂了会报"权限不足"，排查会被带偏。
+- **决策**：
+  1. 收窄到**仅本地代理**：只有通配 ACL（`auth.acl.read_namespaces` 含 `*`）的会话
+     可以转授同账户内他人拥有的命名空间。令牌路径拿不到通配 ACL——`authz` 校验器
+     丢弃 `*` 授权（ADR-019 决策 3），因此外部 Agent 无法借此提权。
+  2. 复用 `AccessChecker::is_owner`，并把通配判定放进 `GrantChecker::is_owner`：
+     判定只有一处，`admin.rs` 不再自己比对 `owner_agent`。存储错误随之透出，
+     不再被吞成权限不足。
+  3. 其余闸门不变：仍需 `Scope::Admin`、目标 Agent 同账户、命名空间非 `*`、
+     命名空间名合法。
+- **影响**：lite + `HUB_STDIO_LOCAL_AGENT` 的本地代理可为同账户内任意命名空间转授；
+  HTTP/OAuth 令牌的能力**完全不变**（拿不到通配 ACL，仍需真正拥有）。
+  描述与实装从此一致。
+- **兼容/回滚**：不改表结构与工具契约（工具名、参数、scope 均不变）；
+  回滚只需还原 `GrantChecker::is_owner` 的通配分支与 `admin.rs` 的调用。
+- **机器把关**：`access::gate_tests::is_owner_follows_store_unless_acl_is_wildcard`、
+  `mcp::tools::tests::test_grant_allows_foreign_namespace_for_wildcard_admin`、
+  `mcp::tools::tests::test_grant_rejects_foreign_namespace_without_wildcard`、
+  `mcp::tools::tests::test_revoke_allows_foreign_namespace_for_wildcard_admin`。

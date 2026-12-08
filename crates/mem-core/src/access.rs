@@ -96,6 +96,13 @@ impl AccessChecker for GrantChecker {
         if namespace.contains(crate::account_scope::SCOPE_SEPARATOR) {
             return Ok(false);
         }
+        // 通配管理员：只有 stdio 本地代理会话拿得到通配 ACL（令牌路径在 authz 里
+        // 过滤掉 `*`），因此放行不会让外部 Agent 借此转授他人命名空间。
+        // 这条路径让桌面端能把某个 Agent 写下的记忆转授给另一个 Agent——它们同属
+        // 一个账户，但 owner 不是本地代理自己。判定仍按账户作用域查库，跨账户无匹配行。
+        if auth.acl.read_namespaces.contains("*") {
+            return Ok(true);
+        }
         Ok(self
             .store
             .get_namespace(&scope_name(&auth.account_id, namespace))
@@ -331,12 +338,93 @@ mod gate_tests {
         let local = auth_with_acl(vec![Scope::Read, Scope::Write], wildcard);
         assert!(checker.can_read(&local, "ns").await.unwrap());
         assert!(checker.can_write(&local, "ns").await.unwrap());
-        // owner 判定仍只看存储：通配不代替 owner，转授权仍需真正拥有命名空间
-        assert!(!checker.is_owner(&local, "ns").await.unwrap());
 
         // 内部键（带作用域分隔符）仍然拒绝，通配也救不了
         let internal = format!("acc{}ns", crate::account_scope::SCOPE_SEPARATOR);
         assert!(!checker.can_read(&local, &internal).await.unwrap());
         assert!(!checker.can_write(&local, &internal).await.unwrap());
+        assert!(!checker.is_owner(&local, &internal).await.unwrap());
+    }
+
+    /// 通配管理员（ADR-020）：只有通配 ACL 能转授他人拥有的命名空间。
+    /// 令牌路径拿不到通配 ACL（authz 校验器丢弃 `*`），所以外部 Agent 提不了权。
+    #[tokio::test]
+    async fn is_owner_follows_store_unless_acl_is_wildcard() {
+        // 命名空间存在但 owner 是别人：普通会话判否，通配管理员判是。
+        struct ForeignOwned;
+
+        #[async_trait]
+        impl GrantStore for ForeignOwned {
+            async fn ensure_namespace(
+                &self,
+                _namespace: &str,
+                _owner: &common::AgentId,
+            ) -> Result<(NamespaceInfo, bool)> {
+                unimplemented!("本测试不注册命名空间")
+            }
+            async fn get_namespace(&self, _namespace: &str) -> Result<Option<NamespaceInfo>> {
+                Ok(Some(NamespaceInfo {
+                    namespace: "ns".to_string(),
+                    owner_agent: "someone-else".to_string(),
+                    created_at: chrono::Utc::now(),
+                }))
+            }
+            async fn list_namespace_infos(&self) -> Result<Vec<NamespaceInfo>> {
+                Ok(Vec::new())
+            }
+            async fn grant(&self, _record: &NamespaceGrantRecord) -> Result<()> {
+                unimplemented!("本测试不写授权")
+            }
+            async fn revoke(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<()> {
+                unimplemented!("本测试不撤销授权")
+            }
+            async fn grants_for(
+                &self,
+                _agent_id: &common::AgentId,
+            ) -> Result<Vec<NamespaceGrantRecord>> {
+                Ok(Vec::new())
+            }
+            async fn can_read(
+                &self,
+                _namespace: &str,
+                _agent_id: &common::AgentId,
+            ) -> Result<bool> {
+                Ok(false)
+            }
+            async fn can_write(
+                &self,
+                _namespace: &str,
+                _agent_id: &common::AgentId,
+            ) -> Result<bool> {
+                Ok(false)
+            }
+            async fn owned_namespaces(
+                &self,
+                _agent_id: &common::AgentId,
+            ) -> Result<Vec<Namespace>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let checker = GrantChecker::new(Arc::new(ForeignOwned));
+
+        // 逐条授权不算数：令牌里列了 ns 也不能转授
+        let mut named = Acl::default();
+        named.read_namespaces.insert("ns".to_string());
+        named.write_namespaces.insert("ns".to_string());
+        let listed = auth_with_acl(vec![Scope::Admin], named);
+        assert!(!checker.is_owner(&listed, "ns").await.unwrap());
+
+        // 通配 ACL：本地代理可转授
+        let mut wildcard = Acl::default();
+        wildcard.read_namespaces.insert("*".to_string());
+        let local = auth_with_acl(vec![Scope::Admin], wildcard);
+        assert!(checker.is_owner(&local, "ns").await.unwrap());
+
+        // 只有写通配不算：判定读 ACL，与 can_read 同源
+        let mut write_only = Acl::default();
+        write_only.write_namespaces.insert("*".to_string());
+        let writer = auth_with_acl(vec![Scope::Admin], write_only);
+        assert!(!checker.is_owner(&writer, "ns").await.unwrap());
     }
 }

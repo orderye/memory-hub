@@ -2492,3 +2492,188 @@ async fn test_memory_write_invalidates_context_cache() {
     assert_eq!(reloaded.spaced_access_count, 1);
     assert!(reloaded.last_accessed_at.is_some());
 }
+
+// ===== 通配管理员（ADR-020）：仅本地代理可转授他人拥有的命名空间 =====
+
+/// 建一个「别人拥有」的命名空间：owner 是 agent-b，调用方是 agent-a。
+async fn foreign_owned_namespace(d: &ToolDispatcher, owner: &AuthCtx, target: &AuthCtx) {
+    for id in ["agent-a", "agent-b"] {
+        d.store
+            .register_agent(&mem_core::AgentRegistration {
+                agent_id: id.to_string(),
+                name: id.to_string(),
+                kind: "assistant".to_string(),
+                owner_account_id: common::BOOTSTRAP_ACCOUNT_ID,
+                client_secret: None,
+                redirect_uris: vec![],
+                max_scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+            })
+            .await
+            .unwrap();
+    }
+    let put = d
+        .dispatch(
+            owner,
+            "memory_put",
+            arg(json!({ "namespace": "foreign", "kind": "note", "content": "B 的记忆" })),
+        )
+        .await;
+    assert!(!put.is_error, "owner 应能写入: {:?}", put);
+    // 确认 owner 确实是 agent-b，不是调用方
+    assert_eq!(owner.agent_id, "agent-b");
+    assert_ne!(target.agent_id, owner.agent_id);
+}
+
+/// 通配 ACL 的本地代理可以为他人拥有的命名空间转授。
+#[tokio::test]
+async fn test_grant_allows_foreign_namespace_for_wildcard_admin() {
+    let (d, _) = harness();
+    let owner = AuthCtx {
+        agent_id: "agent-b".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: Default::default(),
+    };
+    let mut wildcard = common::Acl::default();
+    wildcard.read_namespaces.insert("*".to_string());
+    wildcard.write_namespaces.insert("*".to_string());
+    let local = AuthCtx {
+        agent_id: "desktop".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: wildcard,
+    };
+    foreign_owned_namespace(&d, &owner, &local).await;
+
+    let g = d
+        .dispatch(
+            &local,
+            "memory_grant",
+            arg(json!({
+                "namespace": "foreign",
+                "agent_id": "agent-a",
+                "can_read": true,
+                "can_write": false,
+            })),
+        )
+        .await;
+    assert!(!g.is_error, "本地代理应可转授他人命名空间: {:?}", g);
+
+    // 被授权的 agent-a 现在能读 foreign
+    let reader = AuthCtx {
+        agent_id: "agent-a".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read],
+        acl: Default::default(),
+    };
+    let list = d
+        .dispatch(
+            &reader,
+            "memory_list",
+            arg(json!({ "namespace": "foreign" })),
+        )
+        .await;
+    assert!(!list.is_error, "被授权后应可读: {:?}", list);
+}
+
+/// 没有通配 ACL 时，非 owner 一律不能转授——令牌路径的安全边界。
+#[tokio::test]
+async fn test_grant_rejects_foreign_namespace_without_wildcard() {
+    let (d, _) = harness();
+    let owner = AuthCtx {
+        agent_id: "agent-b".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: Default::default(),
+    };
+    // 带 Admin scope 但 ACL 是逐条列出的：不是通配管理员
+    let mut named = common::Acl::default();
+    named.read_namespaces.insert("foreign".to_string());
+    named.write_namespaces.insert("foreign".to_string());
+    let caller = AuthCtx {
+        agent_id: "agent-a".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: named,
+    };
+    foreign_owned_namespace(&d, &owner, &caller).await;
+
+    let g = d
+        .dispatch(
+            &caller,
+            "memory_grant",
+            arg(json!({
+                "namespace": "foreign",
+                "agent_id": "agent-a",
+                "can_read": true,
+            })),
+        )
+        .await;
+    assert!(g.is_error, "非 owner 且无通配 ACL 时必须拒绝");
+    assert_eq!(
+        g.structured_content.as_ref().unwrap()["code"],
+        json!("E_INSUFFICIENT_SCOPE"),
+        "应报权限不足: {:?}",
+        g
+    );
+}
+
+/// 撤销同样收窄到通配管理员：本地代理可撤销他人命名空间上的授权。
+#[tokio::test]
+async fn test_revoke_allows_foreign_namespace_for_wildcard_admin() {
+    let (d, _) = harness();
+    let owner = AuthCtx {
+        agent_id: "agent-b".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: Default::default(),
+    };
+    let mut wildcard = common::Acl::default();
+    wildcard.read_namespaces.insert("*".to_string());
+    let local = AuthCtx {
+        agent_id: "desktop".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: wildcard,
+    };
+    foreign_owned_namespace(&d, &owner, &local).await;
+
+    // owner 先授权给 agent-a
+    let g = d
+        .dispatch(
+            &owner,
+            "memory_grant",
+            arg(json!({ "namespace": "foreign", "agent_id": "agent-a", "can_read": true })),
+        )
+        .await;
+    assert!(!g.is_error, "owner 应可授权: {:?}", g);
+
+    // 本地代理（非 owner）撤销它
+    let rev = d
+        .dispatch(
+            &local,
+            "memory_revoke",
+            arg(json!({ "namespace": "foreign", "agent_id": "agent-a" })),
+        )
+        .await;
+    assert!(
+        !rev.is_error,
+        "本地代理应可撤销他人命名空间的授权: {:?}",
+        rev
+    );
+
+    let reader = AuthCtx {
+        agent_id: "agent-a".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read],
+        acl: Default::default(),
+    };
+    let list = d
+        .dispatch(
+            &reader,
+            "memory_list",
+            arg(json!({ "namespace": "foreign" })),
+        )
+        .await;
+    assert!(list.is_error, "撤销后应不可读");
+}

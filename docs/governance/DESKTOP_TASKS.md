@@ -95,8 +95,23 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 | D-05 | ✅ **已落地**（2026-12-08）：把 `auth-server` 作为第二个 sidecar 纳管 | `desktop/internal/sidecar`、`hub.go`、`resources/darwin-arm64/bin/auth-server` | 两个 sidecar 同时运行无端口/迁移冲突；重启与退出都能干净收尾 |
 | D-06 | ✅ **已落地**（2026-12-08）：「令牌与授权」页 | `desktop/src/panels/Access.tsx`、`desktop/internal/authz` | 能为一个新 Agent 注册机密客户端、签 `client_credentials` 令牌、并在 Qoder/Claude 里跑通 `tools/call` |
 | D-07 | ✅ **已落地**（2026-12-08）：接入向导，输出可直接粘贴的 MCP 配置 | `desktop/src/panels/Access.tsx` | 照向导操作即可让外部 Agent 读到记忆；页面写明 stdio 本地代理 = 账户内全权限 |
-| D-08 | **服务端缺口**：实现 `memory_grant` / `memory_revoke` 描述里的"通配管理员"。现状是二者直接比对 `namespaces.owner_agent`，**不调用** `AccessChecker::is_owner`，因此桌面端无法为外部 Agent 转授他人拥有的命名空间 | `crates/mcp/src/tools/admin.rs`、`crates/mem-core/src/access.rs` | 需要 ADR（这是授权语义变更，必须显式收窄到"仅本地代理"）；补跨命名空间测试 |
+| D-08 | ✅ **已落地**（2026-12-08）：实现 `memory_grant` / `memory_revoke` 描述里的"通配管理员"，收窄到**仅本地代理** | `crates/mcp/src/tools/admin.rs`、`crates/mem-core/src/access.rs` | 见 [`ADR.md`](./ADR.md) ADR-020；跨命名空间测试 4 条 |
 | D-09 | 语义检索落地：设置页已能配 `HUB_EMBED_ENDPOINT/MODEL/API_KEY`，需真实端点（本地 Ollama 或兼容 API）验证 | `desktop/internal/config`、`Settings.tsx` | `/readyz` 的 `semantic.ready` 变 true；维度与迁移的 `vector(1024)` 不符时启动期 fail-fast 有明确提示 |
+
+#### D-08 实现口径（ADR-020）
+
+- **收窄到仅本地代理**：只有通配 ACL（`auth.acl.read_namespaces` 含 `*`）的会话可转授
+  同账户内他人拥有的命名空间。令牌路径拿不到通配 ACL（`authz` 校验器丢弃 `*` 授权，
+  ADR-019 决策 3），所以外部 Agent 提不了权。
+- 判定**只留一处**：`admin.rs` 改调 `AccessChecker::is_owner`，通配分支放进
+  `GrantChecker::is_owner`。顺带修掉 `.ok().flatten()` 把存储故障吞成
+  `InsufficientScope` 的问题——库挂了不再报"权限不足"。
+- **传给 `GrantChecker` 的是原始 store**：`GrantChecker` 自己按 `auth.account_id`
+  作用域化，再包一层 `AccountScopedStore` 会把命名空间前缀加两次。
+- 其余闸门不变：`Scope::Admin`、目标 Agent 同账户、命名空间非 `*`、命名空间名合法。
+- 工具描述同步改准（原写"或通配管理员"，但那条路径从未存在）。快照锁的是
+  `name` / `input_schema` / `required` / `required_scope` 与四个布尔位，**不含
+  `description`**，所以无需刷新黄金快照——对外契约确实没变。
 
 #### D-05 实现口径
 

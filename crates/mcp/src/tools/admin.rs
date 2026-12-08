@@ -1,4 +1,14 @@
 use super::*;
+use mem_core::AccessChecker;
+
+/// 命名空间 owner 判定。走 `AccessChecker::is_owner` 而不是自己比对
+/// `owner_agent`：判定只有一处，通配管理员的收窄口径也在那里（见 ADR-020）。
+///
+/// 传**原始 store**：`GrantChecker` 自己按 `auth.account_id` 作用域化，
+/// 再包一层 `AccountScopedStore` 会把命名空间前缀加两次。
+fn owner_checker(store: &Arc<dyn mem_core::MemoryHubStore>) -> mem_core::GrantChecker {
+    mem_core::GrantChecker::new(store.clone())
+}
 
 impl ToolDispatcher {
     pub(super) async fn grant(&self, auth: &AuthCtx, args: Value) -> ToolCallResult {
@@ -40,19 +50,18 @@ impl ToolDispatcher {
                 ))
             }
         }
-        // 仅命名空间 owner 可转授
-        let scoped = mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
-        let is_owner = scoped
-            .get_namespace(&req.namespace)
+        // 仅命名空间 owner（或通配管理员）可转授。存储故障要透出，
+        // 不能报成权限不足——库挂了排查会被带偏。
+        match owner_checker(&self.store)
+            .is_owner(auth, &req.namespace)
             .await
-            .ok()
-            .flatten()
-            .map(|info| info.owner_agent == auth.agent_id)
-            .unwrap_or(false);
-        if !is_owner {
-            return ToolCallResult::error(&HubError::InsufficientScope);
+        {
+            Ok(true) => {}
+            Ok(false) => return ToolCallResult::error(&HubError::InsufficientScope),
+            Err(e) => return ToolCallResult::error(&e),
         }
 
+        let scoped = mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
         let record = NamespaceGrantRecord {
             namespace: req.namespace.clone(),
             agent_id: req.agent_id.clone(),
@@ -103,18 +112,16 @@ impl ToolDispatcher {
                 ))
             }
         }
-        let scoped = mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
-        let is_owner = scoped
-            .get_namespace(&req.namespace)
+        match owner_checker(&self.store)
+            .is_owner(auth, &req.namespace)
             .await
-            .ok()
-            .flatten()
-            .map(|info| info.owner_agent == auth.agent_id)
-            .unwrap_or(false);
-        if !is_owner {
-            return ToolCallResult::error(&HubError::InsufficientScope);
+        {
+            Ok(true) => {}
+            Ok(false) => return ToolCallResult::error(&HubError::InsufficientScope),
+            Err(e) => return ToolCallResult::error(&e),
         }
 
+        let scoped = mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
         match scoped.revoke(&req.namespace, &req.agent_id).await {
             Ok(()) => ToolCallResult::success(json!({
                 "revoked": true,
