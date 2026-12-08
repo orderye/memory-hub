@@ -1,0 +1,49 @@
+# 记忆中枢桌面端
+
+桌面端是 Go 外壳 + WKWebView + React 前端，负责管理本地 PostgreSQL、`mcp-server` 和 `auth-server` 两个 sidecar。
+
+## 首发架构
+
+首发仅提供 **macOS Apple Silicon (`darwin/arm64`)**。暂不构建 universal 包：两个 Rust sidecar 需要同时提供 amd64 产物，且需要额外的 lipo、签名和跨机器验收；在正式用户反馈前不扩大发布矩阵。
+
+## 开发验证
+
+```bash
+go test ./...
+go vet ./...
+bun run typecheck
+bun run build:web
+```
+
+如果运行环境禁止 IPv6 loopback，测试已经固定使用 `127.0.0.1` 的 IPv4 listener，不应依赖 `[::1]`。
+
+## Release 构建
+
+从仓库根目录执行：
+
+```bash
+cd desktop
+bun install
+bun run build:release
+```
+
+脚本会按顺序：
+
+1. 用 Cargo release profile 重新构建 `mcp-server` 和 `auth-server`；
+2. 将两个二进制复制到 `resources/darwin-arm64/bin/`；
+3. 调用 `mygo build -platform darwin/arm64`；
+4. 默认把 `.app` 和 DMG 输出到 macOS 内盘目录 `~/Library/Application Support/Memory Hub/build`。
+
+也可以传入自定义内盘输出目录：
+
+```bash
+bun run build:release -- "$HOME/Library/Application Support/Memory Hub/build-2026-12-08"
+```
+
+`resources/darwin-arm64/bin/`、`build/` 和 `.mygo/` 均被 Git 忽略，sidecar 不会进入仓库提交。DMG 生成需要 macOS 的 `hdiutil` 权限；若本机运行环境禁止创建磁盘映像，应在 GitHub Actions 或具备该权限的 Mac 上运行同一脚本。
+
+仅验证 sidecar 和 `.app` 而跳过 DMG：
+
+```bash
+MYGO_SKIP_DMG=1 bun run build:release
+```

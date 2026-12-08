@@ -2,11 +2,27 @@ package authz
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func newLoopbackServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("创建 IPv4 测试监听器失败：%v", err)
+	}
+	srv := &httptest.Server{
+		Listener: listener,
+		Config:   &http.Server{Handler: handler},
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
 // consolePage is a console rendering in the shape the server produces:
 // an <h2> per section, a table under it, and a form for each action.
@@ -64,9 +80,7 @@ func newServer(t *testing.T, password string, page string) *httptest.Server {
 	mux.HandleFunc("/account/logout", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	return newLoopbackServer(t, mux)
 }
 
 func TestLoginRejectsWrongPassword(t *testing.T) {
@@ -193,8 +207,7 @@ func TestExpiredSessionIsAnError(t *testing.T) {
 	mux.HandleFunc("/console", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<html><body><form action="/account/login"></form></body></html>`))
 	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	srv := newLoopbackServer(t, mux)
 
 	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
 	if err != nil {
@@ -216,8 +229,7 @@ func TestRegisterAgentReportsReason(t *testing.T) {
 	mux.HandleFunc("/console/agents", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`<h1>注册失败</h1><p class="err">agent_id 已存在</p>`))
 	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
+	srv := newLoopbackServer(t, mux)
 
 	client, err := Login(context.Background(), srv.URL, "bootstrap", "any")
 	if err != nil {
@@ -254,9 +266,7 @@ func tokenServer(t *testing.T, status int, body string) *httptest.Server {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	})
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	return newLoopbackServer(t, mux)
 }
 
 func TestIssueTokenParsesScopes(t *testing.T) {

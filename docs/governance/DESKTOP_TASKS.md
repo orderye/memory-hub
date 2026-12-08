@@ -210,12 +210,12 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 
 | # | 任务 | 涉及 | 验收标准 |
 |---|---|---|---|
-| D-10 | sidecar 构建脚本：release 构建两个 bin 并放进 `resources/darwin-<arch>/bin/`；记录 release 体积与耗时（当前是 58MB debug） | `desktop/scripts/`、`desktop/README.md` | `mygo build` 产出的 app 内是 release sidecar；脚本可在干净检出上重跑 |
+| D-10 | ✅ **已落地**（2026-12-08）：`desktop/scripts/build-release.sh` release 构建两个 bin 并放进 `resources/darwin-arm64/bin/`，记录体积与耗时 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 脚本先重建两个 sidecar，再调用 `mygo build`；可在干净检出上重跑 |
 | D-11 | 处理 `.cargo/config.toml` 的 `build.target-dir` 未生效问题（改用 `CARGO_TARGET_DIR`，或更新 AGENTS.md 说明） | `.cargo/config.toml`、`AGENTS.md` | 构建产物位置与文档一致；系统盘不被占满 |
 | D-12 | Developer ID 签名 + 公证；sidecar 作为 helper 需要 hardened runtime，可能还要 `macos.helperEntitlements` | `desktop/mygo.config.ts`、`entitlements.plist` | 在**另一台** Mac 上能直接打开 dmg 安装并运行；`spctl -a` 通过 |
-| D-13 | 构建脚本固定 `-o` 到内盘，或把打包放到 CI（GitHub Actions 已有 mygo 官方工作流范式） | `desktop/scripts/`、`.github/workflows/` | 一键产出 app + dmg，不再出现 `hdiutil attach` 权限被拒 |
+| D-13 | ✅ **已落地**（2026-12-08）：`build-release.sh` 默认把 `.app` 与 DMG 输出到 macOS 内盘 Application Support 目录，并支持传入内盘输出目录 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 一键构建 `darwin/arm64`；当前受限执行环境仍可能拒绝 `hdiutil`，正式 DMG 需在有磁盘映像权限的 Mac/CI 执行 |
 | D-14 | 自动更新（mygo Updater + `updates` 配置 + 签名更新档案） | `desktop/mygo.config.ts` | 发一个补丁版本，已安装副本能检测到并完成更新 |
-| D-15 | universal 包（需同时提供 arm64 与 amd64 的 Rust 二进制，由 mygo `lipo` 合并）——首发可只做 arm64 | `desktop/scripts/` | 决定并记录：`darwin/universal` 或仅 arm64 |
+| D-15 | ✅ **已决策**（2026-12-08）：首发仅提供 Apple Silicon arm64；universal 延后到有 amd64 sidecar、lipo、签名和跨机验收需求时 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 构建目标固定为 `darwin/arm64`，脚本在非 arm64 主机直接失败 |
 
 ### P3 · 工程化与后续页面
 
@@ -264,19 +264,19 @@ go build ./... && go vet ./...
 bun run typecheck
 bun run generate        # 重新生成 src/mygo.ts
 bun run dev             # 会自动 initdb、拉起 PG(5433) 与 mcp-server(3000)
-bun run build -- -o /tmp/hub-desktop-build   # dmg 必须输出到内盘
+bun run build:release   # 重建两个 release sidecar，并输出到内盘
 ```
 
 ## 六、未完成 / 未验证清单
 
 - **P0（D-01/D-02/D-03）与 P1（D-05/D-06/D-07）均已提交并推送两端**（GitHub + CNB）。
-- 未验证：release sidecar 的体积与构建耗时、Developer ID 签名与公证、自动更新、universal 包。
+- 已落地：release sidecar 的重建、体积/耗时记录、内盘输出和 arm64 首发决策；仍未验证 Developer ID 签名与公证、自动更新、universal 包。
 - 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档、令牌授权与接入向导的**功能**
   都已按验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
 - 依赖仍为 beta：`mygo 1.0.0-beta.6`、`@ui-sdk/{core,react} 0.1.0-beta.13`——升级要单独验证，别顺手 `latest`。
 - 服务端 `docs/README.md` 的"本机未跑真实 PostgreSQL 集成"口径已不再成立（本次已跑通 28 条迁移与 18 条集成测试），可考虑更新。
 - Go 侧测试：`desktop/bootstrap_test.go`（10 条，引导与续期判定）、
-  `desktop/internal/authz/authz_test.go`（13 条，控制台解析与令牌签发）。
+  `desktop/internal/authz/authz_test.go`（13 条，控制台解析与令牌签发；测试服务器固定 IPv4 loopback）。
   D-16 仍需补 `pg` / `sidecar` / `mcpclient` 三个包的测试。
 - 本机门禁与 CI 口径不一致（见 `TASK_POOL.md` §六 #22）：本机不跑 `--all-features` 也不跑
   `cargo deny` / `cargo audit`，而 CI 三者都跑——曾致 CI 连续 4 次红而本地全绿。
