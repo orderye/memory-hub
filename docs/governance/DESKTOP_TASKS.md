@@ -4,7 +4,8 @@
 > 目标：把服务端（Memory Hub）封装成本地 macOS 应用，本地开 MCP，并用 liquid-glass 做管理界面。
 > 进度：Stage 0 探针、Stage 1 生命周期/配置/日志、Stage 2 记忆浏览与检索 **已完成并实测**；
 > 过程中发现并修复了服务端 4 个问题（见 [`BUGS.md`](./BUGS.md) BUG-008~011、[`ADR.md`](./ADR.md) ADR-019）。
-> **D-01（提交）、D-02（写入前引导与续期）、D-03（写入/修订/归档界面）已落地**；P0 剩余 D-04（界面视觉验收）待录屏权限。
+> **P0（D-01 提交、D-02 引导续期、D-03 写入/修订/归档）与 P1（D-05 双 sidecar、D-06 令牌与授权页、
+> D-07 接入向导）均已落地并通过真机验证**；P0 剩余 D-04（界面视觉验收）待录屏权限。
 
 ---
 
@@ -22,13 +23,14 @@
 记忆中枢.app（mygo v1.0.0-beta.6：Go 外壳 + WKWebView）
 ├─ main.go / hub.go            Hub 服务（绑定给页面）
 ├─ internal/pg                 自管 PostgreSQL 15 集群（initdb / 启停 / 建角色库扩展）
-├─ internal/sidecar            HTTP 模式 mcp-server 进程管理（健康、重启、日志环形缓冲）
+├─ internal/sidecar            HTTP 模式 mcp-server 与 auth-server 进程管理（健康、重启、日志环形缓冲）
 ├─ internal/mcpclient          HTTP JSON-RPC 客户端 + stdio 会话（页面读写走这条）
+├─ internal/authz              账户控制台会话：Agent / 命名空间 / 授权列表、注册、签发令牌
 ├─ internal/config             hub.json 配置 + 密钥（dev 用 0600 文件，生产用钥匙串）
-├─ memory.go                   Namespaces / Search / List / Get
+├─ memory.go                   Namespaces / Search / List / Get / Put / Update / Archive
 └─ src/                        React 19 + Tailwind v4 + components/liquid-glass（37 文件，原样复制不可改）
-   └─ src/panels/{Overview,Memory,Tools,Logs,Settings}.tsx
-resources/darwin-arm64/bin/mcp-server   Rust sidecar（已 .gitignore，需脚本产出）
+   └─ src/panels/{Overview,Memory,Access,Tools,Logs,Settings}.tsx
+resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitignore，需脚本产出）
 ```
 
 数据与密钥位置（dev 构建）：
@@ -90,11 +92,47 @@ resources/darwin-arm64/bin/mcp-server   Rust sidecar（已 .gitignore，需脚�
 
 | # | 任务 | 涉及 | 验收标准 |
 |---|---|---|---|
-| D-05 | 把 `auth-server` 作为第二个 sidecar 纳管（端口 8080，共享 `HUB_TOKEN_SECRET` 与同一库），健康/日志并入面板 | `desktop/internal/sidecar`、`hub.go`、`resources/darwin-arm64/bin/auth-server` | 两个 sidecar 同时运行无端口/迁移冲突；重启与退出都能干净收尾 |
-| D-06 | 「令牌与授权」页：DCR 注册 Agent、列表、scope、`memory_grant` / `memory_revoke` | 新 `desktop/src/panels/Access.tsx`、`desktop/internal/authz` | 能为一个新 Agent 注册机密客户端、签 `client_credentials` 令牌、并在 Qoder/Claude 里跑通 `tools/call` |
-| D-07 | 接入向导：输出可直接粘贴的 MCP 配置（HTTP + Bearer，或 stdio shim），并说明两者安全边界差异 | `desktop/src/panels/Access.tsx` | 照向导操作即可让外部 Agent 读到记忆；文档写明 stdio 本地代理 = 账户内全权限 |
+| D-05 | ✅ **已落地**（2026-12-08）：把 `auth-server` 作为第二个 sidecar 纳管 | `desktop/internal/sidecar`、`hub.go`、`resources/darwin-arm64/bin/auth-server` | 两个 sidecar 同时运行无端口/迁移冲突；重启与退出都能干净收尾 |
+| D-06 | ✅ **已落地**（2026-12-08）：「令牌与授权」页 | `desktop/src/panels/Access.tsx`、`desktop/internal/authz` | 能为一个新 Agent 注册机密客户端、签 `client_credentials` 令牌、并在 Qoder/Claude 里跑通 `tools/call` |
+| D-07 | ✅ **已落地**（2026-12-08）：接入向导，输出可直接粘贴的 MCP 配置 | `desktop/src/panels/Access.tsx` | 照向导操作即可让外部 Agent 读到记忆；页面写明 stdio 本地代理 = 账户内全权限 |
 | D-08 | **服务端缺口**：实现 `memory_grant` / `memory_revoke` 描述里的"通配管理员"。现状是二者直接比对 `namespaces.owner_agent`，**不调用** `AccessChecker::is_owner`，因此桌面端无法为外部 Agent 转授他人拥有的命名空间 | `crates/mcp/src/tools/admin.rs`、`crates/mem-core/src/access.rs` | 需要 ADR（这是授权语义变更，必须显式收窄到"仅本地代理"）；补跨命名空间测试 |
 | D-09 | 语义检索落地：设置页已能配 `HUB_EMBED_ENDPOINT/MODEL/API_KEY`，需真实端点（本地 Ollama 或兼容 API）验证 | `desktop/internal/config`、`Settings.tsx` | `/readyz` 的 `semantic.ready` 变 true；维度与迁移的 `vector(1024)` 不符时启动期 fail-fast 有明确提示 |
+
+#### D-05 实现口径
+
+- 两个 sidecar **都会在启动时执行迁移**，必须串行：先起 `mcp-server` 并等它健康
+  （新增 `sidecar.WaitHealthy`），再起 `auth-server`；并发会触发 `Conflict`。
+  停止时先停 auth-server 再停 mcp-server，数据库最后退出。
+- `mcp-server` 必须拿到与 `auth-server` 签发口径一致的 `AUTH_ISSUER` 与
+  `HUB_RESOURCE_URI`，否则令牌被 401 拒绝（验证时实测到）。
+- `auth-server` 默认绑 `0.0.0.0:8080`；桌面端改为 `AuthBind`（默认 `127.0.0.1:8080`），
+  不把授权端点暴露到网络。
+- 控制台口令：首次启动随机生成并进现有密钥存储（`SecretConsolePassword`），面板不显示；
+  没有口令 bootstrap 账户无法登录，规程变更就无人确认。
+
+#### D-06 实现口径
+
+- 列表走**账户控制台**而非 MCP：MCP 只有 `memory_grant` / `memory_revoke`，没有「列出
+  Agent / 授权」的工具；新增工具要动对外契约、黄金快照与工具数。
+  `internal/authz` 用 bootstrap 口令登录控制台、保持会话 Cookie、驱动与浏览器相同的
+  表单并解析返回的 HTML。
+- 授权（grant）走 MCP `memory_grant`（经 `Hub.write`，受引导闸门约束）；
+  撤销走控制台——它按账户撤销，不需要调用方持有 Admin scope。
+- 两个坑：`Login` 必须**禁用重定向**（默认 `http.Client` 会跟随 303，把带会话 Cookie
+  的原始响应替换掉）；表头 `<th>` 行要剥离，否则列名会当成数据进列表。
+- 服务端 `register_agent` 对 `agent_id` 做 `on conflict do update`：**重复注册会静默
+  替换名称与 client_secret，旧密钥立即失效**（既有的密钥轮换语义）。界面与
+  `Hub.RegisterAgent` 都拒绝已存在的 ID 并说明后果。
+
+#### D-07 实现口径
+
+- 向导只产出 **HTTP + Bearer** 的 `mcpServers` 配置；stdio 方式在页面里说明存在但
+  **不提供一键配置**——它需要把数据库连接串与令牌密钥交给外部进程，并以
+  `HUB_STDIO_LOCAL_AGENT` 启动，等于本账户内全权限（可读写全部命名空间 + Admin
+  scope）。依据 ADR-019。
+- 注册成功后**自动带 client_secret 进向导**：secret 只显示一次，那是唯一还握着它的时机。
+- 配置里列出该令牌实际可达的命名空间与 scope（grants 在签发时解析进令牌）；
+  没有授权时给警告，而不是让用户拿到一份读不到东西的配置。
 
 ### P2 · 打包与发布（原 Stage 4）
 
@@ -159,9 +197,14 @@ bun run build -- -o /tmp/hub-desktop-build   # dmg 必须输出到内盘
 
 ## 六、未完成 / 未验证清单
 
-- **D-01 已提交（本地，未推送）**；`desktop/` 与 Rust 改动已入库，两端远程待推送。
+- **P0（D-01/D-02/D-03）与 P1（D-05/D-06/D-07）均已提交并推送两端**（GitHub + CNB）。
 - 未验证：release sidecar 的体积与构建耗时、Developer ID 签名与公证、自动更新、universal 包。
-- 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档的**功能**已按 D-02/D-03 验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
+- 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档、令牌授权与接入向导的**功能**
+  都已按验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
 - 依赖仍为 beta：`mygo 1.0.0-beta.6`、`@ui-sdk/{core,react} 0.1.0-beta.13`——升级要单独验证，别顺手 `latest`。
 - 服务端 `docs/README.md` 的"本机未跑真实 PostgreSQL 集成"口径已不再成立（本次已跑通 28 条迁移与 18 条集成测试），可考虑更新。
-- 新增 `desktop/bootstrap_test.go`（8 条）覆盖引导与续期判定；D-16 仍需补 `pg` / `sidecar` / `mcpclient` 三个包的测试。
+- Go 侧测试：`desktop/bootstrap_test.go`（10 条，引导与续期判定）、
+  `desktop/internal/authz/authz_test.go`（13 条，控制台解析与令牌签发）。
+  D-16 仍需补 `pg` / `sidecar` / `mcpclient` 三个包的测试。
+- 本机门禁与 CI 口径不一致（见 `TASK_POOL.md` §六 #22）：本机不跑 `--all-features` 也不跑
+  `cargo deny` / `cargo audit`，而 CI 三者都跑——曾致 CI 连续 4 次红而本地全绿。
