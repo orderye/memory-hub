@@ -214,7 +214,7 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 | D-11 | ✅ **已落地**（2026-12-08）：将仓库根目录 `target/` 固化为 release 产物目录；脚本显式设置 `CARGO_TARGET_DIR`，并记录本机 Cargo fork 忽略该变量、固定使用 `./target/` 的行为 | `desktop/scripts/build-release.sh`、`desktop/README.md`、`AGENTS.md` | 标准 Cargo 与本机 Cargo fork 均从同一路径产出 sidecar；本机 `.cargo/config.toml` 不参与 release 契约 |
 | D-12 | Developer ID 签名 + 公证；sidecar 作为 helper 需要 hardened runtime，可能还要 `macos.helperEntitlements` | `desktop/mygo.config.ts`、`entitlements.plist` | 在**另一台** Mac 上能直接打开 dmg 安装并运行；`spctl -a` 通过 |
 | D-13 | ✅ **已落地**（2026-12-08）：`build-release.sh` 默认把 `.app` 与 DMG 输出到 macOS 内盘 Application Support 目录，并支持传入内盘输出目录 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 一键构建 `darwin/arm64`；当前受限执行环境仍可能拒绝 `hdiutil`，正式 DMG 需在有磁盘映像权限的 Mac/CI 执行 |
-| D-14 | 自动更新（mygo Updater + `updates` 配置 + 签名更新档案） | `desktop/mygo.config.ts` | 发一个补丁版本，已安装副本能检测到并完成更新 |
+| D-14 | **代码已落地，发布验收待执行**（2026-12-08）：接入 mygo Updater、GitHub Releases feed、Ed25519 公钥和设置页检查/安装入口；更新私钥仅保存在本机用户目录 | `desktop/mygo.config.ts`、`desktop/hub.go`、`desktop/src/panels/Settings.tsx` | 需用 Developer ID/公证产物发布一个补丁版本，确认已安装副本能检测并完成更新 |
 | D-15 | ✅ **已决策**（2026-12-08）：首发仅提供 Apple Silicon arm64；universal 延后到有 amd64 sidecar、lipo、签名和跨机验收需求时 | `desktop/scripts/build-release.sh`、`desktop/README.md` | 构建目标固定为 `darwin/arm64`，脚本在非 arm64 主机直接失败 |
 
 ### P3 · 工程化与后续页面
@@ -224,7 +224,7 @@ resources/darwin-arm64/bin/{mcp-server,auth-server}   Rust sidecar（已 .gitign
 | D-16 | ✅ **已完成**（2026-12-08）：补齐 `withEnv` 覆盖顺序、`baseURL` 对 `0.0.0.0`/空 host/IPv6 通配地址/非法地址的处理，以及 PG、sidecar、MCP 三个包的核心测试 | `desktop/hub_test.go`、`desktop/internal/pg/pg_test.go`、`desktop/internal/sidecar/sidecar_test.go`、`desktop/internal/mcpclient/session_test.go` | 桌面端 Go 单元测试通过；网络监听受限环境下的既有 authz 测试另行在本机正常权限环境执行 |
 | D-17 | ✅ **已完成**（2026-12-08）：状态广播轮询从 2 秒调整为 5 秒，PG 状态检测增加 10 秒缓存；初始化、启动、停止、Bootstrap 后主动失效缓存 | `desktop/hub.go`、`desktop/internal/pg/pg.go`、`desktop/internal/pg/pg_test.go` | 状态页继续获得动态状态，同时避免每次轮询 fork 多个 PostgreSQL 探测命令 |
 | D-18 | ✅ **已完成**（2026-12-08）：stdio Session 增加 stderr 环形缓存与订阅，Hub.Logs 合并 sidecar 与 stdio 输出，页面以 `stdio │` 标识来源 | `desktop/internal/mcpclient/session.go`、`desktop/hub.go`、`desktop/src/panels/Logs.tsx` | 定向 Go 测试通过；`-race` 暴露的是既有 sidecar Stop/Wait 并发问题，非本次 stdio 日志改动 |
-| D-19 | 确认生产构建的钥匙串行为 | dev 用文件、生产用钥匙串；正式发布前验证首次授权弹窗与升级后的可读性（service 名从 `…​.dev` 变为 `com.orderye.memoryhub`，两套密钥互不可见） |
+| D-19 | **代码边界已完成，真实钥匙串验收待执行**（2026-12-08）：dev 仅用文件，生产仅用系统钥匙串；生产钥匙串读写失败显式报错，不再降级到 `secrets.json` | `desktop/internal/config/config.go` | 需在正式签名构建中验证首次授权弹窗、升级后的可读性，以及 `com.orderye.memoryhub` 与 dev 标识的数据隔离 |
 | D-20 | `desktop/README.md` | 如何装依赖、构建 sidecar、跑 dev、跑校验；以及"组件不可改"的硬约束 |
 | D-21 | ✅ **已完成（编译级）**（2026-12-08）：备份/恢复页支持列表、创建快照、dry-run/merge；replace 只提交人工审批 | `desktop/memory.go`、`desktop/src/panels/BackupRestore.tsx`、`desktop/src/App.tsx` | MyGo 生成、Go 定向测试与 TypeScript 检查通过；待真实 PG 端到端验收 |
 | D-22 | ✅ **已完成**（2026-12-08）：保留服务端 inputSchema/annotations，新增 Hub.callTool，Tools 页支持基础类型/枚举动态表单、JSON 参数回退、破坏性调用确认和结构化结果展示 | `desktop/internal/mcpclient/{client,session}.go`、`desktop/hub.go`、`desktop/src/panels/Tools.tsx`、`desktop/src/mygo.ts` | Go 测试、TypeScript 类型检查和前端生产构建通过；服务端工具清单现为 54 项 |
@@ -270,7 +270,7 @@ bun run build:release   # 重建两个 release sidecar，并输出到内盘
 ## 六、未完成 / 未验证清单
 
 - **P0（D-01/D-02/D-03）与 P1（D-05/D-06/D-07）均已提交并推送两端**（GitHub + CNB）。
-- 已落地：release sidecar 的重建、仓库 `target/` 产物目录、体积/耗时记录、内盘输出和 arm64 首发决策；仍未验证 Developer ID 签名与公证、自动更新、universal 包。
+- 已落地：release sidecar 的重建、仓库 `target/` 产物目录、体积/耗时记录、内盘输出、arm64 首发决策、自动更新代码接入和生产钥匙串安全边界；仍未验证 Developer ID 签名与公证、自动更新真实补丁升级、生产钥匙串首次授权/升级可读性、universal 包。
 - 未确认：界面视觉效果（无录屏权限，D-04）；写入/修订/归档、令牌授权与接入向导的**功能**
   都已按验收标准在真库上跑通，但玻璃质感与明暗模式未经人工目视。
 - 依赖仍为 beta：`mygo 1.0.0-beta.6`、`@ui-sdk/{core,react} 0.1.0-beta.13`——升级要单独验证，别顺手 `latest`。

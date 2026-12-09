@@ -214,6 +214,13 @@ export interface ToolCallResult {
   content?: ToolCallContent[];
 }
 
+/** UpdateInfo describes the newest signed update available to this build. */
+export interface UpdateInfo {
+  enabled: boolean;
+  version?: string;
+  notes?: string;
+}
+
 // ---- Services ----
 
 /**
@@ -241,6 +248,8 @@ export const Hub = {
    * Authorization, ACL and Eva gates remain enforced by the MCP server.
    */
   callTool: bind<[string, string], ToolCallResult | null>("Hub.CallTool", (name: string, argumentsJSON: string) => [name, argumentsJSON]),
+  /** CheckForUpdate checks the configured signed update feed. */
+  checkForUpdate: bind<[], UpdateInfo | null>("Hub.CheckForUpdate", () => []),
   /** Config returns the settings. */
   config: bind<[], Config>("Hub.Config", () => []),
   /** CreateBackup creates a snapshot through the authoritative backup service. */
@@ -257,6 +266,8 @@ export const Hub = {
   grants: bind<[], Grant[]>("Hub.Grants", () => []),
   /** HasEmbedAPIKey reports whether a key is stored, without returning it. */
   hasEmbedAPIKey: bind<[], boolean>("Hub.HasEmbedAPIKey", () => []),
+  /** InstallUpdate installs the newest signed update and relaunches the app. */
+  installUpdate: bind<[], void>("Hub.InstallUpdate", () => []),
   /**
    * IssueToken signs an access token for one agent with the
    * client_credentials grant, and returns it with the scopes it carries.
@@ -282,7 +293,7 @@ export const Hub = {
    * only the grants that were resolved into it.
    */
   mcpConfigFor: bind<[string, string], MCPConfig | null>("Hub.MCPConfigFor", (agentID: string, clientSecret: string) => [agentID, clientSecret]),
-  /** Namespaces lists the namespaces that hold memories. */
+  /** Namespaces lists namespaces visible to the local MCP session. */
   namespaces: bind<[], string[]>("Hub.Namespaces", () => []),
   /**
    * Put writes one memory. With a key it is an upsert: an existing entry

@@ -54,6 +54,13 @@ type Status struct {
 // StatusChanged is sent to every page when the stack's state changes.
 var StatusChanged = mygo.NewEvent[Status]("status")
 
+// UpdateInfo describes the newest signed update available to this build.
+type UpdateInfo struct {
+	Enabled bool   `json:"enabled"`
+	Version string `json:"version,omitempty"`
+	Notes   string `json:"notes,omitempty"`
+}
+
 // Hub is the app's backend: it owns the PostgreSQL cluster, the mcp-server
 // sidecar and the MCP client, and is callable from the page.
 type Hub struct {
@@ -213,6 +220,37 @@ func (h *Hub) HasEmbedAPIKey() bool {
 
 // SecretStore names where the secrets are kept: "keychain" or "file".
 func (h *Hub) SecretStore() string { return config.SecretStore() }
+
+// CheckForUpdate checks the configured signed update feed.
+func (h *Hub) CheckForUpdate() (*UpdateInfo, error) {
+	if !mygo.Updater.Enabled() {
+		return &UpdateInfo{Enabled: false}, mygo.ErrUpdatesDisabled
+	}
+	update, err := mygo.Updater.Check(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	if update == nil {
+		return &UpdateInfo{Enabled: true}, nil
+	}
+	return &UpdateInfo{Enabled: true, Version: update.Version, Notes: update.Notes}, nil
+}
+
+// InstallUpdate installs the newest signed update and relaunches the app.
+func (h *Hub) InstallUpdate() error {
+	update, err := mygo.Updater.Check(context.Background())
+	if err != nil {
+		return err
+	}
+	if update == nil {
+		return errors.New("当前已是最新版本")
+	}
+	if err := update.Install(context.Background(), nil); err != nil {
+		return err
+	}
+	mygo.App.Relaunch()
+	return nil
+}
 
 // Start brings up the database and the sidecar.
 func (h *Hub) Start() error {

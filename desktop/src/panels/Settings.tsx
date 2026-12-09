@@ -23,6 +23,8 @@ export default function Settings() {
   const [apiKey, setApiKey] = useState("");
   const [hasKey, setHasKey] = useState(false);
   const [store, setStore] = useState("");
+  const [updateVersion, setUpdateVersion] = useState("");
+  const [updateChecking, setUpdateChecking] = useState(false);
 
   useEffect(() => {
     void Hub.config().then((loaded) => {
@@ -52,6 +54,22 @@ export default function Settings() {
       setHasKey(true);
     }
     await Hub.restart();
+  };
+
+  const checkUpdate = async () => {
+    setUpdateChecking(true);
+    try {
+      const update = await Hub.checkForUpdate();
+      if (!update) {
+        throw new Error("更新检查未返回结果");
+      }
+      setUpdateVersion(update.version ?? "");
+      if (!update.version) toast.success(update.enabled ? "当前已是最新版本" : "当前构建未启用自动更新");
+    } catch (err) {
+      toast.error(message(err));
+    } finally {
+      setUpdateChecking(false);
+    }
   };
 
   return (
@@ -110,6 +128,41 @@ export default function Settings() {
       <p className="text-xs text-neutral-500 dark:text-neutral-400">
         密钥存储：{store === "keychain" ? "系统钥匙串" : "本地文件（仅当前用户可读）"}
       </p>
+
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-black/10 p-3 dark:border-white/10">
+        <div>
+          <p className="text-sm font-medium">应用更新</p>
+          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            {updateVersion ? `发现新版本 ${updateVersion}` : "通过签名的 GitHub 更新档案检查补丁版本"}
+          </p>
+        </div>
+        {updateVersion ? (
+          <GlassActionButton
+            material="tinted"
+            size="sm"
+            pendingLabel="正在安装"
+            successLabel="即将重启"
+            errorLabel="失败"
+            onAction={() => Hub.installUpdate()}
+            onActionError={(err) => toast.error(message(err))}
+          >
+            安装并重启
+          </GlassActionButton>
+        ) : (
+          <GlassActionButton
+            material="tinted"
+            size="sm"
+            pendingLabel="检查中"
+            successLabel="已检查"
+            errorLabel="失败"
+            onAction={checkUpdate}
+            disabled={updateChecking}
+            onActionError={(err) => toast.error(message(err))}
+          >
+            检查更新
+          </GlassActionButton>
+        )}
+      </div>
 
       <Switch
         label="启用语义检索"

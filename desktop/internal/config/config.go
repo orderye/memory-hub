@@ -114,9 +114,9 @@ func Save(cfg Config) error {
 
 // Secret reads a secret, or "" when it is not stored.
 //
-// The credential store comes first where it is used. When it refuses the
-// app, the secrets fall back to a file only the user can read, so that
-// starting the app never depends on answering a system prompt.
+// Development builds use the private file store. Production builds use only
+// the Keychain: a Keychain error is returned instead of silently exposing a
+// production secret in secrets.json.
 func Secret(key string) (string, error) {
 	secretMu.Lock()
 	defer secretMu.Unlock()
@@ -125,9 +125,10 @@ func Secret(key string) (string, error) {
 		if err == nil {
 			return string(value), nil
 		}
-		if !errors.Is(err, mygo.ErrSecretNotFound) {
-			keychainBroken = true
+		if errors.Is(err, mygo.ErrSecretNotFound) {
+			return "", nil
 		}
+		return "", fmt.Errorf("读取系统钥匙串失败: %w", err)
 	}
 	secrets, ferr := fileSecrets()
 	if ferr != nil {
@@ -142,7 +143,10 @@ func SetSecret(key, value string) error {
 	defer secretMu.Unlock()
 	if value == "" {
 		if useKeychain() {
-			_ = mygo.Secrets.Delete(key)
+			if err := mygo.Secrets.Delete(key); err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+				return fmt.Errorf("删除系统钥匙串密钥失败: %w", err)
+			}
+			return nil
 		}
 		secrets, err := fileSecrets()
 		if err != nil {
@@ -152,10 +156,11 @@ func SetSecret(key, value string) error {
 		return writeFileSecrets(secrets)
 	}
 	if useKeychain() {
-		if err := mygo.Secrets.Set(key, []byte(value)); err == nil {
+		err := mygo.Secrets.Set(key, []byte(value))
+		if err == nil {
 			return nil
 		}
-		keychainBroken = true
+		return fmt.Errorf("写入系统钥匙串失败: %w", err)
 	}
 	secrets, err := fileSecrets()
 	if err != nil {
@@ -178,9 +183,8 @@ func SecretStore() string {
 var (
 	secretMu sync.Mutex
 	// keychain is whether the credential store is used.
-	keychain       bool
-	keychainSet    bool
-	keychainBroken bool
+	keychain    bool
+	keychainSet bool
 )
 
 // useKeychain decides once whether the credential store is used. It asks
@@ -193,7 +197,7 @@ func useKeychain() bool {
 		keychain = !mygo.IsDev()
 		keychainSet = true
 	}
-	return keychain && !keychainBroken
+	return keychain
 }
 
 func secretsPath() (string, error) {

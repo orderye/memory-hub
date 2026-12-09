@@ -12,6 +12,14 @@ export default defineConfig({
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",
+  // Updates are signed with the private key kept outside the repository.
+  // Release builds read MYGO_UPDATER_PRIVATE_KEY or the configured key path.
+  updates: {
+    publicKey: "Z2BykHnfuhDAOVwXWHhe3tz2gJutnKf3jr4CvRPMUIA=",
+    github: "orderye/memory-hub",
+    privateKey: "~/Library/Application Support/Memory Hub/update-keys/mygo-update.key",
+    deltas: 3,
+  },
   // Phones: `mygo dev -platform ios` and `-platform android` run the app on a
   // simulator, an emulator or a device (`mygo devices` lists them, and
   // `mygo doctor` tells what is missing). What devices and stores need:
