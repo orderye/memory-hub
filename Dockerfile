@@ -43,6 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 复制 Cargo Workspace 配置文件与源码
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY docs/eva ./docs/eva
 
 # 编译所有二进制产物（Release 优化模式，启用 jemalloc 特性以在 Linux 生产环境中抑制内存碎片）
 RUN cargo build --release --bins --features jemalloc

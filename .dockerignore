@@ -2,7 +2,8 @@
 .git
 .github
 target
-docs
+docs/*
+!docs/eva
 .env
 .env.*
 *.log
