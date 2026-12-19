@@ -17,7 +17,7 @@ use crate::domain::{
 };
 use crate::infra::{AccessChecker, MemoryHubStore};
 use chrono::Utc;
-use common::{AccountId, AuthCtx, HubError, Result};
+use common::{AccountId, AuthCtx, HubError, Result, Scope};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -71,6 +71,20 @@ impl WorkingMemoryService {
         crate::access::ensure_write(self.access.as_deref(), auth, namespace).await
     }
 
+    /// 首次写入新命名空间时自动注册 owner 并授予读写权限（与 `memory_put` 对齐），
+    /// 再做写权限校验。先校验写 scope，避免只读令牌或非法命名空间抢占未创建命名空间。
+    async fn ensure_namespace_write(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
+        if !auth.has_scope(&Scope::Write)
+            || namespace.contains(crate::account_scope::SCOPE_SEPARATOR)
+        {
+            return Err(HubError::InsufficientScope);
+        }
+        if let Some(access) = self.access.as_deref() {
+            access.ensure_namespace(auth, namespace).await?;
+        }
+        self.ensure_write(auth, namespace).await
+    }
+
     /// 启动新任务并持久化初始任务事实
     pub async fn start_task(
         &self,
@@ -94,11 +108,11 @@ impl WorkingMemoryService {
         source_evidence_id: Option<Uuid>,
         metadata: Option<serde_json::Value>,
     ) -> Result<MemoryTask> {
-        self.ensure_write(auth, namespace).await?;
         let task_trimmed = task.trim();
         if task_trimmed.is_empty() {
             return Err(HubError::InvalidArgument("任务目标描述不能为空".into()));
         }
+        self.ensure_namespace_write(auth, namespace).await?;
 
         let new_task = NewMemoryTask {
             id: None,
@@ -187,10 +201,9 @@ impl WorkingMemoryService {
         namespace: &str,
         candidate: ExperienceCandidate,
     ) -> Result<MemoryExperience> {
-        self.ensure_write(auth, namespace).await?;
-
         // 门槛 1：质量与安全门槛校验（包含敏感词与密钥扫描、可复用性、验证结果）
         validate_experience_candidate(&candidate)?;
+        self.ensure_namespace_write(auth, namespace).await?;
 
         // 门槛 2：确认源任务存在且属于当前命名空间
         let source_task = self
@@ -1332,6 +1345,65 @@ mod tests {
             205,
             "检索必须分页扫描全量经验，而不是只看最近 100 条"
         );
+    }
+
+    #[tokio::test]
+    async fn test_working_start_task_claims_new_namespace_with_acl() {
+        let store = Arc::new(TestHubStore::default());
+        let access = Arc::new(crate::access::GrantChecker::new(store.clone()));
+        let service = WorkingMemoryService::new(store.clone()).with_access(access);
+
+        let owner = make_auth("working-owner");
+        let intruder = make_auth("working-intruder");
+        let mut readonly = make_auth("working-readonly");
+        readonly.scopes = vec![Scope::Read];
+
+        // 只读令牌不得抢占未创建命名空间
+        let ro_err = service
+            .start_task(&readonly, "ro-ns", "尝试越权建空间", None, None)
+            .await;
+        assert!(matches!(ro_err, Err(HubError::InsufficientScope)));
+
+        // 含分隔符 `/` 的命名空间一律拒绝
+        let slash_err = service
+            .start_task(&owner, "a/b", "非法命名空间", None, None)
+            .await;
+        assert!(matches!(slash_err, Err(HubError::InsufficientScope)));
+
+        // 首次 start_task 自动认领命名空间并授予 owner 读写权限
+        let task = service
+            .start_task(&owner, "new-working-ns", "首次任务", None, None)
+            .await
+            .unwrap();
+
+        // 同一 owner 随后可直接 distill_experience
+        let candidate = ExperienceCandidate {
+            task_pattern: "首次在工作记忆命名空间提炼经验".into(),
+            search_keys: vec!["working".into(), "namespace".into()],
+            solution: "start_task 与 distill_experience 对齐 ensure_namespace 语义".into(),
+            preconditions: serde_json::json!([]),
+            boundary_envs: vec![],
+            failure_modes: vec![],
+            validation: serde_json::json!("单测验证 owner 可写、他人被拒"),
+            confidence: 0.9,
+            source_task_id: task.id,
+        };
+        let exp = service
+            .distill_experience(&owner, "new-working-ns", candidate.clone())
+            .await
+            .unwrap();
+        assert_eq!(exp.namespace, "new-working-ns");
+
+        // 其他无授权 Agent 仍然被 ACL 拒绝
+        let intruder_task = service
+            .start_task(&intruder, "new-working-ns", "未授权写入", None, None)
+            .await;
+        assert!(matches!(intruder_task, Err(HubError::InsufficientScope)));
+
+        let intruder_exp = service
+            .distill_experience(&intruder, "new-working-ns", candidate)
+            .await;
+        assert!(matches!(intruder_exp, Err(HubError::InsufficientScope)));
     }
 }
 
