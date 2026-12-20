@@ -44,6 +44,8 @@ allow = [
     "BSL-1.0",
     # webpki-roots（rustls 的内置根证书数据）采用的数据许可
     "CDLA-Permissive-2.0",
+    # 本仓库自身（14 个 workspace 成员）采用的自定义许可，全文见根 LICENSE
+    "LicenseRef-MITNC-1.0",
 ]
 confidence-threshold = 0.8
 

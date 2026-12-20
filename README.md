@@ -10,7 +10,7 @@
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![MCP](https://img.shields.io/badge/MCP-54%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-red.svg)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/orderye/memory-hub)](https://m8ven.ai/mcp/orderye/memory-hub?s=readme)
 
 [![powered by KimiCode](.github/assets/kimi-badge.svg)](https://www.kimi.com/code) [![powered by dsh](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
@@ -442,4 +442,4 @@ cargo test -p consolidation --test consolidation_eval       # 改整合后跑（
 
 ## License
 
-MIT OR Apache-2.0，任选其一：[MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE)。
+MITNC-1.0（MIT + NO CLAUDE）：延续 MIT 式宽松条款（可使用、复制、修改、分发、再许可、销售），并对 Anthropic, PBC 及其关联方排除全部授权，同时保留文本与数据挖掘权利。全文见 [LICENSE](LICENSE)。

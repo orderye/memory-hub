@@ -10,7 +10,7 @@
 [![Clippy](https://img.shields.io/badge/clippy-zero%20warnings-brightgreen.svg)](https://github.com/orderye/memory-hub/actions/workflows/ci.yml)
 [![MCP](https://img.shields.io/badge/MCP-54%20tools-purple.svg)](https://modelcontextprotocol.io/)
 [![Storage](https://img.shields.io/badge/storage-PostgreSQL%2015%20%2B%20pgvector%20%7C%20in--memory-blue.svg)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![License](https://img.shields.io/badge/license-MITNC--1.0-red.svg)](LICENSE)
 
 [![powered by KimiCode](.github/assets/kimi-badge.svg)](https://www.kimi.com/code) [![powered by dsh](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
 
@@ -877,4 +877,4 @@ This section exists so nobody steps on a landmine, not to brag:
 
 ## 📄 License
 
-Dual licensed under MIT or Apache-2.0, your choice: [MIT](LICENSE-MIT) / [Apache-2.0](LICENSE-APACHE).
+MITNC-1.0 (MIT + NO CLAUDE): MIT-style permissive terms (use, copy, modify, merge, publish, distribute, sublicense, sell) for everyone except Anthropic, PBC and its affiliates, to which all rights are reserved, including text and data mining rights. Full text: [LICENSE](LICENSE).

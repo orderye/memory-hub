@@ -30,7 +30,7 @@ codegen-units = 1
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.80"
-license = "MIT OR Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 authors = ["Memory Hub Team"]
 
 [workspace.dependencies]
