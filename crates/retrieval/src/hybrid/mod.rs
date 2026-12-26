@@ -532,16 +532,18 @@ impl Retriever for HybridRetriever {
         // 这是**配置选择**而非降级：不告警、不计入失败，纯粹省下一次外部/CPU 调用。
         let vector_enabled = self.embedding_enabled;
 
-        // 查询向量只算一次，双路召回与打分共用。
-        let query_vec: Option<Vec<f32>> = if !vector_enabled {
-            None
-        } else {
-            match tokio::time::timeout_at(
+        // 查询嵌入与 FTS 从同一时刻起跑；embed 与向量召回各自受同一绝对截止时间约束，
+        // 向量召回超时后保留已算出的 query_vec 供打分，向量时间预算不扩大。
+        let vector_branch = async {
+            if !vector_enabled {
+                return (Vec::<Scored<MemoryEntry>>::new(), None, false);
+            }
+            let embed_res = tokio::time::timeout_at(
                 deadline,
                 self.embedder.embed(std::slice::from_ref(&q.query_text)),
             )
-            .await
-            {
+            .await;
+            let query_vec = match embed_res {
                 Ok(Ok(mut vectors)) => vectors
                     .pop()
                     .map(|mut v| {
@@ -553,40 +555,29 @@ impl Retriever for HybridRetriever {
                         None
                     }),
                 Ok(Err(e)) => {
-                    tracing::warn!(
-                        error = %e,
-                        namespace = %q.namespace,
-                        "查询嵌入失败：向量路不可用，仅关键词召回"
-                    );
+                    tracing::warn!(error = %e, namespace = %q.namespace, "查询嵌入失败：向量路不可用，仅关键词召回");
                     None
                 }
                 Err(_) => {
-                    tracing::warn!(
-                        timeout_ms = self.soft_timeout.as_millis(),
-                        namespace = %q.namespace,
-                        "查询嵌入超出软超时预算：向量路不可用，仅关键词召回"
-                    );
-                    None
+                    tracing::warn!(timeout_ms = self.soft_timeout.as_millis(), namespace = %q.namespace, "查询嵌入超出软超时预算：向量路本次不可用");
+                    return (Vec::new(), None, true);
+                }
+            };
+            match tokio::time::timeout_at(deadline, self.vec_candidates(q, query_vec.as_deref()))
+                .await
+            {
+                Ok(items) => (items, query_vec, false),
+                Err(_) => {
+                    tracing::warn!(timeout_ms = self.soft_timeout.as_millis(), namespace = %q.namespace, "向量分支超出软超时预算：保留已完成的 FTS 结果");
+                    (Vec::new(), query_vec, true)
                 }
             }
         };
-
-        // 双路并行且各自受剩余预算约束：超时只丢弃超时的一路，已完成的一路保留。
-        // 向量路关闭时不发起向量召回，也不等待它。
-        let (fts_res, vec_res) = if vector_enabled {
-            tokio::join!(
-                tokio::time::timeout_at(deadline, self.fts_candidates(q)),
-                tokio::time::timeout_at(deadline, self.vec_candidates(q, query_vec.as_deref())),
-            )
-        } else {
-            (
-                tokio::time::timeout_at(deadline, self.fts_candidates(q)).await,
-                Ok(Vec::new()),
-            )
-        };
-        let path_timed_out = fts_res.is_err() || vec_res.is_err();
-        let merged =
-            Self::merge_candidates(fts_res.unwrap_or_default(), vec_res.unwrap_or_default());
+        let fts_branch = tokio::time::timeout_at(deadline, self.fts_candidates(q));
+        let (fts_res, (vec_items, query_vec, vec_timed_out)) =
+            tokio::join!(fts_branch, vector_branch);
+        let path_timed_out = fts_res.is_err() || vec_timed_out;
+        let merged = Self::merge_candidates(fts_res.unwrap_or_default(), vec_items);
 
         let merged = if merged.is_empty() && path_timed_out {
             tracing::warn!(

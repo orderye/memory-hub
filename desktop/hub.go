@@ -1026,11 +1026,11 @@ func sidecarBinary(name string) (string, error) {
 // the tokens it accepts are minted for those two values, and a token
 // minted for a different host is rejected.
 func sidecarEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
-	return withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
+	return withPoolBudget(withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
 		"HUB_SERVE_MODE", "http",
 		"AUTH_ISSUER", baseURL(cfg.AuthBind),
 		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
-	)
+	), "8")
 }
 
 // authEnv is the environment of the authorization server. It shares the
@@ -1042,23 +1042,23 @@ func sidecarEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
 // knows both ends.
 func authEnv(cfg config.Config, dsn, tokenSecret, consolePassword string) []string {
 	authBase := baseURL(cfg.AuthBind)
-	return withEnv(hubEnv(cfg, dsn, tokenSecret, ""),
+	return withPoolBudget(withEnv(hubEnv(cfg, dsn, tokenSecret, ""),
 		"AUTH_BIND", cfg.AuthBind,
 		"AUTH_EXTERNAL_BASE_URL", authBase,
 		"AUTH_ISSUER", authBase,
 		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
 		"HUB_BOOTSTRAP_PASSWORD", consolePassword,
-	)
+	), "4")
 }
 
 // sessionEnv is the environment of the app's own session with the
 // server: the same process, speaking MCP over its standard input and
 // output as the local agent of the lite profile.
 func sessionEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
-	return withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
+	return withPoolBudget(withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
 		"HUB_SERVE_MODE", "stdio",
 		"HUB_STDIO_LOCAL_AGENT", "desktop",
-	)
+	), "4")
 }
 
 func hubEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
@@ -1081,6 +1081,18 @@ func hubEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
 		env = withEnv(env, "HUB_EMBED_API_KEY", embedKey)
 	}
 	return env
+}
+
+// withPoolBudget sets a role-appropriate pool ceiling unless the operator already
+// supplied HUB_DB_MAX_CONNECTIONS explicitly in the environment.
+func withPoolBudget(env []string, defaultMax string) []string {
+	const key = "HUB_DB_MAX_CONNECTIONS="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, key) && strings.TrimSpace(strings.TrimPrefix(kv, key)) != "" {
+			return env
+		}
+	}
+	return withEnv(env, "HUB_DB_MAX_CONNECTIONS", defaultMax)
 }
 
 // withEnv returns base with the given variables set, replacing what the

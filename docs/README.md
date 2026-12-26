@@ -9,7 +9,7 @@
 欢迎查阅 **记忆中枢 (Memory Hub)** 的技术文档库。本目录收录了系统的总体设计规范、认知记忆升级方案、各专业子系统技术协议、基线审计与评测报告。
 
 > **最近一次文档整理（2026-10，治理升级）**：新增经验资产生命周期与版本、Agent 记忆集合、认知服务命名空间 ACL；
-> MCP 工具从 28 个扩展到 45 个、再随 Eva Phase 1–3 增至 **54 个**；迁移从 15 个增至 28 个（025–028 为 Eva 治理与加固）；备份负载升级到 v6。
+> MCP 工具从 28 个扩展到 45 个、再随 Eva Phase 1–3 增至 **54 个**；迁移从 15 个增至 28 个（025–028 为 Eva 治理与加固）；备份负载升级到 v7。
 > 入口：[`ASSET_GOVERNANCE.md`](./upgrade/ASSET_GOVERNANCE.md) ·
 > [`DEPLOYMENT_MODES.md`](./upgrade/DEPLOYMENT_MODES.md) ·
 > [`GOVERNANCE_RELEASE.md`](./upgrade/GOVERNANCE_RELEASE.md) ·
@@ -25,6 +25,7 @@
 | **Eva 演进方案** | [`eva/ARCHITECTURE.md`](./eva/ARCHITECTURE.md) | Eva 核心总体实施方案（方案稿）：微核工具映射（18 基础 + 7 冻结 + 28 可扩展，现行实现工具总数为 53）、MCP Bootstrap Gate、纯声明式 DAG 编排、`auth-web` 人类主权入口、双治理模式与全局参数总表 | 架构师 / Agent 执行者 | **方案 (Proposal)** |
 | **Eva 重构升级方案** | [`architecture/EVA-REFACTOR-UPGRADE-PLAN.md`](./architecture/EVA-REFACTOR-UPGRADE-PLAN.md) | 条款级对照源码的 29 项问题（P0 6 项）、四个根因、六个阶段的施工顺序（条款对账表 → 宪法兑现 → 动态工具可用 → 评审闭环 → 遗忘曲线校准 → 备份）、验收门禁与待拍板项 | 架构师 / Agent 执行者 / 审计者 | **方案 (Proposal)** |
 | **演进方案** | [`architecture/AGENT-MEMORY-DREAMING-PLAN.md`](./architecture/AGENT-MEMORY-DREAMING-PLAN.md) | 基于 Anthropic Agent Memory 四层模型（Transcripts / Notes / Representations / Injected Context）与 Dreaming 的 Memory Hub 升级方案 | 架构师 / 产品 / Agent 执行者 | **方案 (Proposal)** |
+| **进程与工作流减负** | [`architecture/PROCESS_WORKFLOW_OPTIMIZATION_PLAN.md`](./architecture/PROCESS_WORKFLOW_OPTIMIZATION_PLAN.md) · [`process-topology-and-workflows.html`](./architecture/process-topology-and-workflows.html) | 基于源码与 SQL 往返口径的减负方案：P0 六项已实施并通过前后 A/B 实测；P1 写权限/租约/桌面双通道收敛仍为方案 | 架构师 / 开发者 / 运维 | **P0 已实施 / P1 方案** |
 | **接需求先看** | [`architecture/AUTHORITATIVE_IMPLEMENTATIONS.md`](./architecture/AUTHORITATIVE_IMPLEMENTATIONS.md) | 同一业务概念的权威实现、机器检查、新增 MCP 工具/枚举/凭证/备份实体/配置项的标准动作 | Agent 执行者 / 开发者 | **现行规范 (Active)** |
 | **核心设计** | [`设计-多智能体长期记忆服务.md`](./设计-多智能体长期记忆服务.md) | 记忆中枢总体架构规格书 (v2.1)：两级主体模型、账户沙箱、**原始基础工具合同（18 个）**、OAuth 2.1 规范、备份与整合机制 | 架构师 / 开发者 / 审计者 | **历史设计 (Historical)** —— 工具合同已扩展到 54 个，见根目录 README 的工具清单 |
 | **公理设计分析** | [`architecture/AXIOMATIC-DESIGN-FR-DM.md`](./architecture/AXIOMATIC-DESIGN-FR-DM.md) | 13 条 FR 与 DP 的设计矩阵、下三角判定、约束 C1–C3、P1–P5 的“注册/装饰”扩展口径 | 架构师 / 审计者 | **历史分析 (Superseded)** —— 仅覆盖 v2.1 核心 13 条，见 v3 文档 |
@@ -74,7 +75,7 @@
 | Dreaming 回放 | 无 | **P1：`dream_transcripts` 默认不存（off/ephemeral + TTL 1–30 天）；`memory_dream_run` 默认 dry-run；回放只产待审提案，不直接写 memories**；后台 `DreamJob` 走 `HUB_DREAMING_CRON` + 租约 | `crates/mem-core/src/dreaming_service.rs` + `crates/worker/src/dream_job.rs` |
 | 认知抽取器 | 只有 mock，生产默认 disabled | **disabled 默认；mock 仅开发；llm 需显式 `HUB_LLM_ENDPOINT` / `HUB_LLM_MODEL`，配置即同意会话正文发往该端点** | `crates/llm/src/lib.rs` + `crates/common/src/cognitive.rs` |
 | 认知工具权限 | 只校验 token scope | **Working / Coding / Chat 全部校验命名空间 ACL**；显式单命名空间无权限返回错误（不静默为空） | `crates/mem-core/src/{working,coding,chat}_*.rs` |
-| 备份负载 | v4（无经验版本历史） | **v6**：含条目/**记忆版本历史**/证据/关系/任务/经验/经验版本/代码线程；恢复支持 v1–v6，但旧二进制不能恢复 v6 | `crates/mem-core/src/backup_service.rs` |
+| 备份负载 | v4（无经验版本历史） | **v7**：v6 全部实体（含记忆版本历史等）+ 账户级 Eva 治理资产段（仅全量 `namespace="*"` 非空）；当前二进制恢复支持 v1–v7，旧二进制不能恢复含新字段的格式 | `crates/mem-core/src/backup_service.rs` |
 | 迁移数量 | 15 个 | **28 个**（019/020 Dreaming、021 主题页、022 上下文缓存、023 反馈、024 LLM 成本、025/026 Eva 治理、027 治理面加固、028 审计版本与回滚指针） | `crates/store/migrations/` |
 | 评测指标 | MRR@5、6 大测试集（`upgrade/EVALUATION.md` 旧版） | **Recall@1/5/10、MRR@10、nDCG@10**、硬负例违规率、首位误取率、域外误召回率、p50/p95 延迟 | `crates/retrieval/tests/eval_bench.rs` |
 | 评测规模 | 6 大测试集 | **Bench v2：480 文档 / 600 查询**，指纹 `9f5b3b075a558371` | 同上 |
@@ -83,7 +84,7 @@
 | 证据写入 | "原封不动保存" | **写入前脱敏 + 最小化 + 到期清理**；"不可变"指写入后不可悄悄改写 | `crates/mem-core/src/redaction.rs` |
 | 整合候选发现 | 默认按向量相似度查重 | **默认 `HUB_CONSOLIDATION_MODE=rules`（纯本地规则整合，embedding 调用恒为 0）**；`hybrid` 需显式开启，且**只有原文/规范化后完全相同**的记忆才允许自动合并 | `docs/upgrade/CONSOLIDATION_AB.md` |
 | 向量索引 | pgvector HNSW（fp32 全量列索引 `idx_memories_embedding`） | **halfvec 半精度 + 部分索引** `idx_memories_embedding_hf`（`status in ('active', 'archived')`）；查询侧 `embedding::halfvec(1024) <=>` 与索引表达式逐字一致；会话参数内置 `hnsw.ef_search=100` | 迁移 `20261027000015` + `docs/pg-maintenance-runbook.md` |
-| 恢复校验 | v1–v6 全部重算再 OR | **按载荷声明的版本分派单一 `checksum_vN`**；版本与算法不一致 fail closed；v7 及未知版本拒绝 | `crates/mem-core/src/backup_service.rs::PayloadVersion` + ADR-018 |
+| 恢复校验 | v1–v6 全部重算再 OR | **按载荷声明的版本分派单一 `checksum_vN`**；版本与算法不一致 fail closed；支持 v1–v7，未知版本拒绝 | `crates/mem-core/src/backup_service.rs::PayloadVersion` + ADR-018 |
 | 整合提案备份 | 未说明 | **`integration_proposals` 是瞬时派生态，不进入快照**；恢复后 `scan` 幂等重建；`dismiss` 不构成永久抑制 | `docs/backup-restore.md`「瞬时派生态」 |
 | FR/DP 设计口径 | 无 | **v3：24 条 FR / 24 条 DP 的下三角矩阵**（v2 核心 13 条保留）；FR6 为证据与来源可信、FR7 为过滤器管道、FR9/FR10 为资产注册表与恢复分派；隔离/审计/降级等质量边界为 C1–C6 | `docs/architecture/AXIOMATIC-DESIGN-FR-DM-EVA.md`（v2 见 `AXIOMATIC-DESIGN-FR-DM.md`） |
 | 文档生命周期 | 历史快照与现行规范混放 | **Active / Historical / Reference / Archive 四态**；过期过程报告合并进 `docs/archive/`，原文删除但 git 可追溯 | `docs/archive/README.md` §规则 |

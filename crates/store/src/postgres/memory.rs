@@ -10,27 +10,51 @@ impl mem_core::MemoryStore for PostgresHubStore {
 
     /// 原子插入新条目并追加初始版本历史（VersionChange::Created）
     async fn insert_initial(&self, entry: &MemoryEntry) -> Result<MemoryEntry> {
-        let mut tx = self.pool.begin().await.pg()?;
-        Self::insert_memory_on(&mut tx, entry).await?;
-
-        let row = MemoryVersion {
-            memory_id: entry.id,
-            version: entry.version,
-            content: entry.content.clone(),
-            tags: entry.tags.clone(),
-            metadata: entry.metadata.clone(),
-            confidence: entry.confidence,
-            changed_by: entry.source_agent.clone(),
-            change_type: VersionChange::Created,
-            changed_at: entry.created_at,
-            scene: entry.scene,
-            layer: entry.layer,
-            valid_from: entry.valid_from,
-            valid_until: entry.valid_until,
-            occurred_at: entry.occurred_at,
-        };
-        Self::insert_version_on(&mut tx, &row).await?;
-        tx.commit().await.pg()?;
+        let embedding_param = entry.embedding.as_ref().map(|v| mapping::vector_param(v));
+        let tsv_tokens = tsv_tokens_for(&entry.content);
+        // 单条 SQL 语句在 PostgreSQL 内天然原子：主表与初始版本同成同败。
+        let sql = format!(
+            "with ins as ({} returning id, version, content, tags, metadata, confidence, source_agent, created_at, scene, layer, valid_from, valid_until, occurred_at), \
+             ver as (insert into memory_versions (memory_id, version, content, tags, metadata, confidence, changed_by, change_type, changed_at, scene, layer, valid_from, valid_until, occurred_at) \
+             select id, version, content, tags, metadata, confidence, source_agent, $29, created_at, scene, layer, valid_from, valid_until, occurred_at from ins \
+             on conflict (memory_id, version) do nothing returning memory_id) \
+             select (select count(*) from ins), (select count(*) from ver)",
+            Self::MEMORY_INSERT_SQL
+        );
+        let (inserted, _versions): (i64, i64) = sqlx::query_as(&sql)
+            .bind(entry.id)
+            .bind(&entry.namespace)
+            .bind(&entry.key)
+            .bind(entry.kind.as_str())
+            .bind(&entry.content)
+            .bind(&entry.tags)
+            .bind(&entry.metadata)
+            .bind(&embedding_param)
+            .bind(&entry.embedding_model)
+            .bind(&entry.source_agent)
+            .bind(entry.confidence)
+            .bind(entry.status.as_str())
+            .bind(entry.version)
+            .bind(entry.expires_at)
+            .bind(entry.merged_into)
+            .bind(entry.created_at)
+            .bind(entry.updated_at)
+            .bind(&tsv_tokens)
+            .bind(entry.scene.map(|s| s.as_str()))
+            .bind(entry.layer.map(|l| l.as_str()))
+            .bind(entry.valid_from)
+            .bind(entry.valid_until)
+            .bind(entry.occurred_at)
+            .bind(entry.provenance.as_str())
+            .bind(entry.pinned)
+            .bind(entry.last_accessed_at)
+            .bind(entry.spaced_access_count as i32)
+            .bind(entry.retention_tier.as_str())
+            .bind("created")
+            .fetch_one(&self.pool)
+            .await
+            .pg()?;
+        debug_assert_eq!(inserted, 1);
         Ok(entry.clone())
     }
 
@@ -101,30 +125,76 @@ impl mem_core::MemoryStore for PostgresHubStore {
         expected_version: i64,
         change: mem_core::domain::VersionChange,
     ) -> Result<MemoryEntry> {
-        let mut tx = self.pool.begin().await.pg()?;
-        let rows = Self::apply_update_on(&mut tx, entry, Some(expected_version)).await?;
-        if rows == 0 {
-            // 版本不符：不追加历史，事务在此丢弃
+        let embedding_param = entry.embedding.as_ref().map(|v| mapping::vector_param(v));
+        let tsv_tokens = tsv_tokens_for(&entry.content);
+        let change_str = match change {
+            VersionChange::Created => "created",
+            VersionChange::Updated => "updated",
+            VersionChange::Archived => "archived",
+            VersionChange::Merged => "merged",
+        };
+        // 参数序号与 apply_update_on 保持一致：$28 是期望版本守卫，$29 是变更类型。
+        let sql = r#"
+            with upd as (
+              update memories set
+                key = $3, kind = $4, content = $5, tags = $6, metadata = $7,
+                embedding = $8::vector, embedding_model = $9, source_agent = $10,
+                confidence = $11, status = $12, version = $13, expires_at = $14,
+                merged_into = $15, updated_at = $16, tsv_tokens = $17,
+                fts_retokenize_pending = false,
+                scene = $18, layer = $19, valid_from = $20, valid_until = $21, occurred_at = $22,
+                provenance = $23, pinned = $24, last_accessed_at = $25, spaced_access_count = $26,
+                retention_tier = $27
+              where namespace = $1 and id = $2 and version = $28
+              returning id, version, content, tags, metadata, confidence, source_agent,
+                        updated_at, scene, layer, valid_from, valid_until, occurred_at
+            ),
+            ver as (
+              insert into memory_versions
+                (memory_id, version, content, tags, metadata, confidence, changed_by, change_type,
+                 changed_at, scene, layer, valid_from, valid_until, occurred_at)
+              select id, version, content, tags, metadata, confidence, source_agent, $29, updated_at,
+                     scene, layer, valid_from, valid_until, occurred_at from upd
+              on conflict (memory_id, version) do nothing returning memory_id
+            )
+            select (select count(*) from upd), (select count(*) from ver)
+        "#;
+        let (updated, _versions): (i64, i64) = sqlx::query_as(sql)
+            .bind(&entry.namespace)
+            .bind(entry.id)
+            .bind(&entry.key)
+            .bind(entry.kind.as_str())
+            .bind(&entry.content)
+            .bind(&entry.tags)
+            .bind(&entry.metadata)
+            .bind(&embedding_param)
+            .bind(&entry.embedding_model)
+            .bind(&entry.source_agent)
+            .bind(entry.confidence)
+            .bind(entry.status.as_str())
+            .bind(entry.version)
+            .bind(entry.expires_at)
+            .bind(entry.merged_into)
+            .bind(entry.updated_at)
+            .bind(&tsv_tokens)
+            .bind(entry.scene.map(|s| s.as_str()))
+            .bind(entry.layer.map(|l| l.as_str()))
+            .bind(entry.valid_from)
+            .bind(entry.valid_until)
+            .bind(entry.occurred_at)
+            .bind(entry.provenance.as_str())
+            .bind(entry.pinned)
+            .bind(entry.last_accessed_at)
+            .bind(entry.spaced_access_count as i32)
+            .bind(entry.retention_tier.as_str())
+            .bind(expected_version)
+            .bind(change_str)
+            .fetch_one(&self.pool)
+            .await
+            .pg()?;
+        if updated == 0 {
             return Err(HubError::Conflict);
         }
-        let row = MemoryVersion {
-            memory_id: entry.id,
-            version: entry.version,
-            content: entry.content.clone(),
-            tags: entry.tags.clone(),
-            metadata: entry.metadata.clone(),
-            confidence: entry.confidence,
-            changed_by: entry.source_agent.clone(),
-            change_type: change,
-            changed_at: entry.updated_at,
-            scene: entry.scene,
-            layer: entry.layer,
-            valid_from: entry.valid_from,
-            valid_until: entry.valid_until,
-            occurred_at: entry.occurred_at,
-        };
-        Self::insert_version_on(&mut tx, &row).await?;
-        tx.commit().await.pg()?;
         Ok(entry.clone())
     }
 

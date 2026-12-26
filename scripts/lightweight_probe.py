@@ -218,6 +218,17 @@ def main() -> int:
         token = mint_token(secret, issuer, audience, namespace)
         base = f"http://127.0.0.1:{port}/mcp"
 
+        # 当前默认启用 Eva Bootstrap Gate：探针先以同一身份完成引导，不关闭安全门。
+        boot_ms, boot_body = call(base, token, "eva_bootstrap", {"client_info": "lightweight-probe"})
+        boot_sc = boot_body.get("result", {}).get("structuredContent") or boot_body.get("result", {}).get("structured_content")
+        result["eva_bootstrap_ms"] = round(boot_ms, 3)
+        if boot_body.get("result", {}).get("isError") or not boot_sc or not boot_sc.get("integrity_ok") or boot_sc.get("requires_reacknowledge"):
+            errors_pre = f"eva_bootstrap failed: {json.dumps(boot_body)[:300]}"
+            result["ok"] = False
+            result["errors"] = [errors_pre]
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 1
+
         if args.bulk_entries > 0:
             # 观察"是否落向量"对常驻内存的影响：1024 维 f32 ≈ 4KB/条
             for i in range(args.bulk_entries):

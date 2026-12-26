@@ -1,0 +1,1466 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory Hub · 进程拓扑与工作流全景</title>
+<style>
+:root{
+  --bg:#f4f5f1;--surface:#ffffff;--surface-2:#f8faf8;--surface-3:#eef2ef;
+  --ink:#17231e;--muted:#5c6b64;--subtle:#7b8882;--line:#dfe6e1;--line-strong:#c6d2cb;
+  --brand:#146c5c;--brand-strong:#0d4f43;--brand-soft:#e4f3ee;
+  --blue:#2563eb;--blue-soft:#eaf1ff;--purple:#6d4aff;--purple-soft:#f0edff;
+  --amber:#b96808;--amber-soft:#fff3dd;--red:#c43d3d;--red-soft:#fdecec;
+  --green:#1b825f;--green-soft:#e6f5ee;--shadow:0 8px 26px rgba(23,35,30,.055);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+html[data-theme="dark"]{
+  --bg:#101714;--surface:#17211d;--surface-2:#1c2823;--surface-3:#24332c;
+  --ink:#e9f1ed;--muted:#aabbb2;--subtle:#83968c;--line:#2c3d35;--line-strong:#40564b;
+  --brand:#49c7aa;--brand-strong:#8de5d0;--brand-soft:#193b32;
+  --blue:#75a7ff;--blue-soft:#1b3153;--purple:#b3a2ff;--purple-soft:#2d2652;
+  --amber:#f0b35a;--amber-soft:#3d2d17;--red:#ff8b8b;--red-soft:#422223;
+  --green:#63d3a4;--green-soft:#193b2e;--shadow:0 10px 30px rgba(0,0,0,.22);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.6}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:var(--brand);text-decoration:none}
+a:hover{text-decoration:underline}
+code,.mono{font-family:var(--mono);font-size:.92em}
+.topbar{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.topbar-inner{max-width:1520px;margin:0 auto;padding:12px 28px;display:flex;align-items:center;gap:22px}
+.brand{display:flex;align-items:center;gap:11px;white-space:nowrap;font-weight:700;letter-spacing:.01em}
+.brand-mark{width:34px;height:34px;border-radius:10px;background:var(--brand);color:#fff;display:grid;place-items:center;font-family:var(--mono);font-size:12px;font-weight:800}
+.main-nav{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;flex:1}
+.main-nav::-webkit-scrollbar{display:none}
+.nav-btn{border:0;background:transparent;color:var(--muted);padding:8px 13px;border-radius:9px;white-space:nowrap;font-weight:600}
+.nav-btn:hover{background:var(--surface-3);color:var(--ink)}
+.nav-btn.active{background:var(--brand-soft);color:var(--brand-strong)}
+.top-actions{display:flex;gap:8px}
+.icon-btn,.ghost-btn,.solid-btn{border:1px solid var(--line);background:var(--surface);border-radius:9px;padding:7px 11px;white-space:nowrap;font-weight:600;color:var(--ink)}
+.icon-btn:hover,.ghost-btn:hover{border-color:var(--brand);color:var(--brand)}
+.solid-btn{background:var(--brand);border-color:var(--brand);color:#fff}
+.shell{max-width:1520px;margin:0 auto;padding:26px 28px 64px}
+.hero{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(310px,.85fr);gap:24px;align-items:stretch;margin-bottom:20px}
+.eyebrow{font-family:var(--mono);font-size:12px;color:var(--brand);font-weight:700;letter-spacing:.1em;text-transform:uppercase;margin-bottom:9px}
+h1{font-size:clamp(28px,3vw,42px);line-height:1.2;margin:0 0 12px;letter-spacing:-.03em;font-weight:760}
+.hero p{margin:0;color:var(--muted);font-size:15px;max-width:880px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:650;background:var(--surface-3);color:var(--muted);white-space:nowrap}
+.badge.brand{background:var(--brand-soft);color:var(--brand-strong)}
+.badge.blue{background:var(--blue-soft);color:var(--blue)}
+.badge.purple{background:var(--purple-soft);color:var(--purple)}
+.badge.amber{background:var(--amber-soft);color:var(--amber)}
+.badge.red{background:var(--red-soft);color:var(--red)}
+.snapshot-box{background:var(--brand-strong);color:#f4fffb;border-radius:18px;padding:22px 24px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+html[data-theme="dark"] .snapshot-box{background:#1c4b40}
+.snapshot-box .eyebrow{color:#a8ecd9;margin-bottom:6px}
+.snapshot-box h2{font-size:20px;margin:0 0 14px;color:#fff}
+.snapshot-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.snapshot-metric{border-top:1px solid rgba(255,255,255,.2);padding-top:9px}
+.snapshot-metric b{display:block;font-size:24px;line-height:1.2;color:#fff}
+.snapshot-metric span{font-size:11px;color:#c8e9df}
+.snapshot-foot{margin-top:14px;font-family:var(--mono);font-size:11px;color:#c8e9df}
+.insight-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:24px}
+.insight{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:17px 18px;box-shadow:var(--shadow)}
+.insight-top{display:flex;align-items:center;gap:8px;margin-bottom:7px;font-weight:700;font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--brand);flex:none}
+.dot.blue{background:var(--blue)}.dot.purple{background:var(--purple)}.dot.amber{background:var(--amber)}.dot.red{background:var(--red)}
+.insight p{margin:0;color:var(--muted);font-size:13px;line-height:1.65}
+.tab-panel{display:none}
+.tab-panel.active{display:block}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin:4px 0 16px}
+.section-head h2{font-size:23px;margin:0 0 4px;letter-spacing:-.02em}
+.section-head p{margin:0;color:var(--muted)}
+.scenario-bar{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.scenario-btn{text-align:left;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 13px;transition:border-color .15s,background .15s}
+.scenario-btn strong{display:block;font-size:13px;margin-bottom:3px}
+.scenario-btn span{display:block;font-size:11px;color:var(--muted)}
+.scenario-btn:hover{border-color:var(--brand)}
+.scenario-btn.active{border-color:var(--brand);background:var(--brand-soft);box-shadow:inset 0 0 0 1px var(--brand)}
+.scenario-summary{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:15px 18px;margin-bottom:14px}
+.scenario-summary h3{margin:0 0 4px;font-size:17px}
+.scenario-summary p{margin:0;color:var(--muted);font-size:13px}
+.formula{font-family:var(--mono);font-size:12px;background:var(--surface-3);padding:7px 10px;border-radius:8px;color:var(--ink)}
+.summary-kpis{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.kpi-pill{padding:6px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--line);font-size:12px}
+.kpi-pill b{color:var(--brand-strong);margin-right:4px}
+.topology-layout{display:grid;grid-template-columns:minmax(0,1fr) 348px;gap:16px;align-items:start}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+.graph-card{overflow:hidden}
+.graph-toolbar{display:flex;flex-wrap:wrap;gap:9px;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.toolbar-group{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.search-input,.select-input{border:1px solid var(--line-strong);background:var(--surface);border-radius:8px;padding:6px 10px;min-height:34px;outline:none}
+.search-input:focus,.select-input:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.search-input{width:210px}
+.small-btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:5px 9px;font-weight:600}
+.small-btn:hover,.small-btn.active{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+.legend{display:flex;flex-wrap:wrap;gap:14px;padding:10px 15px 0;font-size:11px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend-line{width:22px;height:0;border-top:2px solid var(--blue)}
+.legend-line.sql{border-color:var(--brand)}
+.legend-line.stdio{border-color:var(--purple)}
+.legend-line.dash{border-top-style:dashed;border-color:var(--amber)}
+.svg-wrap{overflow-x:auto;padding:4px 8px 10px;background-image:radial-gradient(var(--line) 1px,transparent 1px);background-size:22px 22px}
+.topology-svg{display:block;width:100%;height:auto;min-width:0}
+.topology-svg text{font-family:var(--sans)}
+.topology-svg .group-box{fill:var(--surface-2);fill-opacity:.68;stroke:var(--line-strong);stroke-width:1.2;stroke-dasharray:7 5}
+.topology-svg .group-label{fill:var(--muted);font-size:12px;font-weight:700}
+.topology-svg .node{cursor:pointer;outline:none}
+.topology-svg .node-box{fill:var(--surface);stroke:var(--line-strong);stroke-width:1.4;transition:opacity .15s}
+.topology-svg .node:hover .node-box{stroke:var(--brand);stroke-width:2.2}
+.topology-svg .node.selected .node-box{stroke:var(--brand);stroke-width:3;fill:var(--brand-soft)}
+.topology-svg .node.dimmed{opacity:.22}
+.topology-svg .node.k-task .node-box,.topology-svg .node.k-internal .node-box{stroke:var(--purple);stroke-dasharray:6 4}
+.topology-svg .node.k-store .node-box{stroke:var(--brand)}
+.topology-svg .node.optional .node-box{stroke-dasharray:5 4}
+.topology-svg .node .n-kicker{font-size:10px;font-weight:700;letter-spacing:.04em;fill:var(--muted)}
+.topology-svg .node .n-title{font-size:14px;font-weight:750;fill:var(--ink)}
+.topology-svg .node .n-sub{font-size:11.5px;fill:var(--muted)}
+.topology-svg .node .n-meta{font-size:10.5px;font-family:var(--mono);fill:var(--brand-strong)}
+.topology-svg .edge{cursor:pointer}
+.topology-svg .edge-path{fill:none;stroke-width:2;transition:opacity .15s,stroke-width .15s}
+.topology-svg .edge-hit{fill:none;stroke:transparent;stroke-width:16}
+.topology-svg .edge-label-bg{fill:var(--surface);stroke:var(--line);stroke-width:1}
+.topology-svg .edge-label{font-size:10.5px;font-weight:650;fill:var(--ink)}
+.topology-svg .edge.selected .edge-path{stroke-width:3.5}
+.topology-svg .edge.selected .edge-label-bg{stroke:var(--brand);fill:var(--brand-soft)}
+.topology-svg .edge.dimmed{opacity:.13}
+.note-box{fill:var(--surface-3);stroke:var(--line-strong);stroke-dasharray:5 4}
+.note-text{fill:var(--muted);font-size:12px}
+.inspector{padding:20px 22px}.inspector-wide-grid{display:grid;grid-template-columns:1.05fr 1fr 1fr;gap:22px;align-items:start;margin-top:12px}.inspector-wide-grid h4{margin-top:0}.inspector-wide-grid .meta-grid{margin-top:0}.inspector-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}#graph-selection-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 15px;background:var(--surface);border-bottom:1px solid var(--line);font-size:12px}
+.inspector-kicker{font-family:var(--mono);font-size:11px;color:var(--brand);font-weight:700;margin-bottom:5px}
+.inspector h3{font-size:19px;line-height:1.3;margin:0 0 9px;word-break:break-word}
+.inspector-lead{color:var(--muted);font-size:13px;margin:0 0 13px}
+.meta-grid{display:grid;grid-template-columns:1fr;gap:8px;margin:12px 0}
+.meta-row{background:var(--surface-2);border-radius:9px;padding:8px 10px}
+.meta-row dt{font-size:11px;color:var(--subtle);font-weight:700;margin-bottom:2px}
+.meta-row dd{margin:0;font-size:12.5px;word-break:break-word}
+.inspector h4{font-size:12px;margin:15px 0 6px;color:var(--brand-strong);text-transform:uppercase;letter-spacing:.04em}
+.clean-list{margin:0;padding-left:18px;color:var(--ink);font-size:12.5px}
+.clean-list li{margin:4px 0}
+.callout{border-radius:11px;padding:11px 13px;margin:10px 0;background:var(--surface-2);border:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.callout.warn{background:var(--amber-soft);border-color:color-mix(in srgb,var(--amber) 28%,transparent);color:var(--ink)}
+.callout.danger{background:var(--red-soft);border-color:color-mix(in srgb,var(--red) 28%,transparent);color:var(--ink)}
+.callout.ok{background:var(--brand-soft);border-color:color-mix(in srgb,var(--brand) 24%,transparent);color:var(--ink)}
+.callout.info{background:var(--blue-soft);border-color:color-mix(in srgb,var(--blue) 22%,transparent);color:var(--ink)}
+.callout strong{color:var(--ink)}
+.source-chips{display:flex;flex-direction:column;gap:5px;margin-top:7px}
+.source-chip{font-family:var(--mono);font-size:10.5px;color:var(--muted);background:var(--surface-2);padding:5px 8px;border-radius:6px;word-break:break-all}
+.below-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+.card-pad{padding:18px 20px}
+.card-pad h3{margin:0 0 10px;font-size:16px}
+.startup-steps{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}
+.startup-step{flex:1 1 150px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:10px 11px}
+.startup-step b{display:block;font-size:12px;margin-bottom:3px}
+.startup-step span{font-size:11.5px;color:var(--muted)}
+.step-num{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:6px;background:var(--brand-soft);color:var(--brand-strong);font-family:var(--mono);font-size:11px;margin-right:5px}
+.task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+.task-card{background:var(--surface-2);border:1px dashed var(--line-strong);border-radius:11px;padding:12px}
+.task-card b{display:block;font-size:13px;margin-bottom:4px}
+.task-card p{margin:0;font-size:12px;color:var(--muted)}
+.table-wrap{overflow-x:auto}
+table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:760px}
+.data-table th{text-align:left;font-size:11.5px;color:var(--muted);font-weight:700;background:var(--surface-2);padding:10px 11px;border-bottom:1px solid var(--line);white-space:nowrap}
+.data-table td{padding:10px 11px;border-bottom:1px solid var(--line);vertical-align:top}
+.data-table tr:last-child td{border-bottom:0}
+.data-table tbody tr:hover{background:var(--surface-2)}
+.yes{color:var(--green);font-weight:700}.no{color:var(--subtle)}.cond{color:var(--amber);font-weight:700}
+.mt-16{margin-top:16px}.mt-20{margin-top:20px}
+.condition-bar{display:flex;flex-wrap:wrap;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:12px 15px;margin-bottom:14px}
+.condition-bar label{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650;color:var(--muted)}
+.condition-note{font-size:12px;color:var(--subtle);margin-left:auto}
+.workflow-layout{display:grid;grid-template-columns:242px minmax(0,1fr);gap:16px;align-items:start}
+.flow-nav{padding:10px;position:sticky;top:78px;max-height:calc(100vh - 100px);overflow:auto}
+.flow-group-label{font-size:11px;font-weight:800;color:var(--subtle);letter-spacing:.06em;padding:10px 9px 5px}
+.flow-nav-btn{width:100%;text-align:left;border:0;background:transparent;border-radius:9px;padding:9px 10px;margin:2px 0;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.flow-nav-btn span{font-size:12.5px;font-weight:650}
+.flow-nav-btn small{font-family:var(--mono);font-size:10px;color:var(--subtle)}
+.flow-nav-btn:hover{background:var(--surface-2)}
+.flow-nav-btn.active{background:var(--brand-soft);color:var(--brand-strong)}
+.flow-main{min-width:0}
+.flow-head{padding:19px 21px;margin-bottom:12px}
+.flow-head h3{font-size:21px;margin:5px 0 6px}
+.flow-head p{margin:0;color:var(--muted)}
+.playback-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:11px 14px;background:var(--surface);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+.progress-track{height:5px;border-radius:999px;background:var(--surface-3);overflow:hidden;margin:0 14px 12px}
+.progress-fill{height:100%;background:var(--brand);width:0;transition:width .2s}
+.actor-chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 14px;font-size:12px;color:var(--muted)}
+.actor-chip{padding:4px 8px;background:var(--surface-3);border-radius:7px;color:var(--ink);font-weight:600}
+.flow-body{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(280px,.88fr);gap:14px;align-items:start}
+.flow-steps{padding:15px;display:flex;flex-direction:column;gap:10px}
+.flow-step{position:relative;border:1px solid var(--line);background:var(--surface);border-radius:12px;padding:12px 13px;cursor:pointer;transition:border-color .15s,background .15s}
+.flow-step:hover{border-color:var(--brand)}
+.flow-step.active{border-color:var(--brand);background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand)}
+.flow-step.skipped{opacity:.48;background:var(--surface-2)}
+.flow-step-head{display:flex;align-items:flex-start;gap:10px}
+.flow-step-index{width:26px;height:26px;flex:none;border-radius:8px;display:grid;place-items:center;background:var(--surface-3);font-family:var(--mono);font-size:12px;font-weight:700}
+.flow-step.active .flow-step-index{background:var(--brand);color:#fff}
+.flow-step-title{font-weight:700;font-size:13.5px;line-height:1.4}
+.flow-step-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}
+.flow-step-text{margin:8px 0 0;color:var(--muted);font-size:12.5px}
+.step-connector{width:2px;height:10px;background:var(--line-strong);margin:-10px auto -10px;position:relative;z-index:2}
+.step-inspector{padding:17px;position:sticky;top:78px}
+.step-inspector h4{font-size:18px;margin:5px 0 9px;line-height:1.35}
+.detail-block{margin-top:11px;padding-top:10px;border-top:1px solid var(--line)}
+.detail-block b{display:block;font-size:11.5px;color:var(--brand-strong);margin-bottom:4px}
+.detail-block p{margin:0;font-size:12.5px;color:var(--ink)}
+.detail-block.guard b{color:var(--amber)}.detail-block.fail b{color:var(--red)}
+.state-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
+.state-chip{font-family:var(--mono);font-size:11px;padding:4px 8px;border-radius:7px;background:var(--surface-3)}
+.scheduler-modes{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.job-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.job-card{padding:16px}
+.job-card h4{margin:7px 0 4px;font-size:15px}
+.job-card p{margin:0 0 8px;color:var(--muted);font-size:12.5px}
+.job-facts{font-size:11.5px;background:var(--surface-2);border-radius:8px;padding:8px 9px;color:var(--ink)}
+.lease-demo{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.lease-log{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+.replica-box{border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:12px;text-align:center}
+.replica-box.won{background:var(--green-soft);border-color:var(--green)}
+.replica-box.blocked{background:var(--amber-soft)}
+.replica-box b{display:block;margin-bottom:4px}
+.delivery-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.pipe-lanes{display:flex;flex-direction:column;gap:10px}
+.pipe-lane{background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:11px 12px}
+.pipe-lane-title{font-weight:700;font-size:12.5px;margin-bottom:7px}
+.pipe-nodes{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
+.pipe-node{background:var(--surface);border:1px solid var(--line-strong);padding:5px 8px;border-radius:7px}
+.pipe-arrow{color:var(--subtle);font-family:var(--mono)}
+.seq-list{list-style:none;margin:0;padding:0;counter-reset:seq}
+.seq-list li{counter-increment:seq;position:relative;padding:0 0 13px 37px;margin-left:5px;border-left:1px solid var(--line-strong);font-size:12.5px}
+.seq-list li:last-child{padding-bottom:0;border-left-color:transparent}
+.seq-list li::before{content:counter(seq);position:absolute;left:-12px;top:0;width:23px;height:23px;border-radius:7px;background:var(--brand-soft);color:var(--brand-strong);font-family:var(--mono);font-size:11px;font-weight:800;display:grid;place-items:center}
+.seq-list li b{display:block;font-size:13px}
+.seq-list li span{color:var(--muted)}
+.sim-state-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:12px 0}
+.sim-proc{background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:10px;text-align:center;font-size:12px}
+.sim-proc b{display:block;margin-bottom:3px}
+.sim-proc.up{background:var(--green-soft);border-color:var(--green)}
+.sim-proc.degraded{background:var(--amber-soft);border-color:var(--amber)}
+.sim-proc.down{background:var(--red-soft);border-color:var(--red)}
+.sim-log{font-family:var(--mono);font-size:11px;background:#13201b;color:#cceee3;border-radius:10px;padding:11px 13px;min-height:125px;max-height:190px;overflow:auto;white-space:pre-wrap}
+.filter-bar{display:flex;gap:10px;align-items:center;margin-bottom:12px}
+.footer{margin-top:34px;padding-top:18px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;color:var(--subtle);font-size:12px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:1500px){
+  .topology-layout{grid-template-columns:1fr}
+}
+@media(max-width:1200px){
+  .scenario-bar{grid-template-columns:repeat(3,1fr)}
+  .insight-grid{grid-template-columns:repeat(2,1fr)}
+  .inspector-wide-grid{grid-template-columns:1fr}
+  .job-grid{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:920px){
+  .topology-svg{min-width:980px}
+  .inspector-wide-grid{grid-template-columns:1fr}
+  .topbar-inner{flex-wrap:wrap;padding:10px 16px;gap:8px}.main-nav{order:3;flex-basis:100%}
+  .shell{padding:18px 15px 44px}
+  .hero,.below-grid,.workflow-layout,.flow-body,.delivery-grid{grid-template-columns:1fr}
+  .flow-nav,.step-inspector{position:static;max-height:none}
+  .flow-nav{display:grid;grid-template-columns:repeat(2,1fr);gap:3px}
+  .flow-group-label{grid-column:1/-1}
+  .scheduler-modes{grid-template-columns:repeat(2,1fr)}
+  .lease-log{grid-template-columns:1fr}
+}
+@media(max-width:560px){
+  .insight-grid,.scenario-bar,.job-grid,.scheduler-modes,.flow-nav{grid-template-columns:1fr}
+  .snapshot-grid{grid-template-columns:repeat(3,1fr)}
+  .search-input{width:150px}
+  .condition-note{margin-left:0}
+  .sim-state-grid{grid-template-columns:repeat(2,1fr)}
+}
+@media print{
+  @page{size:A3 landscape;margin:10mm}
+  .topbar,.graph-toolbar,.playback-bar,.condition-bar,.filter-bar,.sim-controls{display:none!important}
+  body{background:#fff;color:#000;font-size:11px}
+  .shell{max-width:none;padding:0}
+  .tab-panel{display:block!important;page-break-after:always;margin-bottom:20px}
+  .card,.insight{box-shadow:none;break-inside:avoid}
+  .inspector,.flow-nav,.step-inspector{position:static;max-height:none}
+  .topology-layout{grid-template-columns:1fr}
+}
+</style>
+<style>
+.op .op-hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px 22px;margin-bottom:14px}
+.op .op-hero h3{font-size:20px;margin:4px 0 8px}
+.op .op-hero p{margin:0;color:var(--muted);max-width:900px}
+.op .op-presets{display:flex;flex-wrap:wrap;gap:8px}
+.op .op-model-grid{display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;align-items:start}
+.op .op-controls{padding:16px}
+.op .op-controls h3,.op .op-results h3{font-size:15px;margin:0 0 8px}
+.op .op-group-label{font-size:11px;font-weight:800;letter-spacing:.06em;color:var(--subtle);margin:12px 0 6px}
+.op .op-toggle-row{display:flex;align-items:flex-start;gap:10px;padding:9px 10px;border:1px solid var(--line);background:var(--surface-2);border-radius:10px;margin-bottom:7px;cursor:pointer}
+.op .op-toggle-row input{width:18px;height:18px;flex:none;margin:2px 0 0;accent-color:var(--brand)}
+.op .op-toggle-row b{display:block;font-size:12.5px}
+.op .op-toggle-row span{display:block;font-size:11px;color:var(--muted);line-height:1.45}
+.op .op-results{min-width:0}
+.op .op-metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+.op .op-metric{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:13px 14px}
+.op .op-metric-label{font-size:12px;color:var(--muted);font-weight:650}
+.op .op-metric-val{display:flex;align-items:baseline;gap:8px;margin:7px 0 5px;font-variant-numeric:tabular-nums}
+.op .op-before{color:var(--subtle);text-decoration:line-through;font-size:14px}
+.op .op-arrow{color:var(--subtle);font-size:12px}
+.op .op-metric-val strong{font-size:25px;line-height:1.1;color:var(--brand-strong)}
+.op .op-metric-sub{font-size:11px;color:var(--muted);line-height:1.45}
+.op .op-note{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+.op .op-roadmap{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.op .op-stage{background:var(--surface-2);border:1px solid var(--line);border-radius:11px;padding:12px 13px}
+.op .op-stage b{display:block;font-size:13px;margin-bottom:5px}
+.op .op-stage p{margin:0;font-size:12px;color:var(--muted)}
+.op .op-filter{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:11px}
+.op .op-item{background:var(--surface);border:1px solid var(--line);border-radius:12px;margin-bottom:9px;overflow:hidden}
+.op .op-item summary{cursor:pointer;padding:13px 15px;list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:9px}
+.op .op-item summary::-webkit-details-marker{display:none}
+.op .op-item summary::after{content:'展开';margin-left:auto;font-size:11px;color:var(--subtle)}
+.op .op-item details[open] summary::after{content:'收起'}
+.op .op-item summary b{font-size:14px}
+.op .op-item summary .op-id{font-family:var(--mono);font-size:11px;font-weight:800;color:var(--brand-strong);background:var(--brand-soft);padding:3px 7px;border-radius:6px}
+.op .op-detail{border-top:1px solid var(--line);padding:13px 15px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;font-size:12.5px}
+.op .op-detail h5{font-size:11.5px;margin:0 0 4px;color:var(--brand-strong)}
+.op .op-detail p{margin:0;color:var(--muted);font-size:12.5px}
+.measured-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;background:var(--brand-soft);padding:12px;border-radius:12px;margin:10px 0 12px}.measured-kpis .snapshot-metric{border-top-color:var(--line-strong)}.measured-kpis .snapshot-metric b{font-size:20px;color:var(--brand-strong)}.measured-kpis .snapshot-metric span{font-size:11px;color:var(--muted)}.measured-table-hint{display:none;font-size:11px;color:var(--subtle);margin:8px 0 4px}
+@media(max-width:640px){.measured-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.measured-table-hint{display:block}}
+.op .op-cmd{white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:11.5px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;color:var(--ink)}
+@media(max-width:1200px){.op .op-model-grid{grid-template-columns:1fr}.op .op-metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.op .op-roadmap{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:640px){.op .op-metric-grid,.op .op-roadmap,.op .op-detail{grid-template-columns:1fr}.section-head{flex-direction:column;align-items:flex-start;gap:8px}}
+.section-head,.graph-card,.flow-main{scroll-margin-top:118px}
+@media print{.op .op-filter,.op .op-presets,.op .op-controls{display:none!important}.op .op-model-grid{grid-template-columns:1fr}.op .op-item{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand"><div class="brand-mark">MH</div><span>Memory Hub 架构图谱</span></div>
+    <nav class="main-nav" role="tablist" aria-label="页面视图">
+      <button class="nav-btn active" role="tab" aria-selected="true" data-tab="topology">进程拓扑</button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="workflows">业务工作流</button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="scheduler">后台调度与租约</button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="optplan">优化方案</button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="delivery">构建发布与生命周期</button>
+      <button class="nav-btn" role="tab" aria-selected="false" data-tab="evidence">源码依据与口径</button>
+    </nav>
+    <div class="top-actions">
+      <button class="icon-btn" id="theme-btn" type="button" aria-label="切换明暗主题">深色</button>
+      <button class="icon-btn" id="print-btn" type="button">打印</button>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+  <section class="hero">
+    <div>
+      <div class="eyebrow">Memory Hub · Runtime Topology & Workflows</div>
+      <h1>进程拓扑与工作流全景</h1>
+      <p>从真实二进制入口、桌面端 Go 进程托管、Docker Compose 编排、Tokio 后台任务和业务服务实现还原。重点区分「独立操作系统进程」「进程内异步任务」「可选外部服务」与「人工审批步骤」。</p>
+      <div class="badges">
+        <span class="badge brand">源码基线 7938187862cb</span>
+        <span class="badge blue">Rust + Tokio + Axum</span>
+        <span class="badge purple">Go + WKWebView 桌面外壳</span>
+        <span class="badge amber">静态源码核查 · 非运行时抓包</span>
+      </div>
+    </div>
+    <aside class="snapshot-box" aria-label="当前源码口径">
+      <div class="eyebrow">Verified against source</div>
+      <h2>以代码与契约测试为准</h2>
+      <div class="snapshot-grid">
+        <div class="snapshot-metric"><b>54</b><span>静态 MCP 工具</span></div>
+        <div class="snapshot-metric"><b>28</b><span>SQL 迁移数</span></div>
+        <div class="snapshot-metric"><b>v7</b><span>备份负载格式</span></div>
+      </div>
+      <div class="snapshot-foot">branch: main · checked: 2026-12-26</div>
+    </aside>
+  </section>
+
+  <section class="insight-grid" aria-label="关键结论">
+    <article class="insight"><div class="insight-top"><span class="dot"></span>桌面 Lite 会启动两个 MCP 进程</div><p>一个监听 HTTP 供外部 Agent 使用；另一个以 <code>stdio</code> 作为桌面 UI 私有会话，仅在 <code>lite</code> 档位创建，使用 bootstrap 账户全 scope 与通配 ACL。</p></article>
+    <article class="insight"><div class="insight-top"><span class="dot blue"></span>MCP 不在请求热路径回调 Auth</div><p><code>auth-server</code> 签发 HS256 JWT 并写共享 PostgreSQL；<code>mcp-server</code> 用共享密钥、issuer、audience 离线验签。<code>depends_on: auth</code> 是启动顺序，不是逐请求 RPC。</p></article>
+    <article class="insight"><div class="insight-top"><span class="dot purple"></span>桌面默认没有常驻后台作业</div><p>桌面端只打包并拉起 <code>mcp-server</code> 与 <code>auth-server</code>，<code>HUB_EMBEDDED_WORKER</code> 默认 false，也不启动 <code>backup-worker</code>。定时备份/清扫需显式开启内嵌或手动触发。</p></article>
+    <article class="insight"><div class="insight-top"><span class="dot amber"></span>同一套作业库有两种宿主</div><p><code>EmbeddedJobs</code> 同时服务独立 <code>backup-worker</code> 与 MCP 内嵌模式，要求 PostgreSQL。周期模式用 <code>rate_limit_buckets</code> 窗口租约跨进程互斥；<code>--once</code> 不占租约。</p></article>
+  </section>
+
+  <section id="panel-topology" class="tab-panel active" role="tabpanel">
+    <div class="section-head">
+      <div><h2>运行形态与进程拓扑</h2><p>切换部署形态；点击节点或连线查看端口、协议、身份、生命周期与源码位置。</p></div>
+      <span class="badge brand">6 种运行形态</span>
+    </div>
+    <div class="scenario-bar" id="scenario-bar">
+      <button class="scenario-btn active" data-scenario="desktop-lite"><strong>桌面端 · Lite</strong><span>macOS 默认形态</span></button>
+      <button class="scenario-btn" data-scenario="desktop-prod"><strong>桌面端 · Production</strong><span>不建本地 stdio 桥</span></button>
+      <button class="scenario-btn" data-scenario="compose-full"><strong>容器 · Production Full</strong><span>4 个常驻容器</span></button>
+      <button class="scenario-btn" data-scenario="compose-lite"><strong>容器 · Personal Lite</strong><span>3 常驻 + 手动作业</span></button>
+      <button class="scenario-btn" data-scenario="embedded-custom"><strong>MCP 内嵌后台作业</strong><span>不另起常驻 worker</span></button>
+      <button class="scenario-btn" data-scenario="stdio-dev"><strong>纯 stdio / 开发存储</strong><span>单进程本地接入</span></button>
+    </div>
+    <div class="scenario-summary" id="scenario-summary"></div>
+    <div class="topology-layout">
+      <div class="card graph-card">
+        <div class="graph-toolbar">
+          <div class="toolbar-group">
+            <input class="search-input" id="node-search" type="search" placeholder="筛选节点：MCP、PG、stdio…" aria-label="筛选节点">
+            <select class="select-input" id="edge-filter" aria-label="按通信类型筛选">
+              <option value="all">全部连线</option>
+              <option value="http">HTTP / MCP / OAuth</option>
+              <option value="sql">PostgreSQL / SQLx</option>
+              <option value="stdio">stdio 管道</option>
+              <option value="control">进程托管 / 启动顺序</option>
+              <option value="external">外部模型服务</option>
+              <option value="internal">进程内调用</option>
+            </select>
+          </div>
+          <div class="toolbar-group">
+            <button class="small-btn" id="zoom-out" type="button">−</button>
+            <span class="badge" id="zoom-label">适应宽度</span>
+            <button class="small-btn" id="zoom-in" type="button">＋</button>
+            <button class="small-btn" id="graph-reset" type="button">重置</button>
+          </div>
+        </div>
+        <div id="graph-selection-bar"></div>
+        <div class="legend">
+          <span><i class="legend-line"></i>HTTP / OAuth</span>
+          <span><i class="legend-line sql"></i>SQLx / 存储</span>
+          <span><i class="legend-line stdio"></i>stdio JSON-RPC</span>
+          <span><i class="legend-line dash"></i>可选 / 进程内 / 托管</span>
+          <span>虚线紫框 = 进程内任务或组件（非独立 PID）</span>
+        </div>
+        <div class="svg-wrap" id="svg-wrap">
+          <div id="svg-stage"><svg id="topology-svg" class="topology-svg" viewBox="0 0 1080 640" role="img" aria-label="Memory Hub 进程拓扑图"></svg></div>
+        </div>
+      </div>
+      <aside class="card inspector" id="node-inspector" aria-live="polite"></aside>
+    </div>
+    <div class="below-grid">
+      <div class="card card-pad"><h3>启动与就绪顺序</h3><div class="startup-steps" id="startup-steps"></div></div>
+      <div class="card card-pad"><h3>进程内任务 / Goroutine（不占独立 PID）</h3><div class="task-grid" id="task-cards"></div></div>
+    </div>
+    <div class="card mt-16">
+      <div class="card-pad" style="padding-bottom:10px"><h3 style="margin-bottom:3px">部署形态进程矩阵</h3><p style="margin:0;color:var(--muted);font-size:12px">「1」表示默认常驻主进程；PostgreSQL 自身会派生后台子进程，表内按逻辑服务计 1。桌面宿主本身另计 1 个 GUI 主进程。</p></div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>形态</th><th>桌面宿主</th><th>PostgreSQL</th><th>MCP HTTP</th><th>MCP stdio</th><th>Auth Server</th><th>常驻 backup-worker</th><th>内嵌作业</th><th>本地桥身份</th></tr></thead>
+        <tbody>
+          <tr><td><b>桌面 Lite 默认</b></td><td class="yes">1</td><td class="yes">1（端口 5433）</td><td class="yes">1（:3000）</td><td class="yes">1（桌面私有）</td><td class="yes">1（:8080）</td><td class="no">无</td><td class="no">默认关闭</td><td>bootstrap 账户 · 全 scope · 通配 ACL</td></tr>
+          <tr><td><b>桌面 Production</b></td><td class="yes">1</td><td class="yes">1（默认 5433）</td><td class="yes">1</td><td class="no">0</td><td class="yes">1</td><td class="no">无</td><td class="no">默认关闭</td><td>无本地桥；HTTP 仍需 OAuth</td></tr>
+          <tr><td><b>Compose Production Full</b></td><td class="no">—</td><td class="yes">1 容器</td><td class="yes">1 容器</td><td class="no">0</td><td class="yes">1 容器</td><td class="yes">1 容器</td><td class="cond">可选，默认关</td><td>外部客户端走 HTTP + OAuth</td></tr>
+          <tr><td><b>Compose Personal Lite</b></td><td class="no">—</td><td class="yes">1 容器</td><td class="yes">1 容器</td><td class="cond">客户端可自行拉起</td><td class="yes">1 容器</td><td class="no">默认不启动（jobs profile）</td><td class="yes">默认开（HUB_EMBEDDED_WORKER=1）</td><td>若另起 stdio，由父进程环境决定</td></tr>
+          <tr><td><b>独立 stdio（HUB_SERVE_MODE=stdio）</b></td><td class="no">—</td><td class="cond">PG 或内存</td><td class="no">0</td><td class="yes">1</td><td class="cond">按部署需求</td><td class="no">0</td><td class="cond">显式开启才运行，且需 PG</td><td>设 HUB_STDIO_LOCAL_AGENT 且 lite 时全权限；未设置则 local_auth=None，tools/call 恒返回 AuthRequired</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+  </section>
+
+  <section id="panel-workflows" class="tab-panel" role="tabpanel">
+    <div class="section-head"><div><h2>核心业务工作流</h2><p>选择工作流并单步播放；切换下方运行条件，观察分支步骤被启用、跳过或改变结果。</p></div><span class="badge brand">11 条端到端链路</span></div>
+    <div class="condition-bar" aria-label="工作流模拟条件">
+      <label>嵌入提供方 <select class="select-input" id="cond-embed"><option value="off">off（显式关闭）</option><option value="http">http（真实外部嵌入）</option><option value="mock">mock（伪向量）</option></select></label>
+      <label>Chat 抽取器 <select class="select-input" id="cond-extractor"><option value="disabled">disabled（默认不装配）</option><option value="mock">mock（开发占位）</option><option value="llm">llm（外部模型）</option></select></label>
+      <label>整合候选模式 <select class="select-input" id="cond-consolidation"><option value="rules">rules（默认本地规则）</option><option value="hybrid">hybrid（向量辅助候选）</option></select></label>
+      <span class="condition-note">灰显步骤 = 在当前条件下不执行，但仍保留用于对照</span>
+    </div>
+    <div class="workflow-layout">
+      <aside class="card flow-nav" id="workflow-list" aria-label="工作流列表">
+        <div class="flow-group-label">接入与授权</div>
+        <button class="flow-nav-btn" data-flow="gate"><span>MCP 请求与权限闸门</span><small>10 步</small></button>
+        <button class="flow-nav-btn" data-flow="oauth"><span>OAuth 2.1 签发与离线验签</span><small>8 步</small></button>
+        <div class="flow-group-label">数据读写</div>
+        <button class="flow-nav-btn" data-flow="write"><span>记忆写入、修订与取代</span><small>8 步</small></button>
+        <button class="flow-nav-btn" data-flow="read"><span>混合检索与上下文注入</span><small>10 步</small></button>
+        <div class="flow-group-label">认知与治理</div>
+        <button class="flow-nav-btn" data-flow="chat"><span>Chat 认知抽取与提案审核</span><small>9 步</small></button>
+        <button class="flow-nav-btn" data-flow="working"><span>Working 任务与经验生命周期</span><small>8 步</small></button>
+        <button class="flow-nav-btn" data-flow="coding"><span>Coding 代码修订记录</span><small>6 步</small></button>
+        <button class="flow-nav-btn" data-flow="consolidate"><span>整合扫描与提案裁决</span><small>8 步</small></button>
+        <button class="flow-nav-btn" data-flow="dream"><span>Dreaming 回放与主题页</span><small>9 步</small></button>
+        <button class="flow-nav-btn" data-flow="eva"><span>Eva 引导与人工审批</span><small>8 步</small></button>
+        <div class="flow-group-label">运维保障</div>
+        <button class="flow-nav-btn" data-flow="backup"><span>v7 快照与三级恢复</span><small>10 步</small></button>
+      </aside>
+      <div class="flow-main">
+        <div class="card flow-head" id="flow-head"></div>
+        <div id="flow-condition-banner"></div>
+        <div class="playback-bar">
+          <div class="toolbar-group">
+            <button class="small-btn" id="flow-prev" type="button">上一步</button>
+            <button class="solid-btn" id="flow-play" type="button">播放流程</button>
+            <button class="small-btn" id="flow-next" type="button">下一步</button>
+            <button class="small-btn" id="flow-reset" type="button">回到起点</button>
+          </div>
+          <span class="badge brand" id="flow-progress-text">步骤 1 / 1</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="flow-progress-fill"></div></div>
+        <div class="card" style="margin-bottom:12px"><div class="actor-chain" id="actor-chain"></div></div>
+        <div class="flow-body">
+          <div class="card flow-steps" id="flow-steps"></div>
+          <aside class="card step-inspector" id="step-inspector" aria-live="polite"></aside>
+        </div>
+        <div class="card card-pad mt-16" id="flow-invariants"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-scheduler" class="tab-panel" role="tabpanel">
+    <div class="section-head"><div><h2>后台作业、调度与跨进程租约</h2><p><code>EmbeddedJobs</code> 是独立 worker 与内嵌 worker 的共享装配；两者都不支持内存存储。</p></div><span class="badge purple">30 秒 tick · Tokio 运行时</span></div>
+    <div class="scheduler-modes" id="scheduler-modes">
+      <button class="scenario-btn active" data-sched="prod-worker"><strong>Production 独立 worker</strong><span>常驻 backup-worker + 周期租约</span></button>
+      <button class="scenario-btn" data-sched="lite-embedded"><strong>Lite MCP 内嵌作业</strong><span>compose lite 默认 HUB_EMBEDDED_WORKER=1</span></button>
+      <button class="scenario-btn" data-sched="desktop-default"><strong>桌面端默认</strong><span>无常驻调度进程，无内嵌循环</span></button>
+      <button class="scenario-btn" data-sched="once-manual"><strong>手动 backup-worker --once</strong><span>跑一轮、输出 JSON、退出</span></button>
+    </div>
+    <div id="scheduler-banner"></div>
+    <div class="job-grid mt-16" id="job-grid"></div>
+    <div class="below-grid">
+      <div class="card card-pad">
+        <h3>跨进程租约：窗口内最多执行一次</h3>
+        <p style="color:var(--muted);font-size:12.5px;margin-top:0">租约复用 PostgreSQL 的 <code>rate_limit_buckets</code>，默认窗口 <code>HUB_JOB_LEASE_H=24</code> 小时。<code>with_lease_from</code> 为备份、整合、证据、Eva、Dreaming 作业挂上 <code>JobLease</code>。</p>
+        <div class="lease-demo">
+          <button class="solid-btn" id="lease-trigger" type="button">模拟 3 个副本同时触发 backup</button>
+          <button class="ghost-btn" id="lease-reset" type="button">推进窗口并重置</button>
+        </div>
+        <div class="lease-log" id="lease-boxes">
+          <div class="replica-box"><b>副本 A</b><span>等待触发</span></div>
+          <div class="replica-box"><b>副本 B</b><span>等待触发</span></div>
+          <div class="replica-box"><b>副本 C</b><span>等待触发</span></div>
+        </div>
+        <div class="callout" id="lease-result" style="margin-bottom:0">点击上方按钮观察同一租约窗口的竞争结果。注意：<code>--once</code> 路径不调用 <code>with_lease_from</code>。</div>
+      </div>
+      <div class="card card-pad">
+        <h3>周期循环的游标与失败语义</h3>
+        <ul class="clean-list">
+          <li><b>首轮立即到期：</b>各 <code>last_*</code> 游标初始化为 <code>now - 365 天</code>，Tokio <code>interval</code> 首 tick 立即可用，因此启动后会先做一轮到期判定；租约负责拦截重复执行。</li>
+          <li><b>租约跳过不推进游标：</b>定时备份与 Dreaming 在 <code>skipped_leased</code> 时保持原游标，下个 30 秒 tick 重试，避免窗口令牌微差导致隔天漏跑。</li>
+          <li><b>24h 扫描节奏：</b>整合扫描按本地间隔 <code>24h</code> 判断，不读 <code>BACKUP_CRON</code> 的 cron 字符串，只把默认 cron 当作相近节奏说明；Eva 周期维护跟随这个 24h 分支。</li>
+          <li><b>单作业失败不杀进程：</b>单轮错误写 error 日志，多数游标不推进并在下个 tick 重试；扫描若返回 Err，后续 Eva 调用仍可能因扫描游标未推进而随下 tick 再试。</li>
+          <li><b>内嵌任务退出语义：</b><code>spawn_embedded</code> 返回 <code>JoinHandle</code>，进程退出即终止；循环不可恢复错误只记日志，不让 API 服务陪葬。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-delivery" class="tab-panel" role="tabpanel">
+    <div class="section-head"><div><h2>构建、发布回滚与桌面生命周期</h2><p>区分代码托管双远端同步、CI 门禁、容器生产发布和 macOS 桌面分发四条链路。</p></div><span class="badge blue">GitHub · CNB · Docker · DMG</span></div>
+    <div class="delivery-grid">
+      <div class="card card-pad">
+        <h3>持续集成与仓库同步</h3>
+        <div class="pipe-lanes">
+          <div class="pipe-lane"><div class="pipe-lane-title">GitHub Actions（.github/workflows/ci.yml）</div><div class="pipe-nodes"><span class="pipe-node">quality：fmt / clippy / test / doc</span><span class="pipe-arrow">→</span><span class="pipe-node">build：release 三二进制 + jemalloc</span></div><div class="pipe-nodes" style="margin-top:6px"><span class="pipe-node">postgres：PG15 + pgvector · 顺序 SQL · 串行 ignored 测试</span><span class="pipe-arrow">∥</span><span class="pipe-node">supply-chain：cargo-deny / audit</span></div></div>
+          <div class="pipe-lane"><div class="pipe-lane-title">GitHub main → CNB main（scripts/push-cnb.sh）</div><div class="pipe-nodes"><span class="pipe-node">.cnb-worktree（cnb-main）</span><span class="pipe-arrow">→</span><span class="pipe-node">按 patch-id 找未同步提交</span><span class="pipe-arrow">→</span><span class="pipe-node">cherry-pick -n + CNB 身份提交</span><span class="pipe-arrow">→</span><span class="pipe-node">git diff --stat 比树</span><span class="pipe-arrow">→</span><span class="pipe-node">--push 才推远端</span></div><p style="margin:7px 0 0;color:var(--muted);font-size:12px">两端作者邮箱不同 → SHA 历史不相交；同步依据是改动内容与最终文件树，而不是提交 SHA。</p></div>
+          <div class="pipe-lane"><div class="pipe-lane-title">CNB 事件分流（.cnb.yml）</div><div class="pipe-nodes"><span class="pipe-node">PR：质量门禁，sandbox、无部署密钥</span></div><div class="pipe-nodes" style="margin-top:6px"><span class="pipe-node">main push：质量门禁 → 构建镜像 → 推送 digest → SSH 部署</span><span class="badge red">deploy-main 锁</span></div><div class="pipe-nodes" style="margin-top:6px"><span class="pipe-node">tag push：只构建定版镜像</span><span class="pipe-arrow">→</span><span class="pipe-node">Tag 页手动选 production（master）</span><span class="pipe-arrow">→</span><span class="pipe-node">取 digest 并部署</span></div></div>
+        </div>
+      </div>
+      <div class="card card-pad">
+        <h3>远端部署、探活与回滚（tx-cloud）</h3>
+        <ol class="seq-list">
+          <li><b>保存版本指针</b><span>远端 <code>~/memory-hub/current_release.env</code> 复制到 <code>previous_release.env</code>；写入新 <code>MEMORY_HUB_IMAGE</code>（镜像 digest）。</span></li>
+          <li><b>拉取并替换三服务</b><span><code>docker compose pull mcp-server auth-server backup-worker</code> 后执行 <code>docker compose up -d</code>。</span></li>
+          <li><b>双端 /readyz 探活</b><span>每 2 秒一次、最多 15 次，同时要求 <code>127.0.0.1:8080/readyz</code> 与 <code>3000/readyz</code> 返回 200。两端就绪探针都真 ping 数据库；MCP 的 semantic.ready 是配置能力声明，不代替存储探活。</span></li>
+          <li><b>失败自动回滚</b><span>30 秒内未通过则恢复 <code>previous_release.env</code>，重新 pull/up；脚本仍以退出码 1 报告本次发布失败。</span></li>
+          <li><b>手动回滚保持幂等</b><span>「回滚上一版本」按钮把 previous 复制到 current（不改 previous），再次探活；回滚后仍失败则退出 1 并留待人工排查。</span></li>
+        </ol>
+        <div class="callout warn"><strong>启动期迁移顺序：</strong>Compose Full 中 PostgreSQL healthy → <code>auth-server</code> healthy → <code>mcp-server</code> 启动（worker 只等 PG healthy）。存储层迁移本身也有 <code>pg_advisory_xact_lock</code> 串行保护。</div>
+      </div>
+      <div class="card card-pad">
+        <h3>桌面端 release 构建与自动更新</h3>
+        <ol class="seq-list">
+          <li><b>前端与 Rust sidecar</b><span><code>desktop/scripts/build-release.sh</code> 构建 Web 前端，以 release profile 构建 <code>mcp-server</code> 与 <code>auth-server</code>（Cargo 产物归一到仓库根 <code>target/</code>）。</span></li>
+          <li><b>拷贝资源并打原生壳</b><span>两个二进制复制到 <code>resources/darwin-arm64/bin/</code>，调用 <code>mygo build -platform darwin/arm64</code>。首发仅 macOS Apple Silicon。</span></li>
+          <li><b>DMG 与输出位置</b><span>默认输出到用户 Application Support 下的 Memory Hub build 目录；<code>hdiutil</code> 生成 DMG。可用 <code>MYGO_SKIP_DMG=1</code> 跳过映像。</span></li>
+          <li><b>签名更新</b><span>mygo Updater 使用 Ed25519 签名档案并从 GitHub Releases 拉取；<code>InstallUpdate</code> 安装后调用 <code>mygo.App.Relaunch()</code>。正式分发的 Developer ID / 公证按项目验收文档执行。</span></li>
+        </ol>
+      </div>
+      <div class="card card-pad">
+        <h3>桌面进程状态机模拟（Sidecar 监督器）</h3>
+        <p style="color:var(--muted);font-size:12.5px;margin-top:0">监督器只包装 HTTP MCP 与 Auth 两个 <code>Sidecar</code>；PostgreSQL 由 <code>pg_ctl</code> 管理，本地 stdio 会话由 <code>mcpclient.Session</code> 直接持有。</p>
+        <div class="sim-state-grid" id="sim-procs">
+          <div class="sim-proc" data-p="pg"><b>PostgreSQL</b><span>down</span></div>
+          <div class="sim-proc" data-p="mcp"><b>MCP HTTP</b><span>down</span></div>
+          <div class="sim-proc" data-p="auth"><b>Auth Server</b><span>down</span></div>
+          <div class="sim-proc" data-p="stdio"><b>MCP stdio</b><span>down</span></div>
+        </div>
+        <div class="sim-controls toolbar-group" style="margin-bottom:10px">
+          <button class="solid-btn" data-sim="start" type="button">启动栈（Lite）</button>
+          <button class="small-btn" data-sim="probe" type="button">一次健康探针失败</button>
+          <button class="small-btn" data-sim="crash" type="button">MCP 意外退出</button>
+          <button class="small-btn" data-sim="stop" type="button">停止栈</button>
+          <button class="small-btn" data-sim="reset" type="button">重置监督计数</button>
+        </div>
+        <div class="sim-log" id="sim-log">监督器待命。要点：探针失败会把 healthy=false，但进程未退出时不重启；子进程意外退出才进入间隔 2s、上限 3 次的自动重启。restarts 在同一 Sidecar 实例内累计，恢复健康不会清零。</div>
+      </div>
+    </div>
+    <div class="card card-pad mt-16">
+      <h3>桌面端精确启停顺序（desktop/hub.go）</h3>
+      <div class="below-grid" style="margin-top:8px">
+        <div><div class="badge brand" style="margin-bottom:9px">Start()</div><ol class="seq-list">
+          <li><b>检测并初始化 PG</b><span>要求 Homebrew <code>postgresql@15</code> 与匹配的 pgvector；默认端口 5433，<code>initdb</code>、<code>pg_ctl start</code>、角色/库/extension bootstrap。</span></li>
+          <li><b>先启动 HTTP MCP 并等健康</b><span><code>HUB_SERVE_MODE=http</code>，最多等待 60 秒 <code>/healthz</code>。它在连接 PG 时先跑迁移。</span></li>
+          <li><b>再启动 Auth 并等健康</b><span>避免两个 sidecar 同时做初始迁移；两者共享 DSN、HUB_TOKEN_SECRET、issuer 与 resource URI。</span></li>
+          <li><b>Lite 才建立私有 stdio 会话</b><span>拉起第二个 <code>mcp-server</code>（<code>HUB_STDIO_LOCAL_AGENT=desktop</code>），initialize 后立即 <code>eva_bootstrap</code>，后台按 TTL 续期。Production 跳过此步。</span></li>
+        </ol></div>
+        <div><div class="badge purple" style="margin-bottom:9px">Stop()（逆依赖回收）</div><ol class="seq-list">
+          <li><b>停止引导续期与 stdio 子进程</b><span>关闭 stop channel；关闭 stdin 管道，stdio MCP 读到 EOF 后退出主循环并回收。</span></li>
+          <li><b>先停 Auth</b><span><code>SIGTERM</code>，最多等 5 秒；超时发送 SIGKILL 并等待回收。</span></li>
+          <li><b>再停 HTTP MCP</b><span>同样的 SIGTERM → 5s → SIGKILL 策略；日志环形缓冲保留最近 1000 行。</span></li>
+          <li><b>最后停 PostgreSQL</b><span><code>pg_ctl stop -m fast -w -t 30</code>。Restart = Stop() 完成后再次 Start()。</span></li>
+        </ol></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-evidence" class="tab-panel" role="tabpanel">
+    <div class="section-head"><div><h2>源码依据、核查结果与文档口径差异</h2><p>本文件优先引用源码中的分支、常量和测试，而不是历史升级报告或方案稿。</p></div><span class="badge brand">契约测试与 Go 测试已通过</span></div>
+    <div class="insight-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <article class="insight"><div class="insight-top"><span class="dot"></span>MCP 契约测试：4 / 4 通过</div><p><code>cargo test -p mcp --test tool_schema_contract</code> 验证 schema 枚举、黄金快照、工具契约以及 README 工具表完全一致。黄金快照为 <b>54</b> 个静态工具。</p></article>
+      <article class="insight"><div class="insight-top"><span class="dot blue"></span>桌面端测试：全部通过</div><p><code>cd desktop && go test ./...</code> 全部通过，覆盖主包、authz、mcpclient、pg、sidecar；验证的是托管逻辑，不等同于本机已启动真实集群。</p></article>
+      <article class="insight"><div class="insight-top"><span class="dot purple"></span>迁移文件与注册表一致：28</div><p><code>crates/store/migrations/*.sql</code> 共 28 个，<code>PostgresHubStore::MIGRATIONS</code> 中 <code>include_str!</code> 同样登记 28 个。未启动容器或连接外部生产环境。</p></article>
+    </div>
+    <div class="card mt-16">
+      <div class="card-pad" style="padding-bottom:8px"><h3>文档旧口径 vs 当前代码</h3></div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>主题</th><th>部分文档写法</th><th>当前源码 / 契约事实</th><th>阅读影响</th></tr></thead>
+        <tbody>
+          <tr><td><b>MCP 工具数</b></td><td>DEPLOYMENT_MODES 写 38；EVA 方案稿写 53；docs/README 当前口径写 54</td><td><b>54 个静态契约工具</b>，契约测试通过；认证会话的 <code>tools/list</code> 还会附加该账户/会话可见的动态工具，属于私有清单</td><td>看接口契约以 <code>schema.rs</code> 与黄金快照为准，不以部署模式旧表格为准</td></tr>
+          <tr><td><b>备份格式版本</b></td><td>部分部署文档与旧速查快照写 v6（docs/README 速查本轮已同步为 v7）</td><td><code>BACKUP_PAYLOAD_VERSION = 7</code>，校验器支持 v1–v7 按声明版本单次核验。v7 = v6 实体 + <code>eva_governance</code> 段</td><td>手工全量 <code>namespace="*"</code> 才携带非空账户 Eva 治理资产；单命名空间与周期 system_snapshot 的治理段为空</td></tr>
+          <tr><td><b>MCP 调用 Auth 方式</b></td><td>存在 <code>/oauth/introspect</code> 路由，容易理解为 MCP 每次回调</td><td>MCP 装配的是 <code>BearerIntrospector</code>：本地 <code>AccessTokenManager.verify</code> + <code>TokenValidator.validate_claims</code></td><td>Auth 重启后已签发且未过期的 JWT 仍可离线验签；但其授权码与刷新令牌族在内存，重启会丢失</td></tr>
+          <tr><td><b>生产默认嵌入</b></td><td>生产文档示例建议 HUB_EMBED_PROVIDER=http；Lite 示例为 off</td><td><code>AppConfig::default</code> 的 embed_provider 是 <b>mock</b>；Lite defaults 覆盖为 <b>off</b>。mock 的 <code>is_enabled=true</code>、<code>provides_semantic_signal=false</code></td><td><code>/readyz</code> 的 semantic.ready 只认配置 provider==http；off 才完全不产生/查询向量</td></tr>
+          <tr><td><b>恢复 replace 安全备份</b></td><td>「replace 前自动创建安全备份」容易被理解为 MCP 立即执行</td><td>MCP 调用 replace 只入人工审批队列，控制台 CAS 认领批准后才进入 <code>restore_inner</code>。内层先从快照资产展开受影响的具体命名空间列表并逐个调用 <code>create_safety_backup</code>，再在一次事务内替换</td><td>正常通配恢复会展开为逐个具体命名空间建安全备份（报告用 <code>safety_backup_ids</code> 汇总）；helper 内的 <code>"*"</code> 跳过保护不会在这条循环中被触发</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <div class="card card-pad mt-16">
+      <h3>主要源码索引（点击上方拓扑节点也会显示对应位置）</h3>
+      <div class="filter-bar"><input class="search-input" id="source-search" type="search" placeholder="搜索文件、模块或主题…" aria-label="搜索源码索引" style="width:300px"><span class="badge" id="source-count">24 项</span></div>
+      <div class="table-wrap"><table class="data-table" id="source-table">
+        <thead><tr><th>范围</th><th>文件与位置</th><th>本页核实的事实</th></tr></thead>
+        <tbody>
+          <tr><td>二进制入口</td><td><code>crates/bins/mcp-server/src/main.rs:28-559</code></td><td>装配 store / embed / retriever / services / Eva / introspector；embedded worker 条件分支；http 与 stdio 入口；BearerIntrospector</td></tr>
+          <tr><td>二进制入口</td><td><code>crates/bins/auth-server/src/main.rs:38-211</code></td><td>共享存储、迁移、bootstrap 账户、AccountService、OAuth Server、8080 监听与 PG 失败回退开关</td></tr>
+          <tr><td>二进制入口</td><td><code>crates/bins/backup-worker/src/main.rs:37-130</code></td><td>Periodic / Once / Help；lite 常驻 exit(2)；PG 强约束；--once 不加租约；周期模式挂 JobLease</td></tr>
+          <tr><td>后台作业</td><td><code>crates/worker/src/embedded.rs:48-408</code></td><td>作业装配、向量整合条件、--once 六段顺序、30s 循环、初始 365 天前游标、租约跳过与错误处理</td></tr>
+          <tr><td>后台作业</td><td><code>crates/worker/src/backup_job.rs:55-133</code> · <code>dream_job.rs:50-65</code></td><td>周期快照逐注册命名空间 system_snapshot、保留策略；DreamJob 调 run_all(false) 并报告提案数</td></tr>
+          <tr><td>传输层</td><td><code>crates/mcp/src/transport/http.rs:10-245</code> · <code>sse.rs:80-170</code></td><td>/mcp POST、/healthz、/readyz、/capabilities、30s 超时与请求体上限；旧 SSE /sse + /messages 在超时层之外；Origin/Bearer/限流/batch 32</td></tr>
+          <tr><td>协议闸门</td><td><code>crates/mcp/src/transport/dispatch.rs:13-380</code> · <code>stdio.rs:7-42</code></td><td>JSON-RPC 方法、工具 scope、Eva Bootstrap Gate、拦截器、动态 tmp 工具、会话键；stdio 本地全权限仅限 lite</td></tr>
+          <tr><td>认证授权</td><td><code>crates/auth-web/src/oauth_flow.rs:1-615</code> · <code>routes/mod.rs:80-155</code> · <code>authz/src/validator.rs:1-110</code></td><td>DCR 归属注入、PKCE、client_credentials、刷新轮换、内存 auth_codes / families、离线验签 iss/aud/exp/account 与通配丢弃</td></tr>
+          <tr><td>记忆写入</td><td><code>crates/mem-core/src/memory_service.rs:225-592</code></td><td>写入闸门 log/enforce/off、命名空间 owner 注册与 ACL、key upsert 乐观锁、supersedes 与 AC-05、嵌入失败 NULL、缓存失效</td></tr>
+          <tr><td>检索链路</td><td><code>crates/retrieval/src/hybrid/mod.rs:505-689</code> · <code>memory_service.rs:730-789</code></td><td>空查询列表、500ms 软超时、查询嵌入、FTS/向量并行、超时列表兜底、阈值在 MMR 前、4×top_k 池、默认 L0/L1 过滤、访问异步写回</td></tr>
+          <tr><td>认知抽取</td><td><code>crates/mem-core/src/chat_cognitive_service.rs:253-607</code></td><td>可选 transcript 缓冲、证据先落库脱敏与哈希幂等、抽取、置信度 0.5、Manual/阈值自动模式、受保护 provenance、裁决 CAS</td></tr>
+          <tr><td>Dreaming</td><td><code>crates/mem-core/src/dreaming_service.rs:83-315</code></td><td>dry_run 零写零模型、游标、会话哈希跳过、失败不推进游标、提案去重、主题页重建与上下文缓存失效</td></tr>
+          <tr><td>经验资产</td><td><code>crates/mem-core/src/working_memory_service.rs:198-400</code> · <code>coding_memory_service.rs:105-144</code></td><td>提炼恒为 candidate、verify 来源门槛、reject/deprecate/restore 与版本快照；代码 diff SHA-256 幂等</td></tr>
+          <tr><td>整合</td><td><code>crates/consolidation/src/service.rs:100-188</code> · <code>engine.rs:426-588</code> · <code>policy.rs:30-110</code></td><td>命名空间扫描互斥锁、扫描上限与 truncated、规则/混合候选、关系类型决定自动合并资格、open 提案查重与裁决</td></tr>
+          <tr><td>备份恢复</td><td><code>crates/mem-core/src/backup_service.rs:34-40, 1141-1300, 1672-1840</code> · <code>mcp/src/tools/backup.rs:40-75</code></td><td>v7 载荷与 SHA-256、admin scope、目标写权限、dry_run/merge/replace、MCP replace 排队、控制台执行后批准、补偿账本</td></tr>
+          <tr><td>桌面托管</td><td><code>desktop/hub.go:250-420, 740-790, 1024-1130</code> · <code>desktop/internal/sidecar/sidecar.go:35-330</code></td><td>Lite 才启动 stdio 会话、Eva 引导续期、启停顺序、env 继承、健康监督、单实例累计最多 3 次自动重启（restarts 不因恢复成功清零）</td></tr>
+          <tr><td>桌面 PG</td><td><code>desktop/internal/pg/pg.go:180-318</code> · <code>desktop/internal/config/config.go:35-65</code></td><td>默认端口 5433、initdb/pg_ctl/psql、uuid-ossp 与 vector 预建、角色 CREATEROLE、回环监听</td></tr>
+          <tr><td>桌面 stdio</td><td><code>desktop/internal/mcpclient/session.go:37-120</code></td><td>exec.Command 建立 stdin/stdout/stderr 管道，按行收发 JSON-RPC，关闭 stdin 终止子进程</td></tr>
+          <tr><td>容器编排</td><td><code>docker-compose.yml:14-145</code> · <code>docker-compose.lite.yml:1-130</code> · <code>Dockerfile</code></td><td>镜像、entrypoint、环境变量、端口、健康检查、depends_on、pgdata 卷与首次 SQL 初始化、Lite jobs profile</td></tr>
+          <tr><td>CI/CD</td><td><code>.github/workflows/ci.yml</code> · <code>.cnb.yml</code> · <code>.cnb/tag_deploy.yml</code></td><td>GitHub 四 job 依赖关系、CNB PR 沙箱、main 发布锁、tag 镜像与手动部署权限</td></tr>
+          <tr><td>部署脚本</td><td><code>scripts/ci/deploy-production.sh</code> · <code>rollback-production.sh</code> · <code>scripts/push-cnb.sh</code></td><td>SSH 切镜像、双 readyz 30s 探活、自动/手动回滚、GitHub→CNB 重放与文件树一致性检查</td></tr>
+          <tr><td>配置默认</td><td><code>crates/common/src/config.rs:350-465</code> · <code>crates/embed/src/lib.rs:30-195</code></td><td>profile 默认值优先级、50 RPS、256KB、30s 超时、默认检索阈值 0.65、作业租约 24h、write gate log、Eva bootstrap TTL 1800s、embed 三态</td></tr>
+          <tr><td>上下文缓存</td><td><code>crates/mem-core/src/context_service.rs:49-110</code></td><td>memory_context_get 权限与 token 预算、缓存键（内部命名空间+agent+budget）、refresh 跳过、写失败不阻塞</td></tr>
+          <tr><td>桌面构建</td><td><code>desktop/scripts/build-release.sh</code> · <code>desktop/README.md</code></td><td>release 构建顺序、产物目录、darwin/arm64 sidecar 拷贝、mygo 打包与 Ed25519 更新签名</td></tr>
+          <tr><td>契约快照</td><td><code>crates/mcp/tests/data/tool_schemas.golden.json</code> · <code>tool_schema_contract.rs</code></td><td>54 个静态工具定义、scope 映射与 README 表格一致性门禁</td></tr>
+        </tbody>
+      </table></div>
+    </div>
+    <div class="callout info mt-16"><strong>边界声明：</strong>本页描述仓库在提交 <code>7938187862cb</code> 上的设计态与代码路径。没有启动 Docker 容器、真实 PostgreSQL 集群、外部嵌入服务或 LLM 端点，也没有修改业务源码。图上的外部模型节点表示配置允许时的通信边界；虚线/「可选」标记不代表默认已连通。</div>
+  </section>
+
+<section id="panel-optplan" class="tab-panel op" role="tabpanel">
+  <div class="section-head"><div><h2>进程与工作流减负优化方案</h2><p>核心原则：先删纯重复劳动，再收敛运行时进程；权限、撤权即时性、证据链与恢复审批原样保留。</p></div><span class="badge brand">P0 已实施并实测通过 · P1 仍为方案</span></div>
+
+  <div class="op-hero">
+    <div>
+      <div class="eyebrow">Feasibility · Recommended Path</div>
+      <h3>可行：P0 六项纯减耗先行，P1 按实测结果做结构收敛</h3>
+      <p>收益最高的改动集中在迁移账本稳态检查、写事务单语句 CTE、上下文缓存读清理、FTS 与嵌入并行、桌面 psql 单次会话和多副本租约冷却。桌面双 MCP 合并能减少一个完整 Rust 运行时，但必须先隔离会话键与临时工具空间。</p>
+      <div class="badges"><span class="badge brand">P0：约 8–10 人日 · 零 schema 改动</span><span class="badge purple">P1：约 12–17 人日 · 灰度可回退</span><span class="badge amber">SQL 往返为静态计算口径</span><a class="badge blue" href="./PROCESS_WORKFLOW_OPTIMIZATION_PLAN.md" target="_blank" rel="noopener">打开 Markdown 方案全文 ↗</a></div>
+    </div>
+    <div class="op-presets" aria-label="收益模型预设">
+      <button class="small-btn active" data-ompreset="p0" type="button">仅 P0（推荐首轮）</button>
+      <button class="small-btn" data-ompreset="all" type="button">P0 + P1 全量</button>
+      <button class="small-btn" data-ompreset="none" type="button">全部关闭（基线）</button>
+    </div>
+  </div>
+
+  <div class="op-model-grid" id="optplan-model">
+    <div class="card op-controls">
+      <h3>调整优化组合</h3>
+      <div class="op-group-label">P0 · 纯减耗（不改契约 / schema）</div>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-mig" checked><div><b>O1 · 迁移账本快路径与连接初始化</b><span>稳态账本 145 次 SQL → 1 次 SELECT；复用池探测 pgvector</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-cte" checked><div><b>O2 · insert / revise 单语句 CTE</b><span>显式 BEGIN/INSERT/COMMIT 4 次往返 → 单条原子 SQL</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-cache" checked><div><b>O3 · 缓存命中去掉每次 DELETE</b><span>保留 ACL 查询，去掉每次全表 DELETE</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-search" checked><div><b>O4 · FTS 与嵌入→向量分支并发</b><span>共用绝对截止时间，但 FTS 不再空等嵌入</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-pg" checked><div><b>O5 · 桌面 psql 单会话与池预算</b><span>4–5 个 psql 子进程 → 1；口令改走 stdin；池示例 8/4/4</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-lease" checked><div><b>O6 · 租约跳过冷却 15 分钟</b><span>防止落选副本在 24h 窗口内每 30s 轮询租约</span></div></label>
+      <div class="op-group-label">P1 · 结构收敛（独立灰度与验收）</div>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-acl"><div><b>N1 · 写权限快路径与原子慢路径</b><span>已授权 can_write 命中即返回，前置 3 次 SQL → 1 次只读</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-sched"><div><b>N2 · 租约节奏与证据批删对齐</b><span>过期清扫补租约；证据租约窗口对齐间隔并批量 DELETE</span></div></label>
+      <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-dual"><div><b>N3+N4 · 桌面单 MCP 双通道（dual）</b><span>前置：会话键加通道与 agent；Go 复用 Sidecar 管道</span></div></label>
+      <div class="op-note">保留 <code>auth-server</code> 独立进程。双通道合并后的连接池模型采用共享 MCP 池上限 10（示例），Auth 池随 O5 预算或默认 10。</div>
+    </div>
+
+    <div class="op-results" aria-live="polite">
+      <div class="card" style="padding:14px 16px"><h3>模型输出（静态公式 · 不代表已测得毫秒/MB）</h3><div class="op-metric-grid">
+        <div class="op-metric"><div class="op-metric-label">桌面启动迁移账本 SQL 合计</div><div class="op-metric-val"><span class="op-before">435</span><span class="op-arrow">→</span><strong id="ov-mig">3</strong></div><div class="op-metric-sub" id="ov-mig-sub">3 个 store 实例 · 0 个事务 / 0 次咨询锁</div></div>
+        <div class="op-metric"><div class="op-metric-label">memory_put 同 key 修订 SQL</div><div class="op-metric-val"><span class="op-before">9</span><span class="op-arrow">→</span><strong id="ov-put">6</strong></div><div class="op-metric-sub" id="ov-put-sub">无 key 新建：8 → 5</div></div>
+        <div class="op-metric"><div class="op-metric-label">memory_context_get 命中 SQL</div><div class="op-metric-val"><span class="op-before">3</span><span class="op-arrow">→</span><strong id="ov-cache">2</strong></div><div class="op-metric-sub" id="ov-cache-sub">SQL 过滤过期 + 后台低频清理</div></div>
+        <div class="op-metric"><div class="op-metric-label">桌面 Lite 顶层进程数</div><div class="op-metric-val"><span class="op-before">5</span><span class="op-arrow">→</span><strong id="ov-proc">5</strong></div><div class="op-metric-sub" id="ov-proc-sub">含 GUI 宿主 · MCP 进程 2 个</div></div>
+        <div class="op-metric"><div class="op-metric-label">Rust 池配置上限合计（示例）</div><div class="op-metric-val"><span class="op-before">30</span><span class="op-arrow">→</span><strong id="ov-pool">16</strong></div><div class="op-metric-sub" id="ov-pool-sub">8 + 4 + 4 · min_connections=0</div></div>
+        <div class="op-metric"><div class="op-metric-label">落选副本备份租约 SQL/天</div><div class="op-metric-val"><span class="op-before">2880</span><span class="op-arrow">→</span><strong id="ov-lease">96</strong></div><div class="op-metric-sub" id="ov-lease-sub">最坏路径：15 分钟冷却</div></div>
+      </div><div class="callout ok" id="om-search-banner" style="margin-bottom:0">检索效果：FTS 从 t=0 起跑并独立受 500ms 软超时保护；向量分支仍保留完整 500ms 窗口。嵌入超时不再作废已完成的 FTS 结果。</div></div>
+    </div>
+  </div>
+
+  <div class="card card-pad mt-16" id="p0-measured-results">
+    <h3>P0 实测前后对比（最终代码 · 隔离 PostgreSQL 15.20 + pg_stat_statements · 前后二进制交错 A/B）</h3>
+    <p style="color:var(--muted);font-size:12.5px;margin-top:0">上方开关模型为实施前静态估算器；下表为吸收独立审查建议后的最终代码实测结果。测试在独立临时 PG 实例与全新测试库上进行，未触碰本机 5432 实例。</p>
+    <div class="measured-kpis">
+      <div class="snapshot-metric"><b>126 → 6</b><span>冷 connect SQL（−95.24%）</span></div>
+      <div class="snapshot-metric"><b>4 → 1</b><span>桌面 psql（p50 −70.29%）</span></div>
+      <div class="snapshot-metric"><b>0% → 100%</b><span>嵌入超时时 FTS 命中率</span></div>
+      <div class="snapshot-metric"><b>20167 → 679</b><span>7 天租约 SQL（−96.63%）</span></div>
+    </div>
+    <div class="measured-table-hint">窄屏可左右滑动表格查看「优化后」与「变化」列</div>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>实测指标</th><th>优化前</th><th>优化后</th><th>变化</th></tr></thead>
+      <tbody><tr><td>冷 connect p50 / p95</td><td>20.861 / 22.941 ms</td><td><b>11.625 / 12.739 ms</b></td><td>−44.27% / −44.47%</td></tr><tr><td>insert_initial SQL/次 · p50</td><td>4.02 次 · 0.293 ms</td><td><b>1.02 次 · 0.196 ms</b></td><td>p50 −33.07%</td></tr><tr><td>revise SQL/次 · p50</td><td>4 次 · 0.231 ms</td><td><b>1 次 · 0.174 ms</b></td><td>p50 −24.91%</td></tr><tr><td>put 无 key 新建 SQL/次 · p50</td><td>8 次 · 0.407 ms</td><td><b>5 次 · 0.346 ms</b></td><td>SQL −37.50% · p50 −15.08%</td></tr><tr><td>put 同 key upsert SQL/次 · p50</td><td>9 次 · 0.529 ms</td><td><b>6 次 · 0.477 ms</b></td><td>SQL −33.33% · p50 −9.74%</td></tr><tr><td>开启 ACL 缓存命中 SQL/次 · p50</td><td>3 次（1 DELETE）· 0.299 ms</td><td><b>2 次（0 DELETE）· 0.229 ms</b></td><td>300 次命中 DELETE 300→0 · p50 −23.29%</td></tr><tr><td>桌面重复 Bootstrap p50 / p95</td><td>67.129 / 70.114 ms</td><td><b>19.947 / 21.954 ms</b></td><td>−70.29% / −68.69% · 密码入 argv 15→0</td></tr><tr><td>慢嵌入 180ms 重 FTS p50 / p95</td><td>217.969 / 225.347 ms</td><td><b>191.209 / 192.642 ms</b></td><td>−12.28% / −14.51%</td></tr><tr><td>嵌入超时 550ms 目标命中率</td><td>0%（无关兜底列表）</td><td><b>100%（FTS 目标）</b></td><td>延迟 506.882→503.965ms（等向量超时，未砍预算）</td></tr><tr><td>正常嵌入 10ms（每轮 100 次）p50 / p95</td><td>16.691 / 17.736 ms</td><td><b>16.650 / 17.501 ms</b></td><td>−0.25% / −1.32%，命中率均 100%</td></tr><tr><td>7 天模拟租约 SQL · 备份数</td><td>20,167 · 7 次</td><td><b>679 · 7 次</b></td><td>−96.63% · 最大间隔均 24.0h</td></tr></tbody>
+    </table></div>
+    <p style="color:var(--muted);font-size:12px;margin:10px 0 0">测试门禁：cargo test --workspace 695 通过 0 失败；CI 原 PG 命令 21 通过 0 失败；契约快照 4/4、env 清单 2/2、eval_bench、consolidation_eval、Go vet+全量测试全部通过。独立代码审查 PASS 且三条非阻塞建议已吸收。另完成桌面 8/4/4 池预算混合并发压测（HTTP MCP+stdio+Auth 同库并发，1,504 请求/侧累计 0 错误、最大延迟均 <33ms，池上限合计 30→16）。完整方法见方案文档第 11 节。</p>
+  </div>
+
+  <div class="card card-pad mt-16">
+    <h3>为什么这些改动“损耗不大”：不碰的防线</h3>
+    <div class="badges" style="margin:8px 0 0"><span class="badge brand">离线 HS256 验签不改回 HTTP 内省</span><span class="badge brand">不缓存授权 allow 结果 · 撤权立即生效</span><span class="badge brand">Eva 引导 TTL 与章程复核保留</span><span class="badge brand">证据先脱敏落库再调模型</span><span class="badge brand">乐观锁与版本历史保留</span><span class="badge brand">备份仍为 v7 + SHA-256</span><span class="badge brand">replace 仍须控制台人工确认</span></div>
+  </div>
+
+  <div class="card card-pad mt-16">
+    <h3>执行顺序与合并冲突约束</h3>
+    <div class="op-roadmap">
+      <div class="op-stage"><b>阶段 0 · 同机基线</b><p>真实 PG 记录启动 SQL 与就绪耗时；macOS phys_footprint / Linux PSS；put/search p50/p95。内存探针只作辅助对比。</p></div>
+      <div class="op-stage"><b>阶段 1A · 可并行 PR</b><p>O4（retrieval）、O3（context cache）、O5（desktop Go）、O6（worker）涉及文件互不重叠，可各自独立测试合并。</p></div>
+      <div class="op-stage"><b>阶段 1B · 串行存储 PR</b><p>O1 与 O2 都涉及 store/postgres 邻近函数，按 O1 → O2 顺序合并，避免冲突。每项 revert 即可回滚。</p></div>
+      <div class="op-stage"><b>阶段 2 · P1 灰度</b><p>N1 权限快路径 → N2 租约对齐 → N3 Rust dual → N4 Go 管道重绑。dualMcp 首轮默认关，关闭并 Restart 即回旧形态。</p></div>
+    </div>
+  </div>
+
+  <div class="mt-20">
+    <div class="section-head"><div><h2 style="font-size:20px">逐项方案卡片</h2><p>点击卡片展开机制、损耗与测试门禁；筛选不影响上方模型开关。</p></div></div>
+    <div class="op-filter" aria-label="方案优先级筛选">
+      <button class="small-btn active" data-opf="all" type="button">全部（13）</button>
+      <button class="small-btn" data-opf="p0" type="button">P0 纯减耗（6）</button>
+      <button class="small-btn" data-opf="p1" type="button">P1 结构收敛（3）</button>
+      <button class="small-btn" data-opf="defer" type="button">P2 / 暂缓（4）</button>
+    </div>
+    <div id="op-items">
+      <article class="op-item" data-opcat="p0"><details open><summary><span class="op-id">O1</span><b>迁移账本稳态快路径 + 连接初始化收敛</b><span class="badge brand">145 → 1 SQL</span><span class="badge">约 2 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>已全量迁移时 <code>run_migrations</code> 每次仍做 5 + 28×5 = 145 次 SQL 往返、29 个事务与 28 次咨询锁。先用 <code>count(*) WHERE version = ANY($1)</code> 一次查齐 28 个版本即返回；表不存在（42P01）或缺版本走现有 advisory-lock 慢路径。因为账本与 DDL 同事务提交，全版本已记账即可安全跳过锁。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>稳态无业务语义变化。另把独立 pgvector 探测连接改为迁移后复用 pool 探测，并用单条参数化 <code>set_config</code> 组合查询配置会话，立即覆盖当前池连接和后续连接。无 schema 变化，revert 即回滚。</p></div><div><h5>验收测试</h5><p>PG 集成测试：全新库两进程并发 connect、账本人为缺 1 版本、表不存在回退；pgvector≥0.8 时池连接 HNSW 设置生效。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/store/src/postgres/mod.rs:408-493,510-583</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O2</span><b>insert_initial 与 revise 单语句 CTE</b><span class="badge brand">4 → 1 SQL</span><span class="badge">约 1.5–2 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>当前每次 BEGIN、主表写、版本 INSERT、COMMIT 共 4 次往返。改成 <code>WITH upd AS (INSERT/UPDATE ... RETURNING ...) , ver AS (INSERT INTO memory_versions ... SELECT ... FROM upd) SELECT count(*) FROM ver</code>。单条 SQL 天然原子，沿用仓库 <code>archive_expired</code> 已有 CTE 模式。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>不改 trait 签名与版本语义。重点防 SQL 列映射错误与乐观锁条件丢失。排在 O1 后合并减少 mod.rs 邻近代码冲突；revert 即回滚。</p></div><div><h5>验收测试</h5><p>PG 集成测试：expected_version 不符返回 Conflict 且版本表零新增、外键失败主表版本同回滚、连续修订递增。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/store/src/postgres/memory.rs:12-36,98-127,432-456</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O3</span><b>上下文缓存读路径去掉每次 DELETE</b><span class="badge brand">含 ACL 命中 3 → 2 SQL</span><span class="badge">约 1 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>ContextService.get 每次先调 purge_expired_context_cache（全表过期 DELETE），再做 SELECT。保留原有 ensure_read 与缓存 SELECT（expires_at 校验不变），过期物理 DELETE 改为进程内 AtomicI64 节流（30 分钟）在重建后异步单飞执行；命中路径只有 ACL 与缓存两条只读查询。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>过期垃圾最多多留一个清理周期，但永不会被返回（SQL 与 Rust 双重 TTL 检查）。热路径不额外查库。同 key upsert 本来就会覆盖旧缓存。</p></div><div><h5>验收测试</h5><p>过期边界 expires_at&lt;=now 必 miss；并发缓存命中不堆积清理；既有 ContextService 与 PG 缓存 TTL 测试全过。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/mem-core/src/context_service.rs:49-110</span><span class="source-chip">crates/store/src/postgres/context_cache.rs:5-77</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O4</span><b>混合检索双分支并发起跑、独立超时包装</b><span class="badge brand">零召回预算削减</span><span class="badge">约 1.5 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>现状先 await 查询嵌入再启动 FTS；嵌入用满 500ms 软超时后 FTS 才拿到已过期的 deadline，导致 FTS 也超时并走列表兜底。改为 tokio::join! 同时驱动 FTS future 与（嵌入→向量）future，各自用同一个绝对 deadline 包 timeout_at。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>向量分支总预算与现状一致，不引入更激进的嵌入超时阈值；FTS 在嵌入期间并行执行且已完成结果不会因向量超时作废。空查询、打分权重、min_score、MMR 全部不变。</p></div><div><h5>验收测试</h5><p>模拟嵌入 490ms、500ms 超时、50ms 三档；前两档仍返回有效 FTS 结果。必跑 <code>cargo test -p retrieval --test eval_bench</code> 核对 Recall/MRR/nDCG 与跨账户泄漏=0。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/retrieval/src/hybrid/mod.rs:505-590</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O5</span><b>桌面 PG 单 psql 会话、stdin 传 SQL 与池预算</b><span class="badge brand">psql 4–5 → 1</span><span class="badge">安全加固同步</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>Bootstrap 多次启动 psql 子进程，且 psql -c 把含口令的 ALTER ROLE SQL 放进 argv。改为单个 psql 进程从 stdin 读 ON_ERROR_STOP 脚本，条件建库用 <code>\gexec</code>、标识符用 %I、字面量正确转义。hubEnv 显式设角色池预算（起步示例 HTTP 8 / stdio 4 / Auth 4，用户显式配置优先）。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>池配小在高峰可能等待（当前 acquire_timeout=5s），需压测校准并保留可调入口；min_connections=0 不变。口令离开 argv 且无 schema 变更。</p></div><div><h5>验收测试</h5><p>复用 pg_test.go 可执行脚本模式断言 SQL 走 stdin、argv 无口令、单引号口令可建连；真实 PG 验证重复 Start 幂等。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">desktop/internal/pg/pg.go:245-330</span><span class="source-chip">desktop/hub.go:1024-1090</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O6</span><b>租约跳过冷却，消除多副本 30 秒空转</b><span class="badge brand">最坏租约 SQL 减 96.7%</span><span class="badge">约 1 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>备份和 Dreaming 在 skipped_leased 时不推进游标；底层 cap=1、24h 窗口令牌桶要攒满 1 个令牌需完整 24h，导致落选副本在窗口剩余时间里每 30s 查一次租约（最坏约 2,880 次/天，连续落选可跨天持续）。设置 retry_not_before = now + min(15min, window/2) 冷却。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>租约持有副本照常执行原任务；未持有租约者最迟在窗口释放后约 15 分钟内补跑，不丢备份窗口。纯内存游标状态，进程重启清零，revert 即回滚。</p></div><div><h5>验收测试</h5><p>抽出纯 next_due_state 决策函数单测 + 两个 JobLease 共享计数 RateLimitStore 集成测试：落选后 15 分钟内不再打租约 SQL，窗口到期后能补跑。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/worker/src/embedded.rs:275-395</span><span class="source-chip">crates/worker/src/lease.rs:29-65</span><span class="source-chip">crates/store/src/rate_limit.rs:36-62</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N1</span><b>写权限前置统一：can_write 快路径 + 原子慢路径</b><span class="badge purple">ACL 3 → 1 SQL</span><span class="badge amber">权限专项 · 2–3 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>复用 Working 已有的“先查 Write scope、再确保命名空间”顺序并收口到 access.rs。已授权命名空间先调 can_write（改 SELECT EXISTS），命中直接返回；只有未命中（新建或无授权）进慢路径，调 GrantStore 带默认实现的 ensure_write_access（PG 用事务/CTE 原子建 namespace/grant 并显式传 account_id）。agents.agent_id 为全局主键，慢路径须拒绝已归属其他账户的同名 agent。</p></div><div><h5>损耗 / 顺带修复</h5><p>不做 allow 缓存，撤权立即生效。顺带修复 PG ensure_namespace 每次写前 INSERT agents、owner_account_id 写死 bootstrap、非事务 check-then-act 竞态与 read-only scope 产生授权副作用。memory_put 与 Working 共用同一入口。</p></div><div><h5>验收测试</h5><p>PG 集成：无 Write scope 零副作用、撤权下一次写立即拒绝、非 bootstrap 账户归属正确、两 agent 并发首写仅一个 owner。同步 AUTHORITATIVE_IMPLEMENTATIONS。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/mem-core/src/working_memory_service.rs:76-88</span><span class="source-chip">crates/store/src/postgres/access.rs:5-38,152-163</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N2</span><b>租约节奏与清扫语义对齐 + 证据批量删除</b><span class="badge purple">后台写放大收敛</span><span class="badge">约 2–3 人日</span></summary><div class="op-detail"><div><h5>现状问题</h5><p>IntegrationScanJob.expire_stale 忽略 self.lease，多副本每 6h 都执行 archive_expired；EvidenceRetentionJob 挂了 24h 租约却按 6h 唤醒，实际约 24h 才成功一次，期间返回 Ok(0) 让调用方分不清“0 行”与“租约被占”；清理按 namespace 逐个 DELETE。</p></div><div><h5>改法与取舍</h5><p>周期租约判断上提到 EmbeddedJobs，明确周期带租约、--once 不带租约；过期清扫用 expiry-sweep 租约键；证据租约窗口对齐 expiry_interval（6h）并返回 skipped_leased 报告。PG 增加 namespace=ANY($1) 每批 100 个的批删（默认 trait 方法循环以兼容其他 store）。若产品要改 24h 证据节奏，须走 ADR。</p></div><div><h5>验收测试</h5><p>两个周期调度共享 PG 租约验证同一窗口只有一个执行；--once 无租约跑全套；批删只覆盖原注册 namespace 列表且 NULL expires_at 不动。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/worker/src/integration_job.rs:148-163</span><span class="source-chip">crates/worker/src/evidence_job.rs:50-88</span><span class="source-chip">crates/store/src/postgres/working.rs:143-152</span></div></div></div></details></article>
+
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N3+N4</span><b>桌面单 MCP 双通道（dual）与 Go 管道会话重绑</b><span class="badge purple">顶层进程 5 → 4</span><span class="badge amber">需前置会话隔离</span></summary><div class="op-detail"><div><h5>为什么不能直接合并</h5><p>当前 session_key 为 account_id + (mcp-session-id 或 agent_id)，不含 agent（有头时）与通道；temp_tools 取首段冒号前作 account_id。两个独立进程的内存表互不相通，合并成一个进程后同账户 HTTP 请求伪造 mcp-session-id: desktop 可撞上本地 stdio 键。必须先改成 <code>{account_id}:{channel}:{agent_id}:{session}</code> 并保持首段 account_id 不变。</p></div><div><h5>Rust 侧（约 4–5 人日）</h5><p>HUB_SERVE_MODE 新增 dual，http/stdio 原模式不变。日志走 stderr，stdout 专供 JSON-RPC；HTTP server 与 run_stdio 并发共享一个 Arc&lt;McpTransportState&gt;。session_key 还会写入 eva.rs 三处 TEXT session_id：对 header 会话值设长度上限或定长哈希摘要，并测审计聚合兼容。stdin EOF 只停本地 stdio，HTTP 继续；HTTP 异常退出则进程退出交监督器重启。</p></div><div><h5>Go 侧（约 4–6 人日）</h5><p>把 mcpclient.Session 拆为管道帧会话与独立子进程包装；复用 Sidecar 已启动子进程的 stdin/stdout，绝不调用会再次 exec.Command 的 StartSession。Sidecar 继续唯一拥有 cmd.Wait；重启用 generation 识别新管道并重做 initialize+eva_bootstrap。dualMcp 开关首轮默认关，Restart 即回滚。</p></div><div><h5>收益口径与验收</h5><p>桌面 MCP 进程 2→1、顶层进程（含 GUI）5→4、MCP 的 PostgresHubStore 3→2（含 Auth）。目标用 phys_footprint/PSS 测量下降≥25%（不直接累加 RSS），kill 100 次重连无串会话，跨通道键隔离测试全过。</p></div></div></details></article>
+
+      <article class="op-item" data-opcat="defer"><details><summary><span class="op-id">P2-a</span><b>只读 batch 并发与一等批量写入接口</b><span class="badge">暂缓到有批量负载证据</span></summary><div class="op-detail"><div><h5>方案</h5><p>只读 batch 可在整批确认只读后用索引 JoinSet 限并发 4 并加全局信号量；写批次保持顺序。批量写入可用 Embedder::embed(&amp;[String]) 合并嵌入请求。</p></div><div><h5>暂缓原因</h5><p>批量写若新增 MCP 工具会改 54 工具黄金契约与 README；并发 batch 需防 32×并发 放大。等 P0/P1 后仍有真实批量延迟瓶颈再立项。</p></div></div></details></article>
+
+      <article class="op-item" data-opcat="defer"><details><summary><span class="op-id">P2-b</span><b>batch 预检多扣 1 个限流令牌的口径调整</b><span class="badge amber">需 ADR 契约决策</span></summary><div class="op-detail"><div><h5>现状</h5><p>HTTP handler 开头先扣 1 个令牌，batch 内每条 tools/call 再各扣 1 个，形成 N 个工具调用扣 N+1；纯 ping/tools/list batch 也扣 1。</p></div><div><h5>暂缓原因</h5><p>现有测试 test_http_batch_per_item_rate_limiting 明确断言预检先扣 1，属于被测试固化的现行契约。改动需产品确认配额语义并同步测试、ADR 与文档。</p></div></div></details></article>
+
+      <article class="op-item" data-opcat="defer"><details><summary><span class="op-id">P2-c</span><b>整合候选 O(n²) 分桶 / MinHash 剪枝</b><span class="badge">可能影响候选召回</span></summary><div class="op-detail"><div><h5>方案</h5><p>对大命名空间按规范化指纹、标签或局部敏感哈希分桶，减少两两比较对数；已有 scan_limit=2000 与 truncated 报告。</p></div><div><h5>暂缓原因</h5><p>分桶可能漏掉跨桶近重复，有候选召回损耗。先用 consolidation_eval 建基线并设定召回预算，再评估是否值得做。</p></div></div></details></article>
+
+      <article class="op-item" data-opcat="defer"><details><summary><span class="op-id">暂缓</span><b>Auth 并入 MCP / 离线 JWT 改 HTTP 内省 / 预热大量 PG 连接</b><span class="badge red">不建议</span></summary><div class="op-detail"><div><h5>取舍</h5><p>Auth 并入 MCP 会把公网 OAuth/审批故障域与记忆数据面绑在一起；逐请求 /oauth/introspect 会给每次调用加一次网络跳转；调高 min_connections 会长期占用 PG 连接内存。</p></div><div><h5>原则</h5><p>当前 Auth 已不在 MCP 请求热路径上；Pool 已 min=0、120s 空闲回收。保留这三项现状就是低损耗的一部分。</p></div></div></details></article>
+    </div>
+  </div>
+
+  <div class="card card-pad mt-16">
+    <h3>实施必跑门禁（P0 零 schema、零 MCP 契约变更；P1 权限项补 PG 并发测试）</h3>
+    <div class="op-cmd">cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p mcp --test tool_schema_contract
+cargo test -p retrieval --test eval_bench
+DATABASE_URL=&lt;pg-test-url&gt; cargo test -p store --features pg-integration -- --ignored --nocapture --test-threads=1
+cd desktop &amp;&amp; go test ./... &amp;&amp; go vet ./...</div>
+    <p style="color:var(--muted);font-size:12px;margin:10px 0 0">新增配置项才需跑 env_example_contract；触及整合/后台扫描参数才加跑 consolidation_eval。本机路径含空格不加 --all-features。</p>
+  </div>
+</section>
+
+  <footer class="footer">
+    <span>Memory Hub · 进程拓扑与工作流全景 · 自包含单文件 HTML（离线可用）</span>
+    <span>源码基线 7938187862cb · 工具契约 54 · 迁移 28 · 备份 v7</span>
+  </footer>
+</main>
+
+<script>
+(function(){
+'use strict';
+const $=(s,r=document)=>r.querySelector(s);
+const $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const esc=s=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const repoLink=p=>'../../'+p.split(':')[0];
+const srcHtml=list=>(list||[]).map(s=>'<span class="source-chip">'+esc(s)+'</span>').join('');
+
+// Theme and navigation
+const root=document.documentElement;
+try{const saved=localStorage.getItem('mh-topo-theme');if(saved==='dark'||saved==='light')root.dataset.theme=saved;}catch(e){}
+function syncThemeBtn(){$('#theme-btn').textContent=root.dataset.theme==='dark'?'浅色':'深色';}
+syncThemeBtn();
+$('#theme-btn').addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';syncThemeBtn();try{localStorage.setItem('mh-topo-theme',root.dataset.theme);}catch(e){}});
+$('#print-btn').addEventListener('click',()=>window.print());
+function activateTab(name){
+  $$('.nav-btn').forEach(b=>{const on=b.dataset.tab===name;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');});
+  $$('.tab-panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+  if(name!=='workflows')stopFlow();
+}
+$$('.nav-btn').forEach(b=>b.addEventListener('click',()=>activateTab(b.dataset.tab)));
+
+// Node factories: all describe OS processes unless kind explicitly says task/internal.
+const SRC={
+  mcpMain:'crates/bins/mcp-server/src/main.rs:28-559', authMain:'crates/bins/auth-server/src/main.rs:38-211',
+  workerMain:'crates/bins/backup-worker/src/main.rs:37-130', embedded:'crates/worker/src/embedded.rs:48-408',
+  http:'crates/mcp/src/transport/http.rs:10-245', dispatch:'crates/mcp/src/transport/dispatch.rs:13-380',
+  authz:'crates/authz/src/validator.rs:1-110', oauth:'crates/auth-web/src/oauth_flow.rs:1-615',
+  hub:'desktop/hub.go:250-420', hubEnv:'desktop/hub.go:1024-1130', sidecar:'desktop/internal/sidecar/sidecar.go:35-330',
+  pg:'desktop/internal/pg/pg.go:180-318', session:'desktop/internal/mcpclient/session.go:37-120',
+  mem:'crates/mem-core/src/memory_service.rs:225-789', backup:'crates/mem-core/src/backup_service.rs:34-40,1141-1840'
+};
+function base(id,kind,x,y,w,h,extra){return Object.assign({id,kind,x,y,w,h,optional:false,tasks:[],sources:[]},extra||{});}
+function agentNode(x,y){return base('agent','external',x,y,170,88,{kicker:'外部调用方',title:'外部 Agent / 客户端',sub:'MCP Host · IDE · 客户端',meta:'Bearer JWT · MCP',role:'通过 Streamable HTTP 调用记忆中枢的外部 Agent；也可自行把仓库二进制以 stdio 子进程拉起。',endpoint:'http://<host>:3000/mcp',storage:'不直接访问数据库',identity:'OAuth access_token：iss、aud、account、scope 与 grants',lifecycle:'进程独立于 Memory Hub，连接中断不影响服务端存储。',failure:'401/403/429 或 JSON-RPC error；离线验签失败不会请求 auth-server。',responsibilities:['完成 OAuth 2.1 客户端流程取得令牌','携带 Bearer 令牌调用 /mcp','处理 MCP 协议协商与错误码'],sources:[SRC.http,SRC.authz]});}
+function humanNode(x,y){return base('human','external',x,y,170,88,{kicker:'人类入口',title:'运维 / 人类浏览器',sub:'账户控制台 · 审批确认',meta:'Cookie 会话 · Origin 校验',role:'登录 auth-server 提供的账户控制台，管理本账户 Agent、授权、章程变更和恢复审批。',endpoint:'http://<host>:8080/console · /account/*',storage:'通过 auth-server 访问账户/授权表',identity:'AccountService 会话 Cookie；敏感操作检查 Origin 与归属',lifecycle:'浏览器与 auth-server 生命周期解耦；会话 TTL 默认 720 小时。',failure:'未登录重定向登录页；非本账户 Agent 或越权请求返回 403。',responsibilities:['注册/登录账户，查看本账户 Agent 与授权','确认 Eva 章程与待审批操作','在控制台触发 replace 恢复执行'],sources:['crates/auth-web/src/routes/mod.rs:80-155','crates/auth-web/src/routes/console.rs:555-630']});}
+function desktopNode(profile){return base('desktop','process',240,230,210,110,{kicker:'GUI 宿主进程 · Go + WebView',title:'Memory Hub.app',sub:'Go Hub + WKWebView + React',meta:'profile = '+profile,role:'桌面应用宿主：持有配置与钥匙串密钥，管理本机 PostgreSQL、拉起并监督 sidecar，向 React 面板暴露原生桥。',endpoint:'不监听业务 TCP 端口；WebView 内 React ↔ Go binding',storage:'读写用户目录 hub.json / pgdata；密钥存系统凭据库',identity:'宿主本身是 OS 用户进程；调用本地 stdio 会话时使用 bootstrap 全权限上下文',lifecycle:'Start/Stop 串行化（h.op 互斥锁）；Restart = Stop + Start。安装签名更新后触发 Relaunch。',failure:'启动任一步失败进入 fail 路径；已拉起的组件由 Stop 逆序清理。',responsibilities:['initdb / pg_ctl / psql 初始化本机库与扩展','Sidecar 日志转发、状态发布、工具计数','本地会话 eva_bootstrap 与 TTL 续期','设置保存后按配置重启栈'],tasks:['forwardLogs goroutine：分别读取 MCP/Auth 输出到环形日志与订阅者','sidecar.supervise goroutine：每 5s 探测健康、跟踪退出与重启','renewBootstrap goroutine：仅本地 stdio 会话存在时运行'],sources:[SRC.hub,SRC.hubEnv,'desktop/internal/config/config.go:35-65']});}
+function mcpHttpNode(x,y,embedded){return base('mcp-http','process',x,y,225,102,{kicker:'OS 进程 · Rust 二进制',title:'mcp-server（HTTP）',sub:'Streamable HTTP · JSON-RPC 2.0',meta:embedded?'HUB_EMBEDDED_WORKER=1':'HTTP + 离线验签',role:'记忆资源服务器主进程。装配存储、嵌入器、混合检索、记忆/备份/整合/认知/Eva 服务与工具分发器。',endpoint:'0.0.0.0:3000（桌面默认 127.0.0.1:3000）· POST /mcp；GET /mcp 返回 405；另有 /healthz /readyz /capabilities 与旧 /sse + /messages',storage:'SQLx PostgreSQL 连接池（compose Full 上限 10；Lite 8）+ 共享 rate_limit_buckets；连接时执行迁移',identity:'BearerIntrospector 本地验证 HS256、iss、aud、exp、account；令牌中 * grant 被丢弃。与 Auth 共享 HUB_TOKEN_SECRET。',lifecycle:'PostgreSQL connect（含迁移）→ 可选 spawn_embedded → 嵌入器/检索/服务装配 → axum serve。请求层默认 30s 硬超时、256KB body 上限。',failure:'PG 连接失败默认拒绝启动，仅 HUB_STORE_FALLBACK_MEMORY=true 才退回非持久内存；外部嵌入失败降级词法；业务失败映射 JSON-RPC 错误。',responsibilities:['POST /mcp：Origin、body、离线验签、Agent 限流、batch ≤32','工具 required_scope → Eva bootstrap 闸门 → 可选 CJS 拦截器 → ToolDispatcher','服务层 ensure_read / ensure_write、账户作用域 AccountScopedStore','旧 SSE 路由合并于 30s 请求超时层之后，避免长连接被掐断'],tasks:['access telemetry writer Tokio task：批量消费检索命中事件并写 record_access'],sources:[SRC.mcpMain,SRC.http,SRC.dispatch,SRC.authz,'crates/common/src/config.rs:350-465']});}
+function authNode(x,y){return base('auth','process',x,y,225,100,{kicker:'OS 进程 · Rust 二进制',title:'auth-server',sub:'OAuth 2.1 · 账户与控制台',meta:'AUTH_BIND · 默认 :8080',role:'授权服务器与账户 Web：DCR、授权码+PKCE、client_credentials、刷新轮换、账户注册登录、控制台与人工审批。',endpoint:'AUTH_BIND（桌面 127.0.0.1:8080；compose 0.0.0.0:8080）· /oauth/* · /account/* · /console · /healthz /readyz',storage:'与 MCP 共享 HUB_DB_URL 与 PostgreSQL；登录时执行迁移；auth_codes 与 refresh TokenFamily 保存在进程内存',identity:'持有 HUB_TOKEN_SECRET 签发 HS256 access token；密码 Argon2；授权码 TTL 300s，绑定 redirect_uri 与 PKCE S256',lifecycle:'启动即连库迁移并确保 bootstrap 账户存在；桌面端在 HTTP MCP healthy 后才启动。',failure:'PG 失败默认退出；单请求 30s 超时、64KB body 上限。进程重启后内存授权码与刷新族失效，已签发未过期 access JWT 仍可被 MCP 离线验证。',responsibilities:['DCR 归属由 Cookie 会话或注册令牌决定，忽略请求体账户自述','授权码模式强制 PKCE S256、redirect_uri 与账户所有权校验','刷新令牌按 Token Family 轮换与重放撤销','控制台人工确认后调用 restore_after_approval 或章程审批'],tasks:['无独立后台 daemon 进程；授权码惰性清理发生在写入路径，刷新族由 TokenFamilyManager 管理'],sources:[SRC.authMain,SRC.oauth,'crates/auth-web/src/routes/mod.rs:80-155','crates/auth-web/src/routes/console.rs:555-630']});}
+function pgNode(x,y,port,container){return base('pg','store',x,y,210,105,{kicker:container?'数据库容器 · PostgreSQL 15':'本机数据库服务进程组',title:'PostgreSQL 15 + pgvector',sub:'唯一持久化事实库 · 共享 schema',meta:'memory_hub · :'+port,role:'存储命名空间与 ACL、Agent、记忆与版本、证据、关系、任务/经验/代码修订、备份、Eva 治理、共享限流桶与作业租约。',endpoint:(container?'容器网络 postgres:5432；宿主机仅发布 127.0.0.1:5432':'桌面默认 127.0.0.1:'+port+'，另有本机 Unix socket'),storage:'pgvector halfvec 索引 + FTS 索引；首次 compose 初始化挂载全部 SQL；运行期 Rust connect 按 MIGRATIONS 执行并使用 advisory lock',identity:'库级 hub_app（桌面由超级用户建角色并授予 CREATEROLE，预建 uuid-ossp 与 vector）',lifecycle:container?'restart: always；pg_isready 健康检查通过后其他容器才按 depends_on 启动。':'桌面先 initdb（若缺集群），pg_ctl start 等待接受连接，再 psql bootstrap。',failure:'/readyz 直接 ping 存储，PG 不可达返回 503/not_ready；备份与内嵌 worker 拒绝非 PG。',responsibilities:['保存 11 类记忆/认知/治理实体与版本历史','提供跨进程共享令牌桶和作业窗口租约','通过半向量 HNSW 与全文索引支持检索'],sources:[SRC.pg,'docker-compose.yml:14-58','crates/store/src/postgres/mod.rs:162-175,540-560']});}
+function workerNode(x,y){return base('worker','process',x,y,225,100,{kicker:'OS 进程 · Rust 二进制',title:'backup-worker',sub:'周期作业守护进程',meta:'EmbeddedJobs + JobLease',role:'独立运行后台维护循环。虽然名字叫 backup-worker，实际还负责过期清理、证据清理、整合扫描、Eva 维护与可选 Dreaming。',endpoint:'不监听 HTTP 端口；仅输出日志',storage:'强制 PostgreSQL；持有业务存储连接池与 PostgresRateLimitStore 租约连接池',identity:'系统作业身份，租约与审计标识 WORKER_ID = "backup-worker"；不经用户 AuthCtx',lifecycle:'默认无参进入 Periodic（BACKUP_CRON 等）；--once 跑一轮输出 JSON 后退出；--help 打印用法。',failure:'lite profile 无参常驻直接 exit(2)；PG 连接失败退出；单轮业务失败记日志继续下个 tick。',responsibilities:['30 秒 tick 周期循环','BACKUP_CRON 默认 0 3 * * *，过期与证据清扫默认每 6h','整合扫描每 24h；Dreaming 开启时按 HUB_DREAMING_CRON 默认 0 4 * * *'],sources:[SRC.workerMain,SRC.embedded,'crates/worker/src/backup_job.rs:55-133']});}
+function stdioNode(x,y,agent){return base('mcp-stdio','process',x,y,225,100,{kicker:'OS 子进程 · Rust 同一二进制',title:'mcp-server（stdio）',sub:'换行分隔 JSON-RPC · 无监听端口',meta:'HUB_STDIO_LOCAL_AGENT='+agent,role:'由父进程通过 stdin/stdout 管道拉起的同一 mcp-server 二进制。桌面端把它作为 UI 的私有高权限本地会话。',endpoint:'stdin / stdout 帧流；日志写 stderr，避免污染 stdout JSON-RPC',storage:'与 HTTP MCP 指向同一 PostgreSQL（也装配自己的连接池并执行 connect 迁移）；同样构建完整服务栈',identity:'当 HUB_STDIO_LOCAL_AGENT 非空且 profile=lite：bootstrap 账户、Scope::all()、read/write 通配 ACL。未设置则 local_auth=None；stdio 无 HTTP Header 可传 Bearer，tools/call 恒返回 AuthRequired。',lifecycle:'父进程保持 stdin；stdin EOF 时 BufReader lines 结束并正常退出。Desktop Stop 首先关闭这个会话。',failure:'production 下设置 HUB_STDIO_LOCAL_AGENT 会在会话初始化时报错（fail-fast）；stdio 循环读/写失败向上返回错误。',responsibilities:['处理 initialize、tools/list、tools/call 等 JSON-RPC 帧','桌面 UI 以全权限跨命名空间查看和操作本机数据','同样执行 scope、Eva bootstrap gate 与服务层 ACL 规则'],tasks:['本进程也独立启动 access telemetry writer Tokio task','默认 embedded_worker=false 时不启动 EmbeddedJobs'],sources:[SRC.mcpMain,'crates/mcp/src/transport/stdio.rs:7-42',SRC.dispatch,SRC.session]});}
+function embedNode(x,y,mode){const external=mode==='http';return base('embed',external?'external':'internal',x,y,210,88,{kicker:external?'外部依赖 · HTTP 服务':'进程内嵌入器实现',title:external?'外部嵌入服务':mode==='off'?'DisabledEmbedder':'MockEmbedder（进程内）',sub:external?'OpenAI 兼容 /embeddings':'不访问外部嵌入进程',meta:'HUB_EMBED_PROVIDER='+mode,optional:external,role:external?'远程计算文档与查询向量。配置 provider=http 时必须提供 HUB_EMBED_ENDPOINT，否则启动 fail-fast。':mode==='off'?'显式关闭嵌入：is_enabled=false，不写向量、不发请求、不走向量召回。':'SHA-256 构造确定性伪向量：is_enabled=true，但 provides_semantic_signal=false；启动警告且 semantic.ready=false。',endpoint:external?'HUB_EMBED_ENDPOINT + /embeddings（HTTPS/HTTP）':'当前进程内存中直接调用 Rust trait',storage:'向量作为 memories.embedding 存入 PostgreSQL（off 写 NULL）',identity:'外部 HTTP 可配置 HUB_EMBED_API_KEY',lifecycle:'随 mcp-server 配置启动时构建；后台整合仅在 hybrid 且 embedding_enabled 时另建 embedder。',failure:'写入嵌入失败静默转为 (None,None)，记忆正文仍写入；检索查询嵌入失败/超时只用词法路。',responsibilities:external?['文档写入与查询向量编码']:['本地提供 Embedder trait 行为'],sources:['crates/embed/src/lib.rs:20-195','crates/mem-core/src/memory_service.rs:374-390','crates/retrieval/src/hybrid/mod.rs:505-590']});}
+function llmNode(x,y,active){return base('llm','external',x,y,210,88,{kicker:'可选外部依赖 · LLM API',title:'外部 LLM 端点',sub:active?'已配置模型抽取路径':'默认未启用 · 节点仅作能力边界',meta:'HUB_LLM_ENDPOINT / MODEL',optional:!active,role:'仅在显式设置 HUB_COGNITIVE_EXTRACTOR=llm 或开启 Eva 独立评审 LLM 时参与。默认 disabled 不构造 ChatCognitiveService。',endpoint:'OpenAI 兼容 chat/completions 端点（由 llm crate 客户端调用）',storage:'模型结果不直接覆盖记忆；先经证据、候选校验、提案或治理策略。用量事件写 context store。',identity:'Bearer HUB_LLM_API_KEY（若配置）；会话正文外发前需明确知情配置',lifecycle:'无独立本地进程；连接随各 HTTP 请求产生，默认超时 30s。',failure:'Chat 证据已先持久化，模型超时失败不丢证据；后台整合不调用生成式 LLM。',responsibilities:['从会话抽取候选事实/偏好/意图','Eva 独立评审开启时只评主观项 10/11/12'],sources:[SRC.mcpMain,'crates/llm/src/lib.rs','crates/mem-core/src/chat_cognitive_service.rs:253-450']});}
+function taskNode(x,y,title,sub,meta,desc){return base('embedded-task','task',x,y,225,100,{kicker:'进程内 Tokio 任务 · 非独立 PID',title:title,sub:sub,meta:meta,role:desc,endpoint:'没有监听端口；由宿主进程调度',storage:'使用宿主进程传入的 PostgreSQL store 与共享租约池',identity:'WORKER_ID = "backup-worker"；后台系统操作不经外部请求 AuthCtx',lifecycle:'spawn_embedded 创建 tokio::spawn 任务；宿主进程退出任务即终止。',failure:'周期循环异常退出只记 error 日志；mcp-server 对客户端的 API 服务继续运行。',responsibilities:['复用 EmbeddedJobs 周期计划与作业实现','通过 JobLease 防止多副本同窗口重复执行'],sources:[SRC.embedded,SRC.mcpMain]});}
+function memNode(x,y){return base('mem-store','store',x,y,210,105,{kicker:'进程内对象 · 非独立进程',title:'InMemoryHubStore',sub:'内存 HashMap / 锁存储后端',meta:'重启即失忆 · 非持久',role:'开发、测试或未配 PG 时的进程内存储。每个进程各自一份，stdio 与 HTTP 进程之间不共享。',endpoint:'进程内 Rust trait 调用',storage:'进程堆内存',identity:'同样经过上层 scope / ACL 逻辑，但无跨进程持久共享',lifecycle:'随所属 mcp-server 进程创建和销毁。',failure:'重启后数据丢失；/readyz 虽能 ping 通，但 deployment.storage_durable=false。EmbeddedJobs 与 backup-worker 明确拒绝它。',responsibilities:['提供 MemoryHubStore 等 trait 的内存实现','支持开发、单测与显式临时运行'],sources:[SRC.mcpMain,'crates/store/src/in_memory/mod.rs']});}
+
+const scenarios={
+  'desktop-lite':{
+    title:'桌面端 · Lite（macOS 默认配置）',formula:'Memory Hub.app + PG(5433) + mcp-http(:3000) + auth(:8080) + mcp-stdio（共 5 个顶层进程，含宿主）',
+    desc:'UI 走私有 stdio 会话，外部客户端走 HTTP OAuth。默认 embed=off、内嵌作业关闭、无常驻 backup-worker。',
+    kpis:[['5','顶层进程（含宿主）'],['2','mcp-server 进程'],['0','常驻后台作业进程'],['全权限','仅本地 stdio 会话']],
+    groups:[{x:215,y:190,w:260,h:190,label:'macOS .app 宿主进程边界'},{x:495,y:25,w:565,h:595,label:'桌面托管的本机服务（127.0.0.1）'}],
+    nodes:[agentNode(20,92),humanNode(20,470),desktopNode('lite'),mcpHttpNode(515,80,false),authNode(515,270),stdioNode(515,465,'desktop'),pgNode(850,245,5433,false),embedNode(850,45,'off'),llmNode(850,505,false)],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 124 L400 124 L400 115 L515 115',color:'#2563eb',protocol:'http',label:'Streamable HTTP',lx:350,ly:104,detail:'外部 Agent 通过 POST /mcp 调用，默认 50 RPS/Agent（PG 共享桶）。',auth:'Bearer JWT；MCP 本地离线验签',failure:'Origin 拒绝 403、坏令牌 401、超限 429、超时 408/JSON-RPC 错误。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 160 L468 160 L468 294 L515 294',color:'#b96808',protocol:'http',label:'OAuth 2.1 :8080',lx:330,ly:149,detail:'获取授权服务器元数据、DCR、PKCE 授权码或 client_credentials 换令牌。',auth:'客户端密钥 / PKCE / 注册令牌 / 会话 Cookie',failure:'Auth 不可达时无法新签发令牌；已有未过期 JWT 仍可在 MCP 离线验签。'},
+      {id:'h-auth',from:'human',to:'auth',d:'M190 515 L488 515 L488 350 L515 350',color:'#b96808',protocol:'http',label:'Web 控制台',lx:330,ly:505,detail:'浏览器访问 /account/login、/console 与审批表单。',auth:'Session Cookie + Origin 检查',failure:'未登录跳登录页；CSRF/Origin 不匹配返回 403。'},
+      {id:'d-mcp',from:'desktop',to:'mcp-http',d:'M450 255 L485 255 L485 135 L515 135',color:'#64748b',protocol:'control',label:'拉起/探活',lx:483,ly:204,dash:true,detail:'Go Sidecar 启动子进程并轮询 /healthz；UI 也可通过 HTTP 客户端探测或回退调用。',auth:'本地回环；HTTP 工具调用仍需有效身份',failure:'启动等待健康超时或意外退出进入 Sidecar 监督/重启逻辑。'},
+      {id:'d-auth',from:'desktop',to:'auth',d:'M450 295 L515 295',color:'#64748b',protocol:'control',label:'',lx:482,ly:280,dash:true,detail:'HTTP MCP healthy 后才启动 Auth，降低初始迁移争用。',auth:'本机子进程环境变量',failure:'Auth 健康等待失败则 Start 返回错误。'},
+      {id:'d-stdio',from:'desktop',to:'mcp-stdio',d:'M450 325 L482 325 L482 510 L515 510',color:'#6d4aff',protocol:'stdio',label:'stdin/stdout',lx:470,ly:424,detail:'桌面 Go 代码直接持有子进程 stdin/stdout，按行发送 JSON-RPC；initialize 后执行 eva_bootstrap。',auth:'HUB_STDIO_LOCAL_AGENT=desktop + lite → bootstrap 全权限',failure:'stdin 关闭子进程退出；会话启动或 initialize 失败只记录 localErr，不阻止 HTTP 服务。'},
+      {id:'m-pg',from:'mcp-http',to:'pg',d:'M740 125 L798 125 L798 275 L850 275',color:'#146c5c',protocol:'sql',label:'SQLx 池',lx:798,ly:113,detail:'存储、限流桶、访问统计与迁移连接。桌面池上限由配置给出。',auth:'DSN 含 hub_app 密码，sslmode=disable（仅本机回环）',failure:'连接失败默认启动失败，除非显式开启内存回退。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M740 315 L850 303',color:'#146c5c',protocol:'sql',label:'SQLx',lx:772,ly:299,detail:'账户、会话、Agent、授权、命名空间及审批数据共享同一库。',auth:'同一 DSN',failure:'/readyz 返回 503。'},
+      {id:'s-pg',from:'mcp-stdio',to:'pg',d:'M740 510 L808 510 L808 330 L850 330',color:'#146c5c',protocol:'sql',label:'SQLx 独立池',lx:808,ly:498,detail:'stdio MCP 是独立进程，因此有自己的 sqlx 连接池与缓存，不与 HTTP MCP 共享内存状态。',auth:'同一 DSN',failure:'数据落同一库；进程内会话引导表与临时工具表彼此独立。'},
+      {id:'m-em',from:'mcp-http',to:'embed',d:'M740 95 L850 90',color:'#6d4aff',protocol:'internal',label:'进程内 off',lx:795,ly:72,dash:true,detail:'默认 off 在进程内直接返回禁用行为，不向外部发请求。',auth:'无外部通信',failure:'无。'},
+      {id:'m-llm',from:'mcp-http',to:'llm',d:'M740 158 L825 158 L825 548 L850 548',color:'#b96808',protocol:'external',label:'LLM 可选',lx:825,ly:466,dash:true,detail:'默认 cognitive_extractor=disabled，不发起 LLM 请求；只有显式 llm 模式才连通。',auth:'API Key（如配置）',failure:'抽取失败不丢已落库证据。'}
+    ],
+    startup:[['PG 初始化与启动','initdb（如需）→ pg_ctl → Bootstrap 角色/库/vector'],['HTTP MCP 先就绪','先跑迁移，WaitHealthy 最长 60s'],['Auth 后启动','避免初始迁移并发冲突，WaitHealthy 60s'],['stdio 私有会话','Lite 才拉起；initialize → eva_bootstrap → TTL 续期']],
+    tasks:[['2 个 access writer（每个 MCP 进程各 1）','HTTP MCP 与 stdio MCP 各自有独立 Tokio 任务消费命中访问事件并写回 PG。'],['0 个 EmbeddedJobs 调度循环（默认）','hubEnv 不主动设置 HUB_EMBEDDED_WORKER，代码默认 false；若父进程环境继承了该变量为 1，两个 MCP 子进程都会装配内嵌循环。'],['Go 监督与日志 goroutine','2 个 Sidecar supervise、日志转发；本地会话存活时另有 bootstrap 续期 goroutine。']],
+    warn:'环境继承风险：desktop/hub.go 的 hubEnv 以 os.Environ() 为底，只覆盖固定键，没有覆盖 HUB_EMBEDDED_WORKER。如果启动 .app 的外部 shell 环境带有 HUB_EMBEDDED_WORKER=1，HTTP 与 stdio 两个 MCP 进程都会启动周期调度器；PG 租约能降低重复执行概率，但架构上会出现两个调度源。'
+  },
+  'desktop-prod':{
+    title:'桌面端 · Production 档位',formula:'Memory Hub.app + PG(5433) + mcp-http + auth（共 4 个顶层进程，含宿主；无本地 stdio 会话）',
+    desc:'startSession 明确拒绝非 lite 档位。桌面 UI 失去 bootstrap 全权限本地桥，外部 HTTP 路径强制 OAuth scope、命名空间 ACL 与 Eva 闸门。',
+    kpis:[['4','顶层进程（含宿主）'],['1','mcp-server 进程'],['0','本地 stdio 会话'],['OAuth','所有网络工具调用']],
+    groups:[{x:215,y:190,w:260,h:190,label:'macOS .app 宿主进程边界'},{x:495,y:25,w:565,h:595,label:'桌面托管的本机服务（127.0.0.1）'}],
+    nodes:[agentNode(20,92),humanNode(20,470),desktopNode('production'),mcpHttpNode(515,80,false),authNode(515,270),pgNode(850,245,5433,false),embedNode(850,45,'mock'),llmNode(850,505,false),base('prod-note','task',515,465,225,100,{kicker:'配置分支说明',title:'无 stdio 私有会话',sub:'startSession: profile != lite → Err',meta:'不是进程 · 仅说明',role:'桌面端 Production 模式不创建本地 stdio MCP 子进程。hub.CallTool 在本地 session 为空时退回 HTTP MCP 客户端；外部 Agent 同样使用 HTTP Bearer。',endpoint:'—',storage:'—',identity:'OAuth + 命名空间 ACL',lifecycle:'—',failure:'—',responsibilities:['避免桌面 UI 绕过账户隔离'],sources:['desktop/hub.go:370-386,805-838']})],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 124 L400 124 L400 115 L515 115',color:'#2563eb',protocol:'http',label:'HTTP + Bearer',lx:350,ly:104,detail:'外部 Agent 请求 MCP。',auth:'JWT 离线验签 + scope + ACL + Eva',failure:'无有效令牌 tools/call 拒绝。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 160 L468 160 L468 294 L515 294',color:'#b96808',protocol:'http',label:'OAuth :8080',lx:330,ly:149,detail:'OAuth 元数据与令牌端点。',auth:'PKCE / client_secret',failure:'Auth 重启会丢失内存授权码和刷新族。'},
+      {id:'h-auth',from:'human',to:'auth',d:'M190 515 L488 515 L488 350 L515 350',color:'#b96808',protocol:'http',label:'控制台',lx:330,ly:505,detail:'浏览器管理控制台。',auth:'Cookie 会话',failure:'未登录跳登录。'},
+      {id:'d-mcp',from:'desktop',to:'mcp-http',d:'M450 255 L485 255 L485 135 L515 135',color:'#64748b',protocol:'control',label:'托管/探活',lx:483,ly:204,dash:true,detail:'Go Sidecar 拉起与监控。',auth:'子进程 env',failure:'异常退出最多自动重启 3 次（同一 Sidecar 实例累计计数，恢复健康不清零）。'},
+      {id:'d-auth',from:'desktop',to:'auth',d:'M450 295 L515 295',color:'#64748b',protocol:'control',label:'',lx:482,ly:280,dash:true,detail:'MCP 健康后启动 Auth。',auth:'子进程 env',failure:'启动失败向上返回。'},
+      {id:'m-pg',from:'mcp-http',to:'pg',d:'M740 125 L798 125 L798 275 L850 275',color:'#146c5c',protocol:'sql',label:'SQLx',lx:798,ly:113,detail:'共享 PG。',auth:'DSN',failure:'PG 不可用默认退出。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M740 315 L850 303',color:'#146c5c',protocol:'sql',label:'SQLx',lx:798,ly:332,detail:'共享 PG。',auth:'DSN',failure:'PG 不可用 readyz 503。'}
+    ],
+    startup:[['PG 启动与扩展','默认端口 5433，角色密码来自凭据库'],['HTTP MCP healthy','先迁移并监听 loopback'],['Auth healthy','共享密钥、issuer、resource URI 对齐'],['无本地会话','localErr 记录「只在 lite 档位可用」；不做 eva_bootstrap 续期']],
+    tasks:[['access writer（HTTP MCP 内）','每个 MCP 进程一个异步访问统计写回任务。'],['无默认周期后台作业','embedded_worker 默认 false，也没有 backup-worker 子进程。']],
+    warn:'桌面 Production 只是 profile 变化，不会自动补齐定时备份进程；且 embed 若未被桌面配置覆盖，AppConfig 的 profile 默认 embed_provider 是 mock（除非界面保存为 http/off），semantic.ready=false。'
+  },
+  'compose-full':{
+    title:'容器编排 · Production Full（docker-compose.yml）',formula:'postgres + auth-server + mcp-server + backup-worker（4 个常驻容器 / 4 个主服务进程）',
+    desc:'同一镜像按 entrypoint 运行三个 Rust 二进制；PostgreSQL 15 + pgvector 独立容器。默认独立 backup-worker 跑周期循环，MCP 不内嵌作业。',
+    kpis:[['4','常驻容器'],['1','独立 worker'],['8080 / 3000','对宿主机发布端口'],['5432','PG 仅绑回环']],
+    groups:[{x:245,y:25,w:815,h:595,label:'Docker Compose 项目网络（同一镜像 MEMORY_HUB_IMAGE）'}],
+    nodes:[agentNode(20,85),humanNode(20,300),mcpHttpNode(275,80,false),authNode(275,270),workerNode(275,465),pgNode(640,245,5432,true),embedNode(890,45,'http'),llmNode(890,500,false)],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 115 L275 115',color:'#2563eb',protocol:'http',label:'',lx:230,ly:100,detail:'外部客户端经宿主机 3000 → 容器 3000。',auth:'Bearer JWT',failure:'无令牌 tools/call 拒绝。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 155 L225 155 L225 295 L275 295',color:'#b96808',protocol:'http',label:'',lx:225,ly:175,detail:'外部 Agent 请求 OAuth 端点。',auth:'OAuth 2.1',failure:'Auth 未就绪时无法签发。'},
+      {id:'h-auth',from:'human',to:'auth',d:'M190 340 L275 330',color:'#b96808',protocol:'http',label:'',lx:230,ly:360,detail:'运维浏览器访问映射到宿主 8080 的控制台。',auth:'Cookie + Origin',failure:'CSRF/权限拒绝。'},
+      {id:'m-au-order',from:'auth',to:'mcp-http',d:'M388 270 L388 180',color:'#64748b',protocol:'control',label:'Auth healthy 后启动 MCP',lx:470,ly:225,dash:true,detail:'compose depends_on：mcp-server 要求 postgres 与 auth-server 都 service_healthy 后才启动。MCP 运行时并不回调 Auth。',auth:'Docker Compose 编排约束',failure:'Auth 健康检查失败会阻止 mcp-server 按编排启动。'},
+      {id:'m-pg',from:'mcp-http',to:'pg',d:'M500 125 L595 125 L595 275 L640 275',color:'#146c5c',protocol:'sql',label:'SQLx :5432',lx:595,ly:112,detail:'mcp-server 连接 postgres:5432，池上限 10，TOKIO_WORKER_THREADS=2。',auth:'HUB_DB_URL（密码来自 POSTGRES_PASSWORD）',failure:'depends_on 等健康；运行中断连使 /readyz 失败。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M500 312 L640 305',color:'#146c5c',protocol:'sql',label:'SQLx',lx:570,ly:293,detail:'auth-server 池上限 5，先启动并执行迁移。',auth:'HUB_DB_URL',failure:'/readyz 检查数据库可达。'},
+      {id:'w-pg',from:'worker',to:'pg',d:'M500 510 L590 510 L590 330 L640 330',color:'#146c5c',protocol:'sql',label:'SQLx + 租约',lx:590,ly:496,detail:'worker 池上限 5，通过同一库执行快照、清扫与 JobLease。',auth:'系统主体 backup-worker',failure:'单轮错误记日志继续；PG 断连无法完成租约或写入。'},
+      {id:'m-em',from:'mcp-http',to:'embed',d:'M500 95 L675 95 L675 50 L890 50',color:'#b96808',protocol:'external',label:'Embed HTTP*',lx:760,ly:38,dash:true,optional:true,detail:'只有 HUB_EMBED_PROVIDER=http 时才是外部 HTTP 调用；未设置时 AppConfig 默认 mock（进程内伪向量）。图中以虚线表示该可配置路径。',auth:'HUB_EMBED_API_KEY（可选）',failure:'嵌入失败降级词法检索或 NULL 向量。'},
+      {id:'m-llm',from:'mcp-http',to:'llm',d:'M500 162 L585 162 L585 215 L872 215 L872 540 L890 540',color:'#b96808',protocol:'external',label:'LLM 可选',lx:872,ly:452,dash:true,optional:true,detail:'只有 cognitive_extractor=llm 或 Eva reviewer LLM 开启才调用外部模型。',auth:'LLM API Key',failure:'超时/失败按认知或评审分支处理，不静默当成成功。'}
+    ],
+    startup:[['postgres healthy','pg_isready · 首次卷初始化按文件名执行 SQL'],['auth-server healthy','启动迁移 + bootstrap 账户 · 探 /healthz'],['mcp-server healthy','等 PG 与 Auth healthy 后启动 · 再迁移检查'],['backup-worker 常驻','只依赖 PG healthy；无 HTTP 探针，restart: always']],
+    tasks:[['backup-worker 主循环（独立 PID 内）','直接 await EmbeddedJobs.run_periodic_loop()，不是额外拉起子进程。'],['access writer（MCP 进程内）','异步消费检索访问事件，写 record_access。'],['默认无 EmbeddedJobs（MCP 内）','production compose 未设 HUB_EMBEDDED_WORKER，默认 false。若同时开启内嵌，则与独立 worker 共用租约互斥。']],
+    warn:'文档 DEPLOYMENT_MODES 中写生产「默认规则整合、可配置 HTTP 嵌入」；AppConfig::default 的 embed_provider 是 mock，因此部署时若 .env 未显式给 HUB_EMBED_PROVIDER=http，semantic.ready 仍会是 false。'
+  },
+  'compose-lite':{
+    title:'容器编排 · Personal Lite（docker-compose.lite.yml）',formula:'postgres + auth + mcp（内嵌作业）= 3 个常驻容器；backup-worker 在 jobs profile 下按需 --once',
+    desc:'省掉常驻 backup-worker，把周期调度以 Tokio task 内嵌到 mcp-server。Lite 默认嵌入 off、周期过期/证据清扫关闭（间隔 0），但备份 cron 与整合扫描仍可运行。',
+    kpis:[['3','默认常驻容器'],['1','内嵌调度任务（非进程）'],['+1','手动 --once 临时容器'],['off','默认零嵌入调用']],
+    groups:[{x:245,y:25,w:815,h:595,label:'Docker Compose Lite 网络（数据卷与 Full 兼容）'}],
+    nodes:[agentNode(20,85),humanNode(20,300),mcpHttpNode(275,80,true),authNode(275,270),taskNode(275,465,'EmbeddedJobs','运行于 mcp-server 进程内','HUB_EMBEDDED_WORKER=1','compose lite 默认内嵌调度：备份按 BACKUP_CRON、整合扫描按 24h；expiry_interval=None（清扫关闭），Dreaming 默认关闭。'),pgNode(640,245,5432,true),embedNode(890,45,'off'),llmNode(890,500,false)],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 115 L275 115',color:'#2563eb',protocol:'http',label:'',lx:230,ly:100,detail:'HTTP MCP 服务，RATE_LIMIT_PER_AGENT_RPS 默认保留 50。',auth:'Bearer JWT',failure:'超限 429。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 155 L225 155 L225 295 L275 295',color:'#b96808',protocol:'http',label:'',lx:225,ly:175,detail:'OAuth 端点。',auth:'OAuth 2.1',failure:'Auth 失败影响新令牌。'},
+      {id:'h-auth',from:'human',to:'auth',d:'M190 340 L275 330',color:'#b96808',protocol:'http',label:'',lx:230,ly:360,detail:'控制台。',auth:'Cookie',failure:'未登录跳转。'},
+      {id:'m-au-order',from:'auth',to:'mcp-http',d:'M388 270 L388 180',color:'#64748b',protocol:'control',label:'Auth healthy 后启动',lx:468,ly:225,dash:true,detail:'mcp 等 PG 和 Auth healthy 后启动。',auth:'Compose 启动顺序',failure:'依赖不健康不启动。'},
+      {id:'m-pg',from:'mcp-http',to:'pg',d:'M500 125 L595 125 L595 275 L640 275',color:'#146c5c',protocol:'sql',label:'SQLx 池 8',lx:595,ly:112,detail:'mcp-server HUB_DB_MAX_CONNECTIONS=8，内嵌作业复用同一 store Arc。',auth:'HUB_DB_URL',failure:'PG 不可达 MCP 启动失败。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M500 312 L640 305',color:'#146c5c',protocol:'sql',label:'SQLx',lx:570,ly:293,detail:'Auth 共享存储。',auth:'DSN',failure:'PG 失败 readyz 503。'},
+      {id:'t-pg',from:'embedded-task',to:'pg',d:'M500 510 L590 510 L590 330 L640 330',color:'#6d4aff',protocol:'internal',label:'同进程 trait',lx:590,ly:496,dash:true,detail:'图中箭头表示任务读写同一个 PostgreSQL（实际经上方 mcp-server 持有的 store），不是独立进程到容器的新 TCP 链路。',auth:'共享租约 store',failure:'周期任务失败只记日志。'}
+    ],
+    startup:[['postgres healthy','max_connections=60，shared_buffers=256MB'],['auth healthy','Lite profile，保留 OAuth 与 ACL'],['mcp healthy','embedded_worker=1，embed_provider=off，sweep_h=0'],['内嵌 Tokio task 启动','无需常驻 backup-worker；扫描/备份首轮立即到期判定']],
+    tasks:[['EmbeddedJobs 内嵌循环（关键）','在 mcp-server 内 tokio::spawn；随 MCP 容器停止而停止。WORKER_ID 仍是 "backup-worker"，切换形态时租约桶键一致。'],['expiry_interval = None','Lite 默认 EXPIRY_SWEEP_INTERVAL_H=0，因此常驻循环跳过过期清理与证据保留清理。'],['按需手动容器（未常驻）','docker compose -f docker-compose.lite.yml run --rm backup-worker --once 临时起进程跑完整六段（包含过期与证据清理）后退出。']],
+    warn:'Lite 的「3 个常驻容器」仍包含 auth-server。它支持外部 HTTP OAuth 与控制台；若外部客户端选择自行拉起 stdio 模式连接同一 PG，则由该客户端父进程决定 HUB_STDIO_LOCAL_AGENT 与权限，Compose 文件本身不创建 stdio 进程。'
+  },
+  'embedded-custom':{
+    title:'自定义形态 · MCP 内嵌作业（HUB_EMBEDDED_WORKER=1）',formula:'mcp-server（含 EmbeddedJobs 任务）+ auth-server（按部署需求）+ PostgreSQL；可省独立常驻 worker',
+    desc:'代码注释称可「从三进程收敛为两进程」（指核心服务进程，PG 另算），要求 PG 租约存储；若与独立 backup-worker 并存则形成两个调度宿主。',
+    kpis:[['1','MCP 宿主进程'],['tokio::spawn','内嵌循环形态'],['PG 必需','内存模式拒绝内嵌'],['JobLease','多副本窗口互斥']],
+    groups:[{x:245,y:25,w:815,h:595,label:'自定义服务部署边界（裸进程或容器均可）'}],
+    nodes:[agentNode(20,85),humanNode(20,300),mcpHttpNode(275,80,true),authNode(275,270),taskNode(585,465,'EmbeddedJobs 周期循环','run_periodic_loop · 在 MCP 内运行','30s tick · 同一进程', '作为 mcp-server 的后台 Tokio 任务执行全部周期判定；与 API 请求共享进程与运行时，但使用独立 store Arc 句柄。'),pgNode(640,245,5432,true),embedNode(890,45,'http'),llmNode(890,500,false)],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 115 L275 115',color:'#2563eb',protocol:'http',label:'',lx:230,ly:100,detail:'MCP HTTP 请求。',auth:'Bearer JWT',failure:'正常闸门。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 155 L225 155 L225 295 L275 295',color:'#b96808',protocol:'http',label:'',lx:225,ly:175,detail:'OAuth 获取令牌。',auth:'OAuth 2.1',failure:'Auth 不可用影响新令牌。'},
+      {id:'m-au-order',from:'mcp-http',to:'auth',d:'M388 180 L388 270',color:'#64748b',protocol:'control',label:'启动依赖（可选）',lx:455,ly:225,dash:true,detail:'若用 Compose 编排则保持 depends_on；裸进程部署无此编排约束。',auth:'无运行时回调',failure:'—'},
+      {id:'m-pg',from:'mcp-http',to:'pg',d:'M500 125 L595 125 L595 275 L640 275',color:'#146c5c',protocol:'sql',label:'SQLx 共享库',lx:595,ly:112,detail:'MCP 数据连接池与内嵌作业 store Arc 共用底层 PostgresHubStore。',auth:'HUB_DB_URL',failure:'内嵌要求 shared_rate_store=Some，即 PG 后端。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M500 312 L640 305',color:'#146c5c',protocol:'sql',label:'SQLx',lx:570,ly:293,detail:'Auth 数据访问。',auth:'DSN',failure:'PG 失败退出。'},
+      {id:'spawn-task',from:'mcp-http',to:'embedded-task',d:'M500 160 L560 160 L560 505 L585 505',color:'#6d4aff',protocol:'internal',label:'tokio::spawn',lx:560,ly:415,dash:true,detail:'main.rs 在 cfg.embedded_worker 分支调用 worker::embedded::spawn_embedded，拿到 JoinHandle 但不再额外 fork 进程。',auth:'进程内函数调用',failure:'spawn_embedded 构造失败（如非 PG 或 cron 非法）会让 MCP 启动失败。'},
+      {id:'t-pg',from:'embedded-task',to:'pg',d:'M700 465 L700 350',color:'#146c5c',protocol:'sql',label:'SQLx 读写',lx:772,ly:408,dash:true,detail:'任务通过宿主 store 与 rate_store 访问 PG；图中 PG 位于右侧，箭头仅表示数据读写归属。',auth:'系统作业身份 + PG 租约',failure:'单作业失败下 tick 重试。'}
+    ],
+    startup:[['PostgresHubStore::connect','必须成功，shared_rate_store 必须是 PG 实现'],['spawn_embedded 装配','校验 backup_cron、dreaming_cron 与抽取器依赖'],['后台 Tokio task 启动','返回 JoinHandle 绑定在 if 块内的 _jobs_handle；离开作用域 drop 后任务 detach 继续运行（非 abort），主流程继续'],['axum HTTP 服务启动','绑定 HUB_MCP_BIND，API 与作业并发运行']],
+    tasks:[['EmbeddedJobs 周期任务','与 MCP API 同进程、同 Tokio 多线程运行时；CPU/IO 尖峰会影响同机资源预算。'],['access telemetry writer','每个 MCP 进程始终创建。'],['若再启动独立 backup-worker','两个宿主共享 WORKER_ID 和租约键，租约窗口内互斥，但属于不必要的双调度源；推荐二选一。']],
+    warn:'spawn_embedded 的 JoinHandle 赋给 _jobs_handle 后不做 await，也不做优雅停机钩子；Tokio runtime 随主 HTTP 服务退出而关闭，正在执行的作业由存储事务或补偿机制约束，不应假设有跨进程“跑完再停”的等待。'
+  },
+  'stdio-dev':{
+    title:'纯 stdio / 开发形态（HUB_SERVE_MODE=stdio）',formula:'父进程（本地 Agent / IDE）→ 拉起 1 个 mcp-server stdio 子进程 → InMemoryHubStore（可切 PG）',
+    desc:'没有 TCP 监听，也不需要 HTTP 网关。只有显式设置 HUB_STDIO_LOCAL_AGENT 且 profile=lite 时才获得本地全权限；未设置时 local_auth=None，stdio 又无 HTTP Header 可承载令牌，因此 tools/call 恒返回 AuthRequired。',
+    kpis:[['1','MCP 子进程'],['0','监听端口'],['可切换','内存 / PG 存储'],['lite 限定','无令牌本地桥']],
+    groups:[{x:315,y:45,w:745,h:555,label:'stdio 会话与进程内/外部存储边界'}],
+    nodes:[base('local-parent','external',25,175,205,105,{kicker:'父进程 · 本地客户端',title:'本地 Agent / IDE / 脚本',sub:'创建子进程并持有三根管道',meta:'spawn(mcp-server)',role:'本地客户端负责启动 mcp-server 子进程，通过换行分隔 JSON-RPC 与 stdout 通信，读取 stderr 获取日志。',endpoint:'stdin pipe / stdout pipe / stderr pipe',storage:'不直接读写存储（除非自己另写 DB 客户端）',identity:'父进程拥有子进程环境变量控制权',lifecycle:'父进程关闭 stdin → MCP stdio 循环结束退出；子进程异常退出父进程负责重拉。',failure:'帧解析失败返回 -32700；协议/工具错误按 JSON-RPC 或 ToolCallResult.is_error 返回。',responsibilities:['拉起子进程并传入 HUB_SERVE_MODE=stdio 等环境变量','按行发送 JSON-RPC 请求与读取响应'],sources:[SRC.session,'crates/mcp/src/transport/stdio.rs:7-42']}),stdioNode(355,170,'未设置（示例，tools/call 将拒绝）'),base('store-placeholder','store',840,175,210,105,{})],
+    dynamicStore:true,
+    embedMode:'off',
+    startup:[['父进程 spawn 子进程','设置 HUB_SERVE_MODE=stdio 与 HUB_DB_URL / profile'],['run_stdio 确定身份','启动时读一次 stdio_local_auth_ctx，中途改 env 不提权'],['逐行处理 JSON-RPC','stdin EOF → 返回 Ok → main 退出'],['存储隔离提醒','InMemory 模式每个子进程独立一份数据，重启即失忆']],
+    tasks:[['access writer Tokio task','stdio 进程同样装配访问统计异步写回（内存或 PG）。'],['EmbeddedJobs 默认不启动','只有显式 HUB_EMBEDDED_WORKER=1 才装配，且 InMemory 模式会直接报错拒绝。'],['无网络监听线程/端口','stdio 模式下不执行 TcpListener::bind 和 axum::serve。']],
+    warn:'stdio 本地全权限并非“任何 stdio 都自动拥有”：stdio_local_auth_ctx 只有读到非空 HUB_STDIO_LOCAL_AGENT 才返回 AuthCtx；且 profile 必须为 lite，否则返回 InvalidArgument 导致 stdio 启动失败。'
+  }
+};
+
+// Build stdio-dev nodes/edges dynamically according to selected storage.
+let stdioUsePg=false;
+function getScenarioData(key){
+  const s=scenarios[key];
+  if(!s.dynamicStore)return s;
+  const std=stdioNode(355,170,'未设置（示例）');
+  std.meta='HUB_SERVE_MODE=stdio';
+  std.role='独立 stdio 模式仅启动一个 mcp-server 进程，不开 HTTP 端口。身份取决于 HUB_STDIO_LOCAL_AGENT 与 profile。';
+  const storeNode=stdioUsePg?pgNode(840,175,5432,true):memNode(840,175);
+  storeNode.id='dev-store';
+  const extra=llmNode(840,455,false);extra.x=840;extra.y=455;
+  const emb=embedNode(840,50,'off');
+  const nodes=[s.nodes[0],std,emb,storeNode,extra];
+  const edges=[
+    {id:'p-s',from:'local-parent',to:'mcp-stdio',d:'M230 215 L290 215 L290 218 L355 218',color:'#6d4aff',protocol:'stdio',label:'JSON-RPC 行帧',lx:292,ly:195,detail:'父进程通过 stdin 写一行 JSON-RPC，子进程向 stdout 写一行响应；日志走 stderr。',auth:'启动时 local_auth 固定：无 HUB_STDIO_LOCAL_AGENT 则 local_auth=None、tools/call 恒 AuthRequired；有且 lite 则全权限。',failure:'stdout 被非协议日志污染会破坏客户端帧解析，因此日志定向 stderr。'},
+    {id:'s-store',from:'mcp-stdio',to:'dev-store',d:stdioUsePg?'M595 220 L720 220 L720 225 L840 225':'M595 225 L840 225',color:stdioUsePg?'#146c5c':'#6d4aff',protocol:stdioUsePg?'sql':'internal',label:stdioUsePg?'SQLx TCP :5432':'进程内 trait 调用',lx:715,ly:204,dash:!stdioUsePg,detail:stdioUsePg?'配置 postgres 连接串时连接外部/本地 PG，执行迁移并可持久化。':'未配置 PG 连接串时连接进程内 InMemoryHubStore；不跨进程共享，重启即失忆。',auth:stdioUsePg?'数据库 DSN':'进程内对象访问',failure:stdioUsePg?'PG 连接失败默认退出（可显式内存回退）。':'进程退出数据丢失。'},
+    {id:'s-em',from:'mcp-stdio',to:'embed',d:'M595 180 L840 95',color:'#6d4aff',protocol:'internal',label:'进程内 Embedder',lx:718,ly:120,dash:true,detail:'embedder 在 stdio 进程内构建；off 不计算向量。',auth:'无外部调用（off）',failure:'嵌入失败按写入/检索降级规则。'}
+  ];
+  return Object.assign({},s,{nodes,edges});
+}
+
+let currentScenario='desktop-lite', selectedNodeId='desktop', selectedEdgeId=null, zoom=0;
+function nodeById(list,id){return list.find(n=>n.id===id);}
+function renderScenario(key){
+  currentScenario=key;
+  $$('#scenario-bar .scenario-btn').forEach(b=>b.classList.toggle('active',b.dataset.scenario===key));
+  const s=getScenarioData(key);
+  selectedNodeId=s.nodes.some(n=>n.id===(key==='stdio-dev'?'mcp-stdio':'desktop'))?(key==='stdio-dev'?'mcp-stdio':'desktop'):s.nodes.find(n=>n.kind==='process')?.id||s.nodes[0].id;
+  selectedEdgeId=null;
+  $('#node-search').value='';$('#edge-filter').value='';$('#edge-filter').value='all';
+  zoom=0;applyZoom();
+  $('#scenario-summary').innerHTML='<div><h3>'+esc(s.title)+'</h3><p>'+esc(s.desc)+'</p><div class="formula" style="margin-top:8px;display:inline-block">'+esc(s.formula)+'</div></div><div class="summary-kpis">'+s.kpis.map(k=>'<span class="kpi-pill"><b>'+esc(k[0])+'</b>'+esc(k[1])+'</span>').join('')+(s.dynamicStore?'<button class="small-btn" id="toggle-stdio-store" type="button">切换存储为 '+(stdioUsePg?'InMemory':'PostgreSQL')+'</button>':'')+'</div>';
+  if(s.dynamicStore)$('#toggle-stdio-store').addEventListener('click',()=>{stdioUsePg=!stdioUsePg;renderScenario('stdio-dev');});
+  renderGraph();
+  renderNodeInspector(s,selectedNodeId);
+  $('#startup-steps').innerHTML=s.startup.map((x,i)=>'<div class="startup-step"><b><span class="step-num">'+(i+1)+'</span>'+esc(x[0])+'</b><span>'+esc(x[1])+'</span></div>').join('');
+  $('#task-cards').innerHTML=s.tasks.map(t=>'<div class="task-card"><b>'+esc(t[0])+'</b><p>'+esc(t[1])+'</p></div>').join('')+(s.warn?'<div class="callout warn" style="margin:0;grid-column:1/-1"><strong>运维注意：</strong>'+esc(s.warn)+'</div>':'');
+}
+function edgeLabelWidth(text){let w=16;for(const c of String(text)){w+=c.charCodeAt(0)>255?11:6.5;}return Math.max(30,Math.round(w));}
+function renderGraph(){
+  const s=getScenarioData(currentScenario);
+  const q=$('#node-search').value.trim().toLowerCase();
+  const protocol=$('#edge-filter').value;
+  const matchNode=n=>!q||[n.title,n.sub,n.meta,n.role,n.kicker].join(' ').toLowerCase().includes(q);
+  const matched=new Set(s.nodes.filter(matchNode).map(n=>n.id));
+  const colors={};
+  let out='<defs>'+['#2563eb','#146c5c','#6d4aff','#b96808','#64748b'].map(c=>'<marker id="arr-'+c.slice(1)+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="'+c+'"/></marker>').join('')+'</defs>';
+  (s.groups||[]).forEach(g=>{out+='<rect class="group-box" x="'+g.x+'" y="'+g.y+'" width="'+g.w+'" height="'+g.h+'" rx="18"/><text class="group-label" x="'+(g.x+15)+'" y="'+(g.y+22)+'">'+esc(g.label)+'</text>';});
+  // Draw edges first so nodes cover endpoints.
+  s.edges.forEach(e=>{
+    const fromMatch=matched.has(e.from),toMatch=matched.has(e.to);
+    const pMatch=protocol==='all'||e.protocol===protocol;
+    const dim=!(fromMatch&&toMatch&&pMatch)||(q&&(!fromMatch&&!toMatch));
+    const sel=selectedEdgeId===e.id||(!selectedEdgeId&&selectedNodeId&&(e.from===selectedNodeId||e.to===selectedNodeId));
+    const dash=e.dash?'stroke-dasharray="6 4"':'';
+    const marker='url(#arr-'+String(e.color||'#64748b').slice(1)+')';
+    const cls='edge'+(sel?' selected':'')+(dim?' dimmed':'');
+    out+='<g class="'+cls+'" data-edge="'+e.id+'" tabindex="0" role="button" aria-label="连线 '+esc(e.label||e.protocol)+'">';
+    out+='<path class="edge-hit" d="'+e.d+'"/>';
+    out+='<path class="edge-path" d="'+e.d+'" style="stroke:'+(e.color||'#64748b')+'" '+dash+' marker-end="'+marker+'"/>';
+    if(e.label){
+      const w=edgeLabelWidth(e.label);
+      out+='<rect class="edge-label-bg" x="'+(e.lx-w/2)+'" y="'+(e.ly-10)+'" width="'+w+'" height="20" rx="6"/>';
+      out+='<text class="edge-label" x="'+e.lx+'" y="'+(e.ly+4)+'" text-anchor="middle">'+esc(e.label)+'</text>';
+    }
+    out+='<title>'+esc(e.detail)+'</title></g>';
+  });
+  s.nodes.forEach(n=>{
+    const dim=!matched.has(n.id);
+    const sel=selectedNodeId===n.id&&!selectedEdgeId;
+    const fillColor=n.kind==='process'?'#146c5c':n.kind==='store'?'#146c5c':n.kind==='task'||n.kind==='internal'?'#6d4aff':'#2563eb';
+    out+='<g class="node k-'+n.kind+(n.optional?' optional':'')+(dim?' dimmed':'')+(sel?' selected':'')+'" data-node="'+n.id+'" transform="translate('+n.x+' '+n.y+')" tabindex="0" role="button" aria-label="节点 '+esc(n.title)+'">';
+    out+='<rect class="node-box" width="'+n.w+'" height="'+n.h+'" rx="13"/>';
+    out+='<rect width="5" height="'+(n.h-24)+'" x="0" y="12" rx="2.5" fill="'+fillColor+'"/>';
+    out+='<text class="n-kicker" x="14" y="20">'+esc(n.kicker)+'</text>';
+    out+='<text class="n-title" x="14" y="40">'+esc(n.title)+'</text>';
+    out+='<text class="n-sub" x="14" y="59">'+esc(n.sub)+'</text>';
+    const metaText=n.meta.length>29?n.meta.slice(0,28)+'…':n.meta;
+    out+='<text class="n-meta" x="14" y="'+(n.h-13)+'">'+esc(metaText)+'</text>';
+    out+='<title>'+esc(n.role)+'</title></g>';
+  });
+  const svg=$('#topology-svg');
+  svg.innerHTML=out;
+  $$('[data-node]',svg).forEach(el=>{
+    const go=()=>{selectedNodeId=el.dataset.node;selectedEdgeId=null;renderGraph();renderNodeInspector(s,selectedNodeId);};
+    el.addEventListener('click',go);el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();go();}});
+  });
+  $$('[data-edge]',svg).forEach(el=>{
+    const go=()=>{selectedEdgeId=el.dataset.edge;selectedNodeId=null;renderGraph();renderEdgeInspector(s,selectedEdgeId);};
+    el.addEventListener('click',go);el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();go();}});
+  });
+}
+function updateSelectionBar(html){
+  $('#graph-selection-bar').innerHTML=html+'<button class="small-btn" id="show-inspector" type="button">查看下方详情</button>';
+  $('#show-inspector').addEventListener('click',()=>$('#node-inspector').scrollIntoView({behavior:'smooth',block:'center'}));
+}
+function renderNodeInspector(s,id){
+  const n=nodeById(s.nodes,id);if(!n)return;
+  const kindLabel={process:'独立 OS 进程',store:'数据存储 / 存储后端',task:'进程内任务 / 非 PID 说明',internal:'进程内组件',external:'外部参与者 / 服务'}[n.kind]||n.kind;
+  updateSelectionBar('<span><strong>已选节点：'+esc(n.title)+'</strong> · '+esc(n.endpoint)+'</span>');
+  $('#node-inspector').innerHTML='<div class="inspector-kicker">'+esc(kindLabel)+'</div><h3>'+esc(n.title)+'</h3><p class="inspector-lead" style="margin-bottom:0">'+esc(n.role)+'</p><div class="badges">'+(n.optional?'<span class="badge amber">可选 / 默认未启用</span>':'')+'<span class="badge brand">'+esc(n.kicker)+'</span></div><div class="inspector-wide-grid"><section><h4>运行与边界参数</h4><dl class="meta-grid"><div class="meta-row"><dt>监听 / 通信接口</dt><dd>'+esc(n.endpoint)+'</dd></div><div class="meta-row"><dt>存储与连接</dt><dd>'+esc(n.storage)+'</dd></div><div class="meta-row"><dt>身份与权限边界</dt><dd>'+esc(n.identity)+'</dd></div><div class="meta-row"><dt>生命周期</dt><dd>'+esc(n.lifecycle)+'</dd></div></dl></section><section><h4>核心职责</h4><ul class="clean-list">'+n.responsibilities.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul><h4 style="margin-top:14px">故障与降级语义</h4><div class="callout warn" style="margin-bottom:0">'+esc(n.failure)+'</div></section><section>'+(n.tasks&&n.tasks.length?'<h4>相关进程内任务</h4><ul class="clean-list" style="margin-bottom:14px">'+n.tasks.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'')+'<h4>源码位置</h4><div class="source-chips">'+srcHtml(n.sources)+'</div></section></div>';
+}
+function renderEdgeInspector(s,id){
+  const e=s.edges.find(x=>x.id===id);if(!e)return;
+  const f=nodeById(s.nodes,e.from),t=nodeById(s.nodes,e.to);
+  updateSelectionBar('<span><strong>已选连线：'+esc(e.label||e.protocol)+'</strong> · '+esc(f?f.title:e.from)+' → '+esc(t?t.title:e.to)+'</span>');
+  $('#node-inspector').innerHTML='<div class="inspector-kicker">通信与依赖边 · '+esc(e.protocol)+'</div><h3>'+esc(e.label||e.protocol)+'</h3><p class="inspector-lead" style="margin-bottom:0"><b>'+esc(f?f.title:e.from)+'</b> → <b>'+esc(t?t.title:e.to)+'</b></p><div class="inspector-wide-grid"><section><h4>链路说明</h4><div class="callout info" style="margin-top:0">'+esc(e.detail)+'</div></section><section><dl class="meta-grid"><div class="meta-row"><dt>协议与形态</dt><dd>'+esc(e.protocol)+' · '+(e.dash?'虚线：可选、托管或进程内关系':'实线：默认主要链路')+'</dd></div><div class="meta-row"><dt>鉴权 / 信任边界</dt><dd>'+esc(e.auth)+'</dd></div></dl></section><section><div class="meta-row"><div style="font-size:11px;color:var(--subtle);font-weight:700">失败与降级行为</div><div style="font-size:12.5px;margin-top:3px">'+esc(e.failure)+'</div></div><div class="inspector-actions"><button class="small-btn" id="jump-from-node" type="button">查看起点</button><button class="small-btn" id="jump-to-node" type="button">查看终点</button></div></section></div>';
+  $('#jump-from-node').addEventListener('click',()=>{selectedNodeId=e.from;selectedEdgeId=null;renderGraph();renderNodeInspector(s,e.from);});
+  $('#jump-to-node').addEventListener('click',()=>{selectedNodeId=e.to;selectedEdgeId=null;renderGraph();renderNodeInspector(s,e.to);});
+}
+function applyZoom(){
+  const stage=$('#svg-stage');
+  if(zoom===0){stage.style.width='100%';$('#zoom-label').textContent='适应宽度';}
+  else{stage.style.width=Math.round(1080*zoom)+'px';$('#zoom-label').textContent=Math.round(zoom*100)+'%';}
+}
+$$('#scenario-bar .scenario-btn').forEach(b=>b.addEventListener('click',()=>renderScenario(b.dataset.scenario)));
+$('#node-search').addEventListener('input',renderGraph);
+$('#edge-filter').addEventListener('change',renderGraph);
+$('#zoom-in').addEventListener('click',()=>{zoom=zoom||1;zoom=Math.min(1.8,Math.round((zoom+0.15)*100)/100);applyZoom();});
+$('#zoom-out').addEventListener('click',()=>{zoom=zoom||1;zoom=Math.max(0.65,Math.round((zoom-0.15)*100)/100);applyZoom();});
+$('#graph-reset').addEventListener('click',()=>renderScenario(currentScenario));
+
+// Workflows
+const F={
+  mcpHttp:'MCP HTTP Transport', auth:'auth-server', pg:'PostgreSQL', dispatch:'JSON-RPC / ToolDispatcher', svc:'Domain Service', dbEmbed:'Embedder（可选）', extEmbed:'外部 Embed 服务', extLLM:'外部 LLM（可选）', console:'人类控制台', desktop:'桌面 Go Hub', worker:'后台作业宿主', human:'调用方 / Agent'
+};
+function st(title,actor,badge,text,detail,guard,fail,io,sources,extra){return Object.assign({title,actor,badge,text,detail,guard,fail,io,sources},extra||{});}
+const flows={
+  gate:{title:'MCP 请求与权限治理闸门',summary:'HTTP 传输层负责连接、Origin、离线验签与限流；JSON-RPC 层负责工具 scope、Eva 会话引导、拦截器与动态工具分发。',triggers:['POST /mcp','POST /messages（旧 SSE）','stdio JSON-RPC 帧'],states:['协议版本：2026-07-28（主） / 2025-11-25（回退）','工具 scope：memory:read / memory:write / memory:admin','Eva Bootstrap Stamp：内存 HashMap，默认 TTL 1800s'],invariants:['tools/call 缺少 AuthCtx 一律拒绝（stdio 只有显式本地代理配置才有 local_auth）。','通配 ACL（*）只允许 stdio 本地桥使用；TokenValidator 会丢弃令牌里的 * grant。','GET /mcp 返回 405；/sse 与 /messages 在 30s HTTP 请求超时层之外。','Eva gate 检查用 session_key_for：键为 {account_id}:{mcp-session-id}（有请求头）或 {account_id}:{agent_id}（无请求头）。'],steps:[
+    st('进入 HTTP 路由与中间件',F.mcpHttp,'HTTP','axum 先执行 DefaultBodyLimit（默认 256KB）和 30s 请求硬超时，随后进入 handle_http_mcp。','/mcp 与 /mcp/ 都挂同一 handler。TraceLayer 记录访问日志。','超限 body 在缓冲前由 axum 拒绝；路由层超时不作用于后 merge 的旧 SSE 长流。','超大请求 413 / 超时；handler 内另有 body.len() 二次保护。','POST body + HeaderMap → 受大小/时限约束的 handler 输入',['crates/mcp/src/transport/http.rs:10-33']),
+    st('Origin 校验与 Bearer 离线验签',F.mcpHttp,'同步安全闸门','若 allowed_origins 非空且请求带 Origin，必须在白名单内；有 Bearer 则本地验签得到 AuthCtx，无 Bearer 时 auth=None。','BearerIntrospector 调 AccessTokenManager.verify，再由 TokenValidator 检查 exp、iss、aud、sub、account 并过滤 * grant。','防 DNS rebinding 的 Origin 检查只在配置了白名单且请求携带 Origin 时拒绝。','Origin 不符 403；令牌验签失败直接 401，不进入 handler 后续逻辑。','Authorization / Origin → Option<AuthCtx> 或 HTTP 错误',['crates/mcp/src/transport/http.rs:141-186','crates/bins/mcp-server/src/main.rs:526-559','crates/authz/src/validator.rs:55-115']),
+    st('按 Agent 限流与解析 JSON-RPC',F.mcpHttp,'PG 共享桶','有 AuthCtx 时先查一次令牌桶；batch 数组不超过 32 条，其中每条 tools/call 还会单独扣一次令牌。','PG 模式用 PostgresRateLimitStore 共享桶，多副本配额一致；默认 50 RPS。通知帧（无 id 且 notifications/*）不进入响应数组。','轻量方法 tools/list、initialize、ping 不在 batch 内额外扣令牌。','超限返回 429（单请求）或对应元素的 JSON-RPC 错误对象（batch）；batch >32 整批 -32602。','原始 UTF-8 → JsonRpcRequest 或 JsonRpcRequest[]',['crates/mcp/src/transport/http.rs:186-265','crates/mcp/src/transport/dispatch.rs:293-299']),
+    st('协议元数据方法分流',F.dispatch,'JSON-RPC 2.0','initialize / server/discover 返回能力并协商协议版本；ping 回空对象；tools/list 可按身份追加私有动态工具。','校验 jsonrpc=="2.0" 且 method 非空。tools/list 对有身份会话查询 list_dynamic_tool_definitions，返回私有列表。','未认证 tools/list 返回基础静态清单。','未知方法返回 -32601；非法参数 -32602。','JsonRpcRequest → initialize/discover/tools/list/ping 响应',['crates/mcp/src/transport/dispatch.rs:15-83']),
+    st('tools/call：校验身份与工具 scope',F.dispatch,'Fail-Closed','提取 name 与 arguments；要求 auth 存在，再查 required_scope_for_tool 判断 Scope。','required_scope_for_tool 来自静态 TOOL_SCOPE_MAP。未知工具名没有该表条目，会继续进入后续分发再报未知工具。','显式要求身份先于一切工具执行。','无身份 E_AUTH_REQUIRED；scope 不足 E_INSUFFICIENT_SCOPE（JSON-RPC 错误响应）。','name + arguments + AuthCtx → 通过 scope 的调用',['crates/mcp/src/transport/dispatch.rs:85-127','crates/mcp/src/schema.rs']),
+    st('Eva Bootstrap Gate（会话 TTL）',F.dispatch,'默认开启','除 eva_bootstrap 自身与 is_read_only_tool 判定的只读工具外，非只读调用要求当前 session_key 的引导戳在 TTL 内。','引导戳记录 stamped_at、governance_mode 与核心文件 sha256 拼接指纹；读取时 purge 过期记录。','HUB_EVA_BOOTSTRAP_GATE 默认 true；工具被标为只读时不强制引导。','未引导返回 HTTP/JSON-RPC 外层成功包裹的 ToolCallResult.is_error=true，code=HUB_EVA_BOOTSTRAP_REQUIRED，retryable=true。','session_key → 允许执行或“需先引导”结果',['crates/mcp/src/transport/dispatch.rs:129-168','crates/mcp/src/transport/mod.rs:175-255']),
+    st('可选 CJS 拦截器前置钩子',F.dispatch,'Feature + 配置双开关','若编译启用 feature adapter-cjs 且 CjsAdapterConfig.enabled=true，调用 intercept_tool_call 改写参数或直接短路返回。','支持创界山接入层的特征检测、分类或临时工具处理；未编译 feature 时 interceptor 固定 None。','默认拦截器不存在；短路结果不再走标准 dispatch。','拦截器 Err 转成 JSON-RPC error；Ok(None) 则继续使用（可能被改写的）arguments。','arguments → 改写后的 arguments 或短路 ToolCallResult',['crates/bins/mcp-server/src/main.rs:377-392','crates/mcp/src/transport/dispatch.rs:170-198']),
+    st('ToolDispatcher 会话分发',F.dispatch,'同步执行','dispatch_in_session 支持核心静态工具与账户/会话级 tmp_* 临时工具，查找对应服务方法。','具体工具处理函数先反序列化参数为强类型 struct，再调用 mem-core 服务。','反序列化失败转 invalid_args，不进入领域服务。','未知工具、服务未装配或参数不合法返回 ToolCallResult::error。','AuthCtx + session_key + name/args → 服务调用',['crates/mcp/src/tools/mod.rs:380-455','crates/mcp/src/transport/dispatch.rs:199-225']),
+    st('服务层账户作用域与 ACL',F.svc,'领域闸门','服务调用 access::ensure_read / ensure_write 或 require_*，并用 scope_name(account_id, namespace) 包装 AccountScopedStore。','首次 memory_put 会先 ensure_namespace 让首个写入者成为 owner 并获得授权，再做 require_write。命名空间输入先做合法性校验。','显式单命名空间无权限必须报错；不能静默吞成空数组。跨账户前缀由内部键隔离。','无 scope/ACL 返回 InsufficientScope / AccessDenied；越权枚举被视为 NotFound（部分查询按领域约定）。','可见 namespace → 内部 account_id/namespace 与权限确认',['crates/mem-core/src/access.rs','crates/mem-core/src/account_scope.rs','crates/mem-core/src/memory_service.rs:395-405']),
+    st('领域执行、持久化与结果封装',F.svc,'返回调用方','服务读写存储、可选外部模型或缓存，工具层剥离向量等内部大字段后封装 ToolCallResult。','eva_bootstrap 成功且无 requires_reacknowledge 时，transport 在 dispatch.rs 后段将 session_key 写入 bootstrapped_sessions。','成功 eva_bootstrap 才盖会话引导戳；需要重新确认章程时不盖章。','部分后段写回（如缓存失效、关系溯源）失败只告警，具体以对应步骤契约返回。','MemoryEntry / Report / JSON → ToolCallResult → JSON-RPC 响应',['crates/mcp/src/transport/dispatch.rs:210-260','crates/mem-core/src/memory_service.rs:395-592'])]},
+
+  oauth:{title:'OAuth 2.1 令牌签发与 MCP 离线验签',summary:'auth-server 负责身份、授权与令牌签发；mcp-server 与授权服务共享 HMAC 密钥、issuer 与 resource URI，请求时本地验签。',triggers:['POST /oauth/register','GET /oauth/authorize + POST /oauth/consent/submit','POST /oauth/token','Authorization: Bearer'],states:['授权码：内存 HashMap，TTL 300s，used 标志单次使用','Refresh Token Family：内存 TokenFamilyManager，轮换与重放检测','Access Token：无状态三段 HS256 JWT，默认 TTL 3600s'],invariants:['DCR 的 owner_account_id 来自会话或注册令牌，绝不取请求体。','账户授权码页要求登录且 Agent 属于当前账户；scope 与 grants 上限受注册 max_scopes 约束。','auth-server 重启后，已签发 access JWT 在过期前仍可离线验签；未使用授权码与 refresh family 会失效。','MCP 启动 depends_on Auth 不等于运行时调用 Auth；撤销 refresh token 不会即时吊销已签发的无状态 access JWT。'],steps:[
+    st('客户端注册（DCR）与归属绑定',F.auth,'RFC 7591','客户端 POST /oauth/register；必须携带登录 Cookie 会话或账户注册令牌。','AgentOAuthServer.register 校验 agent_id、kind(service/assistant/worker)、redirect_uri 与 max_scopes（默认 read+write），client_secret 可空表示公共客户端。','requester_account 优先会话 Cookie，其次注册令牌；两者都无返回 401 account_required。','重复/非法参数返回 400；未认证返回 401。','注册请求 + 会话/注册令牌 → AgentRecord（写入 PG）',['crates/auth-web/src/routes/oauth.rs:44-90','crates/auth-web/src/oauth_flow.rs:175-275']),
+    st('选择机器凭证流或授权码 + PKCE',F.human,'三种 grant_type','机器 Agent 走 client_credentials；需要人类确认/委托时走 authorization_code + PKCE；之后用 refresh_token 轮换。','authorize 元数据声明支持 authorization_code、refresh_token、client_credentials；PKCE 仅声明 S256。','公共客户端无 client_secret，只能走 PKCE 授权码。','不支持的 grant_type 返回参数错误。','grant_type 与凭据 → 对应分支',['crates/auth-web/src/routes/oauth.rs:17-35','crates/auth-web/src/oauth_flow.rs:300-335']),
+    st('机器流：校验 Agent 状态与 secret',F.auth,'client_credentials','从 PG 读取 Agent，核对机密客户端 secret、Agent/账户状态与请求的 scope/resource。','签发前从存储读取账户归属与 grants 信息；令牌 aud 必须是配置的 resource URI（或请求合法 resource 按实现约束）。','令牌中的 grants 是该 Agent 获批范围，不能超出账户边界。','凭据错误、Agent 停用或越权 scope 拒绝签发。','client_id + client_secret → TokenResponse',['crates/auth-web/src/oauth_flow.rs:306-330,335-420']),
+    st('人类同意与签发授权码',F.console,'Authorization Code','GET /oauth/authorize 要求已登录且 agent.owner_account_id==当前账户；同意提交再次从服务端重验参数。','handle_consent 不信任表单自述 code_challenge_method，固定重建为 S256 并调用 validate_authorize；授权码记录账户、redirect_uri、challenge、scopes、grants 与 300s 过期时间。','CSRF Origin 校验、Session Cookie、redirect_uri 与 max_scopes 限制。','拒绝勾选 allow 返回 400；跨账户 Agent 返回 403。','同意表单 → 302 回调携带 code 与 state',['crates/auth-web/src/routes/oauth.rs:93-245']),
+    st('授权码换令牌 / 刷新令牌轮换',F.auth,'PKCE + Family','authorization_code 分支校验 code 未用、未过期、client/redirect_uri 一致并 verify_pkce_s256；refresh_token 分支走 families 轮换。','授权码标记 used 后签发 access + refresh；刷新族检测旧 token 重放并撤销整个 family。','授权码存进程内存 RwLock<HashMap>；刷新族同样内存管理（单副本假设）。','多副本部署若请求落到不同 Auth 实例，内存授权码/刷新族不共享；重启后这些内存态清空。','code+verifier 或 refresh_token → 新 TokenResponse',['crates/auth-web/src/oauth_flow.rs:1-20,331-475']),
+    st('签发 HS256 JWT 并绑定受众',F.auth,'Access Token','AccessTokenManager 用 HUB_TOKEN_SECRET 签发包含 sub、iss、aud、client_id、account、scopes、grants、iat/exp、jti 的 JWT。','account claim 是账户沙箱边界，缺失会让新版校验器直接拒收。','Auth 与 MCP 必须配置一致的 HUB_TOKEN_SECRET、AUTH_ISSUER、HUB_RESOURCE_URI。','issuer/audience 配错不会导致启动互相报错，但 MCP 会拒绝签出的令牌。','签发上下文 → access_token（默认 3600s）',['crates/auth-core/src/access_token.rs','crates/authz/src/validator.rs:15-45']),
+    st('MCP 本地验签与构造 AuthCtx',F.mcpHttp,'离线 · 零 Auth RPC','MCP 收到 Bearer 后本地 verify 签名与过期，再检查 iss、aud、sub、account，过滤通配 grant 并生成 AuthCtx。','AuthCtx 包含 agent_id、account_id、scopes、acl；后续请求限流以 agent_id 为键。','aud 必须严格等于本服务 resource URI（RFC 8707），iss 必须等于配置的 issuer。','签名错/exp/iss 不符返回 AuthRequired；aud 不符返回 InsufficientScope。','JWT → 已验证 AuthCtx',['crates/bins/mcp-server/src/main.rs:526-559','crates/authz/src/validator.rs:48-115']),
+    st('撤销与刷新族维护',F.auth,'RFC 7009 / 内省','/oauth/revoke 在客户端认证后调用 revoke_for_client，只能撤销属于该 client 的 refresh family；/oauth/introspect 供显式 RPC 查询者使用。','内省端点要求客户端认证；MCP 主请求路径不用它。','撤销按 client_id 归属隔离，防止跨客户端撤销他人令牌。','access token 本身无服务端状态黑名单，离线验签下自然存活至 exp（除非轮换共享密钥并重启各服务）。','refresh token + client auth → 撤销结果',['crates/auth-web/src/oauth_flow.rs:590-615,1112-1160','crates/auth-web/src/routes/mod.rs:93-101'])]},
+
+  write:{title:'记忆写入、业务键修订与事实取代',summary:'memory_put 同时承担新建与同 key 修订；显式 supersedes 用于取代另一条 active 记忆。嵌入是可选增强，失败不阻塞正文落库。',triggers:['memory_put','memory_update（修订分支）'],states:['MemoryStatus：active · archived · merged','RetentionTier：新建默认 L1；pinned 或 Identity/Schema 层为 L0','provenance 来源级别受 AC-05 防静默升格约束'],invariants:['同 namespace + key 非 merged 时走 upsert 修订：version+1，乐观锁 expected=旧版本，冲突返回 Conflict。','model_inferred 不能静默 supersedes 非模型推断来源的旧记忆；upsert 也不能借请求把低信任来源升格。','supersedes 新建与旧条目封堵是顺序操作，不是单个数据库事务：旧条目封堵后若关系边写失败，只告警并可能缺溯源关系。','embedding=NULL 不影响正文、版本历史与词法检索。'],condition:'write',steps:[
+    st('参数与凭证/PII 写入闸门',F.svc,'默认 log','validate_new 校验字段与 TTL 等边界；check_write_gate 检查 content 与 metadata 中的敏感凭证和高敏 PII。','权威检测复用 domain::contains_sensitive_credentials 与 redaction::redact。HUB_EVA_WRITE_GATE 默认 log：命中只写告警并放行；enforce 拒绝；off 关闭。','日志只记命中类别/数量，不写敏感原文。','enforce 返回 InvalidArgument（BL-06/RD-06）；默认 log 允许正文继续写。','PutRequest → 通过校验的请求',['crates/mem-core/src/memory_service.rs:225-260,395-399','crates/common/src/config.rs:390-392']),
+    st('命名空间注册与写权限',F.svc,'账户沙箱','access.ensure_namespace 使首次写入方成为 owner 并获授权；随后 require_write 检查写 scope 与命名空间 ACL。','scoped = AccountScopedStore(store, auth.account_id)，后续键都映射为内部 {account_id}/{namespace}。','owner 首次注册先于写 ACL 检查；已有命名空间不能借此抢 ownership。','无权限返回授权错误，不写任何记录。','namespace + AuthCtx → AccountScopedStore',['crates/mem-core/src/memory_service.rs:400-405','crates/mem-core/src/access.rs']),
+    st('supersedes 目标预检（若传入）',F.svc,'取代保护','读取目标条目：必须存在且 status=active；若新旧 key 同时存在且相同则拒绝；检查 AC-05 来源级别。','若新内容 provenance=ModelInferred 而旧条目不是 ModelInferred，拒绝静默取代。','同 key 更新应走 upsert，不能同时指定 supersedes 指向自己。','目标非 active、同 key、来源降级保护任一失败即整体不写。','supersedes UUID → 待封堵旧条目快照',['crates/mem-core/src/memory_service.rs:408-436']),
+    st('分支判断：同 key 已存在？',F.svc,'Upsert vs Insert','有 key 且 get_by_key 找到非 merged 条目 → 进入修订分支；否则进入新建 v1 分支。','merged 状态的同 key 允许重新启用为全新条目。修订分支禁止 provenance 的静默升格。','修订分支字段更新规则：content/tags/metadata 覆盖，scene/layer/有效期等仅 Some 时覆盖，避免 None 误清空。','并发修改同一版本时 store.revise(..., expected) 返回 Conflict。','namespace + key → 修订分支或新建分支',['crates/mem-core/src/memory_service.rs:438-505']),
+    st('可选向量计算（按当前条件）',F.dbEmbed,'外部或跳过','根据 HUB_EMBED_PROVIDER 决定是否调用 embedder；失败返回 (None, None)，不阻塞写入。','off：DisabledEmbedder 直接 (None,None)；mock：本地 SHA-256 伪向量（无语义）；http：向外部 /embeddings 请求并 L2 归一化。','只有 is_enabled 为 true 才实际计算。','http 网络失败/超时或返回异常被映射为无向量；条目仍可写。','content → (Option<embedding>, Option<model_id>)',['crates/mem-core/src/memory_service.rs:374-390']),
+    st('写入 PG 与版本历史',F.pg,'SQLx','新建走 insert_initial（version=1，status=active）；修订走 revise(updated, expected_version, VersionChange::Updated)。','修订时 version 加 1；若原条目是 Archived，修订后恢复为 Active。', '乐观锁版本不匹配时数据库层拒绝覆盖。','数据库唯一约束、外键或版本冲突显式向上返回。','MemoryEntry → memories + memory_versions',['crates/mem-core/src/memory_service.rs:475-508']),
+    st('旧条目有效期封堵与溯源边',F.pg,'仅新建 + supersedes','新条目保存成功后，若存在 supersede_target：设旧条目 valid_until=occurred_at 或 now，版本+1 写修订。','随后写 MemoryRelationKind::Supersedes（新条目 → 旧条目，confidence=1.0）。','只有旧条目 ID 与新条目不同才执行。','关系边写入失败仅 tracing::warn!（注释明确说明：旧条目已封堵，溯源链可能缺失）。','saved + old_entry → 时间有效区间封闭 + 关系边',['crates/mem-core/src/memory_service.rs:551-589']),
+    st('失效 Injected Context 缓存并返回',F.svc,'缓存一致性','invalidate_context_cache 删除该账户/命名空间（或当前上下文范围）的缓存项，最后返回 MemoryEntry。','update/delete 路径同样调用缓存失效；工具层输出前剥离 embedding 字段。','缓存是派生数据，失效失败不应伪装成主写失败（按实现记录告警）。','主存储已成功后，缓存失效异常不撤销已写入记忆。','命名空间 → cache 失效 → 返回条目',['crates/mem-core/src/memory_service.rs:270-280,501-505,590-592'])]},
+
+  read:{title:'混合检索、阈值拒绝与上下文注入',summary:'memory_search 走 HybridRetriever 双路/词法召回、融合与 MMR；memory_context_get 则是按 token 预算构建会话必读包并带短 TTL 缓存。',triggers:['memory_search','memory_context_get','memory_context_feedback'],states:['默认 min_score：0.65（请求显式 > 场景阈值 > 全局）','soft_timeout_ms：默认 500ms（共享 deadline）','Context Cache TTL：默认 60s，上限 min(ttl,3600)'],invariants:['先 ensure_read，再把命名空间映射为 account_id/namespace；返回前剥离账户前缀。','min_score 在 MMR 之前过滤，避免先选满 top_k 再删低分导致返回条数不足。','默认 L0/L1（HotWarm tier_scope）已由 HybridRetriever::base_filter 下推存储/SQL 过滤，memory_service 再做防御性复核。','访问统计热路径只投递异步 channel；命中写回失败只告警，不让搜索失败。'],condition:'read',steps:[
+    st('读权限检查与查询预处理',F.svc,'Read + ACL','DefaultMemoryService.search 先 require_read；随后 q.namespace 转为内部 account 前缀并交给注入的 HybridRetriever。','若未注入 retriever，返回 Internal 错误（不偷偷换另一套打分实现）。','空字符串 query_text 在 HybridRetriever 中走 fallback 列表，不调用查询嵌入。','无读权限返回错误；检索器未装配返回内部错误。','SearchQuery + AuthCtx → 内部命名空间查询',['crates/mem-core/src/memory_service.rs:730-742','crates/retrieval/src/hybrid/mod.rs:505-522']),
+    st('确定生效 min_score 与截止时间',F.retriever||'HybridRetriever','预算控制','top_k 至少 1；effective_min_score 按请求显式值、场景阈值、全局默认 0.65 的优先级选定；deadline=now+soft_timeout。','空查询分支只认调用方显式 q.min_score，不应用默认 0.65（防止“列出全部”被阈值清空）。','向量是否启用由 embedder.is_enabled() 决定，而非 semantic_ready 字段。','阈值非法范围按查询类型/参数校验处理；0 可显式关闭部分限制（以配置规则为准）。','SearchQuery → min_score + deadline + vector_enabled',['crates/retrieval/src/hybrid/mod.rs:125-145,505-536']),
+    st('查询向量计算（按当前条件）',F.dbEmbed,'可选一次','off 时 query_vec=None；开启时调用一次 embed(query_text) 并 L2 归一化，受共享 deadline 约束。','http 模式失败或超时只记录 warn，query_vec=None；mock 模式本地生成伪向量（is_enabled=true，但语义信号 false）。','查询向量只算一次，供后续候选与打分复用。','嵌入错误/空列表/超时 → 向量候选不可用，继续词法召回。','query_text → Option<Vec<f32>>',['crates/retrieval/src/hybrid/mod.rs:533-575']),
+    st('FTS 与向量路并行召回',F.pg,'双路 join','vector_enabled=true 时用 tokio::join! 并发执行 fts_candidates 与 vec_candidates，各自套 timeout_at(deadline)；off 时只跑 FTS。','fts 与 vec 默认池大小 fts_k / vec_k 默认 100，且 fts limit 至少 max(fts_k, top_k)。','任一路超时或失败不拖累已完成的一路。','vec 失败/超时按空向量路处理；fts 结果超时也为空集合。','查询与可选向量 → 两路候选及 vec_sim 标记',['crates/retrieval/src/hybrid/mod.rs:233-262,576-590']),
+    st('合并候选与软超时兜底',F.svc,'去重合并','merge_candidates 按记忆 ID 合并两路候选并保留向量相似度信息；若 merged 为空且任一路超时，执行 fallback_candidates 列表召回。','空查询本身就直接走列表召回并打分。','只有“空结果 + 超时”才触发超时列表兜底；无超时的零命中直接返回空数组。','列表兜底后进入统一打分，但无向量相关性信号。','两路结果 → 去重候选集',['crates/retrieval/src/hybrid/mod.rs:303-340,587-603']),
+    st('五维融合打分与阈值过滤',F.svc,'spawn_blocking','在 blocking 线程池执行 score_items（相关性、时效、层级先验、场景/反馈等按 algorithm.rs 权重融合），随后过滤 score < min_score。','默认权重 [0.50,0.20,0.10,0.10,0.10]，mmr_lambda=0.7；mock 的 provides_semantic_signal=false 使向量相似度维度不计入打分并归一化剩余维度。','模型不匹配的条目向量不作为语义相似度使用。','CPU 打分任务 panic/JoinError 转 Internal。','候选 → 已排序且过阈值的 Scored 列表',['crates/retrieval/src/hybrid/mod.rs:609-632','crates/mem-core/src/algorithm.rs']),
+    st('有界 MMR 重排（4×top_k 池）',F.svc,'相关性 + 多样性','池大小 min(4×top_k, scored.len())；只有前池内、来自向量路且模型匹配的项才二次 embeddings_by_ids 取向量。','若存在可用向量则执行 mmr_rerank，否则直接按分截断 top_k。','瘦列 ANN 查询不整批回传 1024 维向量；ANN 结果仅在需要 MMR 的子集二次取向量。','二次取向量失败只告警，候选相似度按 0，MMR 退化或按分截断。','过阈候选 + 子集向量 → top_k 结果',['crates/retrieval/src/hybrid/mod.rs:633-689']),
+    st('服务层分层复核与剥离账户前缀',F.svc,'防御性复核','HybridRetriever::base_filter 已把默认 HotWarm 的 tier_scope 下推存储（SQL 增加 retention_tier = L0/L1 条件）；回到 MemoryService 后，若未 include_archived 且默认 HotWarm，再做一次 retention_tier 复核并 unscope_name。','存储层先按 L0/L1 筛选再截断候选池；memory_service 的 retain 是对存储实现的防御性复核，并非首次分层过滤。','L2/L3 冷层默认不进入常规候选池，除非调用参数调整 tier_scope 或 include_archived。','存储正确执行下推时复核不减少已合格结果；仅在存储实现差异导致冷层混入时，复核保证不外泄冷层。','top_k 候选 → 复核与去前缀后的可见结果',['crates/retrieval/src/hybrid/mod.rs:180-195','crates/store/src/postgres/mod.rs:790-801','crates/mem-core/src/memory_service.rs:738-762']),
+    st('异步访问统计投递',F.svc,'旁路非阻塞','有命中 ID 时向 access_telemetry channel 投递事件，由启动时 tokio::spawn 的 writer 批处理 record_access。','返回值中的 spaced_access_count 若跨新访问日则先本地 +1 展示；同日只更新 last_accessed_at 展示。','投递失败/通道满不阻塞主检索（记录日志）。','writer 写库失败告警，不反转已返回的检索结果。','命中 IDs + now → 访问事件 channel',['crates/mem-core/src/memory_service.rs:763-788','crates/bins/mcp-server/src/main.rs:165-180']),
+    st('另一入口：Injected Context 构建',F.context||'ContextService','memory_context_get','会话开头可取“必读记忆 + 主题索引”并按 budget_tokens（限制在 200..MAX）裁剪；命中缓存且 budget 相同则直接返回 cache_hit=true。','先 ensure_read；缓存键包含内部 namespace + agent_id，payload 里也核对 budget_tokens。refresh=true 跳过缓存读取。缓存失败降级重建，写失败不影响返回。','写入/删除记忆与 Dreaming 后会失效相关缓存；TTL 默认 60s。','build 主数据读取失败会返回错误；缓存读写/过期清理失败只告警。','namespace + budget + refresh → 注入上下文 JSON',['crates/mcp/src/tools/context.rs:5-35','crates/mem-core/src/context_service.rs:49-110'])]},
+
+  chat:{title:'Chat 对话认知抽取与提案审核',summary:'核心顺序是“先证据、后模型”：证据脱敏并幂等落库后才调用抽取器。默认抽取器 disabled 时服务不装配，入口明确返回不可用且不写证据。',triggers:['cognitive_chat_propose','认知提案审核工具（review_persisted_proposal）','后台 ChatCognitiveJob（库内提供）'],states:['CognitiveProposalStatus：candidate · pending_review · accepted · rejected · superseded（本次流程重点使用 pending_review/accepted/rejected）','候选置信度底线：0.5；自动接受另受 auto_accept_threshold 约束','治理策略：Manual（MCP 装配固定） / SemiAuto / FullAuto（策略对象支持）'],invariants:['extractor=disabled 时 mcp-server 不构造 ChatCognitiveService；cognitive_chat_propose 明确不可用，证据和提案都不写。','证据原文入库前做脱敏与 excerpt 最小化，SHA-256 消息哈希保证同会话重复提交幂等复用证据。','MCP 主入口装配 CognitiveGovernanceMode::Manual，提炼候选只产 pending_review 提案；SemiAuto/FullAuto 只在策略被设为对应模式时生效。','模型推断不得自动封堵 user_stated / tool_verified 等高信任旧事实；提案裁决 CAS 防重复入库。'],condition:'chat',steps:[
+    st('工具入口与 ChatCognitiveService 装配检查',F.dispatch,'服务可选','ToolDispatcher 收到 cognitive_chat_propose；若 chat_cognitive 为 None（cognitive_extractor=disabled），直接返回方法不可用。','main.rs 只在 extractor 为 mock 或 llm 时构造 ChatCognitiveService（治理模式 Manual，证据保留天数来自配置）。','disabled 分支显式设计为“不构造服务”，不是构造后静默丢弃。','disabled：返回 E_METHOD_NOT_FOUND，不写证据/提案。后续步骤在当前条件下标记跳过。','工具参数 → 服务存在性或明确不可用',['crates/bins/mcp-server/src/main.rs:226-275','crates/mcp/src/tools/cognitive.rs'] ,{skip:c=>c.extractor==='disabled'&&false}),
+    st('写权限与可选 transcript 缓冲',F.svc,'Write + ACL','process_chat_session 先 ensure_write(namespace)。若配置了 ephemeral transcript buffer，先写回放缓冲供 Dreaming 使用。','缓冲写入失败只告警，不阻塞证据与提案主流程；日志只写 session_id，不写会话正文。','只有 dreaming_enabled 且 dreaming_transcripts="ephemeral" 时 transcript_sink 才被装配。','缓冲失败不中止；权限失败立即终止。','ChatCognitiveInput → 可选 dream_transcripts 行',['crates/mem-core/src/chat_cognitive_service.rs:253-281'] ,{skip:c=>c.extractor==='disabled'}),
+    st('证据脱敏、哈希查重与优先落库',F.pg,'不可变证据','计算 messages_hash，按 namespace + Session + session_id + hash 点查已有证据；不存在则生成脱敏最小化 excerpt 后 append_evidence。','证据 expires_at 按 evidence_retention_days（默认 90 天）计算。命中脱敏只记录类别和数量，不打印敏感值。','模型调用之前证据已提交，因此模型超时失败也不丢原始证据。','存储证据失败直接返回 Err，后续不调用模型。','会话消息 → 可审计 evidence_id（复用或新建）',['crates/mem-core/src/chat_cognitive_service.rs:283-342'] ,{skip:c=>c.extractor==='disabled'}),
+    st('加载活跃事实提示并调用抽取器',F.extLLM,'外部模型 / Mock','读取当前命名空间 active 记忆（SCAN_LIMIT 内）构建最多 20 条 existing_hints，调用 extract_candidates_with_context。','mock 返回预设候选（不理解语义）；llm 模式把会话正文发往配置的 HUB_LLM_ENDPOINT，并把 token 成本事件写 StoreUsageSink。','成本事件写失败只 WARN，不影响抽取结果。','抽取器 Err 直接上抛（不 panic）；证据已留在库中可重放。','messages + existing_hints → Vec<CognitiveCandidate>',['crates/mem-core/src/chat_cognitive_service.rs:343-358','crates/bins/mcp-server/src/main.rs:248-275,515-526'] ,{skip:c=>c.extractor==='disabled'}),
+    st('逐候选校验、0.5 底线与批内去重',F.svc,'确定性过滤','validate_cognitive_candidate 校验结构与敏感凭证；失败落 rejected 提案。confidence<0.5 同样落 rejected。已存在或本批已提交相同 trim(content)+scene 的候选幂等跳过。','existing_memories 是循环前快照，batch_committed 集合防止同批重复内容各自入库。','无效候选不直接崩溃整批，而是保留 rejected 审计记录。','校验失败或低置信 → CognitiveProposalStatus::Rejected（reason 明确）。','原始候选 → 过滤后的候选流',['crates/mem-core/src/chat_cognitive_service.rs:362-403'] ,{skip:c=>c.extractor==='disabled'}),
+    st('事实演化 / supersedes 目标识别',F.svc,'时间演化','detect_supersedes_target 检查候选 relation/target 及已有事实，识别它是否替代旧记忆。','commit_candidate 在写入新事实时建立证据关联并处理旧条目有效区间。','检测只决定目标；能否自动执行还要看治理模式与来源保护。','受保护来源不能由模型推断自动覆盖。','候选 + active 列表 → Option<supersedes_id>',['crates/mem-core/src/chat_cognitive_service.rs:405-465'] ,{skip:c=>c.extractor==='disabled'}),
+    st('治理策略分支：Manual / 自动模式',F.svc,'提案优先','Manual（MCP 默认）：所有通过校验的候选保存为 pending_review，绝不自动合并。SemiAuto/FullAuto：达到 auto_accept_threshold 且非保护来源取代时自动 commit。','SemiAuto 低于阈值进 pending_review；FullAuto 低于阈值落 rejected 审计记录。保护来源 supersedes 即使高置信也降为 pending_review。','当前 mcp-server main.rs 固定 CognitiveGovernanceMode::Manual；自动分支属于服务策略能力。','任何模式都不会让无效或 <0.5 置信候选直接成为正式记忆。','候选 + policy.mode → committed_entries 或 proposals',['crates/mem-core/src/chat_cognitive_service.rs:407-490','crates/bins/mcp-server/src/main.rs:251-264'] ,{skip:c=>c.extractor==='disabled'}),
+    st('返回 evidence_id + 条目 + 提案列表',F.dispatch,'结果封装','process_chat_session 汇总 evidence_id、已自动提交的 committed_entries 和 proposals 返回给工具层。','调用方可用 evidence_id 回溯原始脱敏证据与哈希；pending_review 提案进入人工队列。','调用方不应把 pending_review 当成已生效事实。','返回结构化结果；提案待审不是错误。','ChatCognitiveResult → ToolCallResult JSON',['crates/mem-core/src/chat_cognitive_service.rs:493-505'] ,{skip:c=>c.extractor==='disabled'}),
+    st('人工裁决：采纳（可改写）或驳回',F.human,'Human-in-loop','review_persisted_proposal 检查 Write scope 与提案所在命名空间写权限，且提案必须仍为 pending_review（否则 Conflict）。','Reject：CAS pending_review→rejected；Accept：先验证修改后内容 → commit_candidate → CAS 写 accepted 和 resulting_memory_id。','以 expected=pending_review 更新，防并发裁决写入两条记忆。','若记忆已写入而状态回写失败：告警并返回 Err，代码注释明确此时不回滚已写记忆、需人工介入。','proposal_id + decision → Option<MemoryEntry>',['crates/mem-core/src/chat_cognitive_service.rs:515-607'] ,{skip:c=>c.extractor==='disabled'})]},
+
+  working:{title:'Working 任务与经验资产生命周期',summary:'WorkingFact（单次任务过程）与 Experience（可复用经验）严格解耦；自动提炼永远只产 candidate，验证必须走显式状态机。',triggers:['working_task_start / checkpoint / finish（以 schema 工具名为准）','经验 distill / transition / feedback / search'],states:['ExperienceStatus：candidate · active · deprecated · rejected · archived','版本快照：memory_experience_versions 每 version 恰好一行','反馈分初始 1.0；负反馈低于 0.3 标记 deprecated（不物理硬删除）'],invariants:['提炼前 validate_experience_candidate 校验质量、安全和可复用性，并做敏感凭证扫描。','Verify 仅允许 candidate→active：需要 ≥min_sources（默认 2）个不同已完成来源任务、无失败来源且声明了 validation。','Reject 需要理由；Deprecate 需要理由；Restore 可回 rejected/deprecated/archived→candidate。','source_count 是去重来源任务数的派生元数据：更新它不推进 version；内容/状态流转写版本快照并推进版本。'],steps:[
+    st('创建任务并记录来源证据',F.svc,'WorkingFact','start_task / start_task_with_evidence 校验命名空间写权限后创建任务记录；可关联 source_evidence_id。','任务保存输入、上下文与初始状态，作为后续 checkpoint 和经验的来源锚点。','来源证据若在提炼前关联，需属于对应命名空间。','无写权限或证据归属异常返回错误。','任务描述 → memory_tasks 记录',['crates/mem-core/src/working_memory_service.rs:89-135']),
+    st('执行中 checkpoint 与完成 finish_task',F.svc,'状态更新','checkpoint_task 更新任务阶段与中间产出；finish_task 记录 result_summary、success/failure_reason 及完成状态。','finish_task 可把任务关联到 source_evidence_id；任务结果（成功或失败）是经验验证门槛的判定依据。','已完成与失败任务在经验验证中的作用不同：失败来源会阻止 Verify。','不存在或无权限任务返回错误。','进度/结果 → 更新后的 task',['crates/mem-core/src/working_memory_service.rs:135-195']),
+    st('经验候选质量与来源任务校验',F.svc,'硬门槛','distill_experience 先 validate_experience_candidate（含敏感词/密钥、可复用性与 validation 字段），再确认 source_task 存在且属于当前命名空间。','随后 ensure_namespace_write 检查调用方命名空间写权限。','凭证与安全扫描失败在写库前拒绝。','质量校验失败、源任务不存在或无权限均不写经验。','ExperienceCandidate → 通过校验的候选',['crates/mem-core/src/working_memory_service.rs:198-214']),
+    st('幂等查重与任务关联',F.pg,'复用既有经验','分页扫描命名空间经验，若 task.trim() 与 solution.trim() 完全相同：补建 task_experience（relation_kind="reused"）并刷新 source_count。','新经验则写入 status=Candidate、feedback_score=1.0，并建立 relation_kind="derived" 的任务关联。','“候选/已验证”不能由提炼接口直接指定。','并发版本变化在 refresh_source_count 中以乐观锁写回。','候选 → 新/既有 experience_id 与任务关联',['crates/mem-core/src/working_memory_service.rs:215-272,273-312']),
+    st('写初始版本快照（candidate）',F.pg,'只追加版本','append_snapshot 写 version=1、change_kind=Created 的经验版本快照；同一 version 幂等只保留第一条。','快照保存当时完整 Experience JSON 与变更原因、操作人。','source_count 派生刷新随后进行，不额外制造版本。','快照写入遵循存储层幂等约束。','MemoryExperience → experience_versions 行',['crates/mem-core/src/working_memory_service.rs:314-348']),
+    st('显式 transition 状态机裁决',F.svc,'Verify / Reject / Deprecate / Restore','transition 检查写权限并按动作检查当前状态：Verify 要求不同已完成来源 ≥min_sources、无失败关联任务、validation 非空；Reject/Deprecate 必须带 reason。','流转先写版本快照再推进 version；并发写 update_experience_if_version 冲突返回 Conflict。Restore 保留历史回 candidate。','domain 注释：Verify 仅 candidate→active；Reject 任意未归档→rejected；Deprecate candidate/active→deprecated。','条件不满足返回 InvalidArgument；并发冲突 Conflict；拒绝理由缺失拒绝流转。','action + reason → 新状态与递增版本',['crates/mem-core/src/working_memory_service.rs:350-515']),
+    st('反馈闭环（不直接等同状态审批）',F.svc,'Feedback score','record_feedback 调整 feedback_score；正反馈只提升分数不改状态，负反馈降低分数。','低于阈值（0.3）时经验被标为 deprecated，但保留来源、记录与版本，绝不物理硬删除。','反馈分与验证状态机职责分离。','写入冲突按版本控制处理。','used / score 反馈 → 更新 feedback_score 或 deprecated',['crates/mem-core/src/working_memory_service.rs:517-550']),
+    st('检索经验与环境边界提示',F.svc,'boundary_envs','search_experiences_governed 按命名空间读权限检索经验；默认排除 rejected 等状态，candidate 权重低于 active。','传入环境与经验声明的 boundary_envs 不匹配时，不仅扣匹配分，还显式返回 env_mismatch=true 警告。','候选经验默认可参与检索但排序权重更低（domain.rs 注释口径）。','跨命名空间读取先过 ACL；不兼容经验不能被包装成无条件推荐。','环境上下文 + 查询 → 带边界标记的经验列表',['crates/mem-core/src/working_memory_service.rs:689-760','crates/mem-core/src/domain.rs:926-948'])]},
+
+  coding:{title:'Coding 代码线程与真实 Diff 修订记录',summary:'代码记忆以真实 diff 文本与 SHA-256 指纹为核心：先安全校验，再按 diff 哈希幂等落库，挂接代码演进线程。',triggers:['代码线程 start/list/get 工具','代码修订 record/list/get 工具'],states:['CodingThread：按 repository / branch 等上下文组织的演进线程','CodingRevision：不可变修订快照与 diff_hash','幂等键：namespace + repository + diff_hash'],invariants:['修订内容必须通过 validate_coding_revision（包含敏感凭证扫描与代码变更约束）。','指定 thread_id 时线程必须存在且在相同命名空间内。','diff SHA-256 对原始 diff_content 字节计算，不依赖模型摘要。','重复提交相同仓库与 diff 内容直接返回既有记录，不产生重复行。'],steps:[
+    st('开启或定位代码线程',F.svc,'Write + ACL','start_thread 校验命名空间写权限并保存 repository、分支/任务背景等元数据；读取与列表走 ensure_read。','线程作为多次 revision 的逻辑分组，不替代每次独立 diff 的哈希。','跨命名空间线程查询不可见。','无权限拒绝；不存在线程返回 NotFound。','线程元数据 → CodingThread',['crates/mem-core/src/coding_memory_service.rs:58-103']),
+    st('参数与安全门槛校验',F.svc,'敏感凭证拒绝','record_revision 先 ensure_write，再 validate_coding_revision 检查 diff 与安全规则。','凭证与密钥模式复用项目统一权威实现（credential/domain），不在 coding 模块手写第二套正则。','原始敏感凭证不允许写入代码修订历史。','校验失败返回参数/凭证错误，不写库。','NewCodingRevision → 已验证输入',['crates/mem-core/src/coding_memory_service.rs:105-118']),
+    st('核对所属线程存在性',F.svc,'外键前置','若 revision.thread_id 为 Some，调用 get_thread(namespace, tid) 确认线程存在。','校验在当前命名空间范围内进行。','不允许把 A 命名空间的修订挂到 B 命名空间线程。','线程不存在返回 HubError::NotFound。','thread_id → 存在的线程',['crates/mem-core/src/coding_memory_service.rs:118-128']),
+    st('计算 diff 字节 SHA-256',F.svc,'确定性哈希','Sha256::digest(revision.diff_content.as_bytes()) 并转 hex 字符串。','哈希基于原始 diff 字节而非行摘要或模型重写后的文本。','保证同一 diff 重试可命中同一幂等键。','纯本地计算，无外部依赖。','diff_content → 64 位 hex diff_hash',['crates/mem-core/src/coding_memory_service.rs:129-133']),
+    st('幂等查重与持久化',F.pg,'幂等重放','get_revision_by_hash(namespace, repository, diff_hash) 若命中立即返回已有 CodingRevision；否则 save_revision。','存储层保存修订正文、哈希、作者/时间与线程关联。','数据库层同样有唯一约束保障并发重试。','存储异常向上返回；重复内容正常返回旧记录而非冲突报错。','revision + diff_hash → CodingRevision',['crates/mem-core/src/coding_memory_service.rs:134-144']),
+    st('按线程 / 文件 / ID 检索演进历史',F.svc,'只读回溯','get_revision、list_thread_revisions、list_file_revisions 提供按修订 ID、线程或文件路径读取历史。','检索返回结构化修订记录供 Agent 自查或审计，不自动生成未经证实的代码事实。','全部走命名空间读权限。','不存在按各方法约定返回 Option 或空列表/权限错误。','查询条件 → 历史修订列表',['crates/mem-core/src/coding_memory_service.rs:146-185'])]},
+
+  consolidate:{title:'整合扫描、候选发现与提案裁决',summary:'代码里有两条入口：memory_integrate_scan 走 IntegrationService 门面，memory_consolidate 在工具层直接组装 ConsolidationEngine；两者共享扫描与合并安全逻辑。',triggers:['memory_integrate_scan','memory_consolidate','memory_integration_list / resolve','后台 IntegrationScanJob'],states:['整合 ProposalStatus：open · merged · dismissed · expired','候选关系：ExactDuplicate / CanonicalDuplicate（可自动）与其余需复核关系','阈值梯度：冲突 0.82 < 默认整合 0.92 < 自动合并 0.98'],invariants:['合并资格由“关系类型”决定，不只看相似度：语义近重复、词法近匹配、版本更新、冲突即使 1.0 也不能自动合并。','默认整合模式 rules（零嵌入调用），模式覆盖默认关闭（allow_mode_override=false），向量不可用按 fallback（默认 rules）处理。','单命名空间扫描有进程内 namespace_lock 串行化；扫描装载上限默认 2000 条，超限报告 truncated=true。','memory_consolidate 的 auto_merge=true 把策略设为 SemiAuto；memory_integrate_scan 使用服务门面（默认 Manual 策略）。'],condition:'consolidate',steps:[
+    st('入口参数与模式覆盖闸门',F.dispatch,'双入口分流','integrate_scan 与 consolidate 都先经 resolve_requested_mode 检查：未开启 allow_mode_override 时，调用方不能在单次请求里切换配置模式。','integrate_scan 解析 ScanRequest 并调 integration.scan；consolidate 直接检查 Write scope、AccountScopedStore.can_write 并组装 engine。','注意：consolidate 的权限失败在 can_write().unwrap_or(false) 下统一返回 InsufficientScope。','模式未允许覆盖或 ACL 不足时直接返回工具错误，不扫描。','args + AuthCtx → 确定 mode 与权限',['crates/mcp/src/tools/integration.rs:1-108']),
+    st('命名空间级扫描互斥锁',F.svc,'进程内串行','ConsolidationEngine.consolidate_namespace 先取 namespace_lock(namespace)，锁内加载活跃条目。','同进程内并发扫描同一命名空间串行执行，避免重复产出互相冲突的提案；多进程间仍靠提案查重和存储约束。','锁键为命名空间（作用域包装后的内部存储上下文）。','任务取消会释放 Tokio/同步锁；锁内慢查询受存储 statement timeout 约束。','namespace → 获取排他扫描锁',['crates/consolidation/src/engine.rs:426-445']),
+    st('有界加载 active 条目',F.pg,'上限 2000','scan_limit>0 时按 status=active 请求 limit=scan_limit+1 条，判断是否 truncated 后截断到 scan_limit。','默认 HUB_INTEGRATION_SCAN_MAX_ENTRIES=2000；scan_limit=0 仅供测试/显式不限。','只加载活跃条目，Archived/Merged 不进入候选两两分析。','存储读取失败向上返回 Err；截断不报错但报告标记 truncated。','namespace → (entries, truncated)',['crates/consolidation/src/engine.rs:440-445','crates/consolidation/src/engine.rs:475-505（load_active）','crates/common/src/config.rs:22,433']),
+    st('候选发现：rules 或 hybrid（按条件）',F.svc,'本地规则为主','resolve_mode 决定候选发现器：rules 使用本地词法/规范化/重复/冲突规则；hybrid 在向量可用时引入 embedding 候选。','默认 rules 下 embedding_allowed 恒 false，后台扫描也不注入 embedder。hybrid 若向量未开启或阈值未标定，按 fallback（默认 rules）并记录能力状态。','后台 EmbeddedJobs 只有在 mode==Hybrid 且 cfg.embedding_enabled() 时才给 IntegrationScanJob 注入 embedder。','向量服务失败按 HUB_CONSOLIDATION_FALLBACK 降级，不把伪语义当成真实语义。','active entries → 重复/冲突/陈旧候选',['crates/worker/src/embedded.rs:68-96','crates/consolidation/src/engine.rs:220-310,326-380']),
+    st('少于 2 条直接空分析',F.svc,'快速返回','analyze 在 entries.len()<2 时直接返回空 conflicts / duplicates，并附带模式与阈值标定状态。','候选分析只执行一次，统计与提案共用同一 Analysis。','小于 2 条不可能形成配对冲突或重复。','无错误，返回 scanned 与空提案。','entries → Analysis',['crates/consolidation/src/engine.rs:315-345']),
+    st('关系类型 → 自动合并资格判定',F.svc,'安全策略','遍历重复候选：过滤成员后计算 merge_eligibility。仅 ExactDuplicate 与 CanonicalDuplicate 为 AutoMergeable；其余全部 ReviewRequired。','dry_run=false 且策略允许（Manual 永不自动；SemiAuto 要相似度≥auto_merge_threshold 0.98 且成员数受上限；FullAuto 要≥阈值）时才调合并执行。','memory_integrate_scan 门面默认 AutoPolicy::default()=Manual；memory_consolidate(auto_merge=true) 用 SemiAuto。','语义候选即使相似度 1.0 也只出提案；dry_run=true 不执行自动合并。','候选组 → 自动合并计数或候选提案',['crates/consolidation/src/policy.rs:28-110','crates/consolidation/src/engine.rs:470-550']),
+    st('dry_run 或保存 open 提案（查重）',F.pg,'幂等提案','dry_run 直接返回报告，不落提案、不合并。正式执行时一次拉回命名空间全部 open 提案，按 (kind, 成员集合) 比对跳过重复。','新提案持久化后计入 proposals；单次报告受 max_proposals（默认 100）截断。','后台 IntegrationScanJob 还会按命名空间报告 skipped_leased / failed_namespaces。','存储保存失败向上返回；既有 open 提案不重复插入。','候选提案 → integration proposals 表',['crates/consolidation/src/engine.rs:550-580']),
+    st('人工查看与裁决整合提案',F.human,'显式 resolve','memory_integration_list 走 Read+ACL 列出提案；memory_integration_resolve 先读提案定位命名空间、require_write，再进 engine.resolve_proposal。','resolve 在 namespace_lock 内重读提案与成员状态，按 ResolveRequest 选择合并或驳回，避免基于过期提案快照操作。','Cognitive 提案与整合提案不是同一状态机：认知工具若收到整合提案 ID 会提示改用 memory_integration_resolve。','非 open 或成员已失效按引擎状态检查返回 Conflict/InvalidArgument。','proposal_id + action → survivor MemoryEntry 或驳回结果',['crates/mcp/src/tools/integration.rs:27-52','crates/consolidation/src/engine.rs:582-640','crates/mcp/src/tools/cognitive.rs:119-145'])]},
+
+  dream:{title:'Dreaming 回放、游标推进与主题页重建',summary:'Dreaming 利用可选临时回放缓冲重放历史会话：只产生待审认知提案，绝不直接写 memories。默认总开关关闭，且必须配合非 disabled 抽取器。',triggers:['memory_dream_run（可 dry_run）','后台 DreamJob（HUB_DREAMING_CRON）'],states:['dream_transcripts：默认 off；仅 ephemeral 模式写缓冲并带 TTL','dream_runs 游标：cursor_before / cursor_after（RFC3339 会话时间）','DreamRunStatus：succeeded · partial · failed'],invariants:['dreaming_enabled 默认 false；开启时 HUB_COGNITIVE_EXTRACTOR 必须为 llm 或 mock，否则 EmbeddedJobs::new 装配直接报错。','手动 dry_run=true 时不调模型、不写证据/提案、不落 dream_runs、不清过期缓冲；只统计将会回放多少会话。','同会话同消息哈希已有提案时跳过；有证据但无提案（上次提炼失败）允许用已有证据重试。','单会话抽取失败不推进游标，下次从该会话继续；只把进度推进到已成功处理会话的 last_turn_at。'],condition:'dream',steps:[
+    st('功能开关、抽取器与服务装配',F.svc,'默认关闭','mcp-server 只有在 cfg.dreaming_enabled=true 且 extractor 为 Some（mock/llm）时才装配 DreamingService 并注入 dispatcher。','若 dreaming_enabled=true 但 HUB_COGNITIVE_EXTRACTOR=disabled，EmbeddedJobs::new 直接 Err（fail-fast），拒绝半吊子配置。','开启 Dreaming 需要明确模型/占位抽取器，默认不做无模型的伪回放。','disabled 抽取器下后台 worker 装配失败；手动工具在 DreamingService=None 时返回未装配不可用。','配置 → Option<DreamingService>',['crates/bins/mcp-server/src/main.rs:276-297','crates/worker/src/embedded.rs:98-134']),
+    st('运行范围、租约或 dry_run 入口',F.worker,'Job vs Manual','后台 DreamJob.run_once 在租约内调用 service.run_all(now, false)；手动工具可传 dry_run=true。','run_all 在非 dry_run 时先 purge_expired_dream_transcripts（TTL 生效），再 list_dream_namespaces 逐命名空间 run_namespace。','dry_run=true 不执行清理、不写任何记录。','租约未获取则跳过并报告 skipped_leased，不进入 run_all。','now + dry_run → 命名空间运行计划',['crates/worker/src/dream_job.rs:50-65','crates/mem-core/src/dreaming_service.rs:83-100'] ,{skip:c=>c.extractor==='disabled'}),
+    st('按上次游标读取有缓冲的会话',F.pg,'增量回放','run_namespace 读 last_dream_run(namespace) 的 cursor_after，再 list_dream_sessions(namespace, after, max_sessions_per_run)。','默认每轮最多 max_sessions_per_run=50 个会话；游标不存在则从头处理现有缓冲。','cursor 初值为上次游标；无新会话时保持原 cursor_after，绝不写成 None。','存储读取失败向上返回；无会话返回空 run。','last cursor → 待回放 session 列表',['crates/mem-core/src/dreaming_service.rs:104-142'] ,{skip:c=>c.extractor==='disabled'}),
+    st('dry_run 快速返回（零副作用）',F.svc,'Preview','若 dry_run=true，只把 run.sessions_scanned 设为 sessions.len() 并立即返回，不进入后续循环和保存。','不会调用模型、不写证据/提案、不重建主题页、不清缓存、不落 dream_runs。','分支提前 return 保证预览完全无副作用。','无写入失败路径。','sessions.len() → 预览 DreamRun',['crates/mem-core/src/dreaming_service.rs:140-145'] ,{skip:c=>c.extractor==='disabled'||false}),
+    st('过滤未过期缓冲与幂等跳过',F.pg,'会话级去重','读取 session 的 transcripts 并过滤 expires_at>now；重建消息后计算 hash，查已有证据和已有提案的 source_evidence_id 集合。','若已有证据且其 evidence_id 已产过提案 → 直接推进本会话游标并 continue（幂等跳过）。','只有证据、尚无提案 → 不跳过，用已有证据重试。','transcripts 全过期则 continue（本代码路径不把游标推进到该会话末尾）。','session_id → 过滤后的有效消息或跳过',['crates/mem-core/src/dreaming_service.rs:170-215'] ,{skip:c=>c.extractor==='disabled'}),
+    st('调用抽取器回放历史会话',F.extLLM,'LLM / Mock','extractor.extract_candidates_with_context(input, existing_hints) 从缓冲会话抽取候选。','existing_hints 来自当前命名空间前 256 条装载中构建的提示。模型选择 mock 或 llm 由配置决定。','后台运行 dry_run=false 才走到这里。','抽取 Err：记录 run.error，状态置 Partial（已有提案）或 Failed，break 退出循环且不推进本会话游标。','回放消息 → 候选列表',['crates/mem-core/src/dreaming_service.rs:216-242'] ,{skip:c=>c.extractor==='disabled'}),
+    st('脱敏证据落库与提案生成',F.pg,'只产待审提案','复用已有证据或写脱敏 excerpt 的新证据；遍历候选（不超过 max_notes_per_session=10），过滤校验失败/<0.5/重复项。','合格项保存为 CognitiveProposalStatus::PendingReview 的 CognitiveProposalRecord，绝不直接写 memories。','seen 集合预载该命名空间所有历史提案的 (trim(content), scene)，避免跨轮重复提案。','数据库写入错误使该 run 返回错误；已成功处理的会话游标保存在内存 run.cursor_after，失败退出前未必落 dream_runs（以结果落库位置为准）。','候选 → PendingReview 提案 + 计数',['crates/mem-core/src/dreaming_service.rs:244-292'] ,{skip:c=>c.extractor==='disabled'}),
+    st('重建主题页与失效上下文缓存',F.svc,'派生资产','若配置了 PageStore，调用 PageService.rebuild_tag_pages(pages, namespace, now, 20, 2000) 按标签确定性重建主题页。','若配置了 context cache，delete_context_cache(namespace, None) 失效注入上下文。主题页重建失败记 error，并将 run.status 标为 Partial。','主题页是派生视图：页面可重建，不删除记忆。','页面重建失败不撤销已建提案；缓存失效失败只 WARN。','namespace → memory_pages + 缓存失效',['crates/mem-core/src/dreaming_service.rs:294-312'] ,{skip:c=>c.extractor==='disabled'}),
+    st('保存 dream_runs 与游标',F.pg,'游标提交','更新 run.finished_at=Utc::now()，调用 save_dream_run 持久化本轮统计、错误信息与 cursor_after。','只有执行到最后的 run 才落库；下一轮从最后成功保存的 cursor_after 继续。','部分成功时 cursor_after 是最后完成会话的时间，失败会话留待下轮重试。','save_dream_run 失败向上返回 Err（作业层记 error 并下 tick/窗口重试）。','run 汇总 → dream_runs 行',['crates/mem-core/src/dreaming_service.rs:312-320'] ,{skip:c=>c.extractor==='disabled'})]},
+
+  eva:{title:'Eva 宪法引导、会话 TTL 与人工审批',summary:'Eva 把核心规程完整性、变更再确认和敏感操作审批接入工具调用前后。引导状态是服务端内存会话状态，重启后需重新引导。',triggers:['eva_bootstrap','所有非只读 MCP 工具（引导门）','/console/eva/mode','/console/eva/approvals/resolve'],states:['治理模式：strict_approval（默认）等配置模式；Eva 自治范围受 param_only_autonomy 约束','引导态：BootstrapStamp { stamped_at, governance_mode, charter_fingerprint }','待审批：pending → processing → approved/rejected（执行失败释放回 pending）'],invariants:['核心文件指纹完整性不通过或 requires_reacknowledge=true 时，eva_bootstrap 不给会话盖章。','requires_reacknowledge 表示核心章程已变化，必须先在控制台确认，重复 bootstrap 不会替代人工确认。','引导戳 TTL 默认 1800s（HUB_EVA_BOOTSTRAP_TTL_S），进程重启清空。','replace 恢复审批采用“执行成功才算批准”：先 CAS 认领，执行成功后 finalize，失败 release 回 pending。'],steps:[
+    st('读取核心文件与指纹核验',F.svc,'Constitution Check','eva_bootstrap 校验内置/受控核心文件（《准线》《防腐》《Agent》《脱敏》《遗忘曲线》）指纹与完整性。','返回 integrity_ok、charter_summaries（含 sha256）、governance_mode、requires_reacknowledge 等结构化字段。','文件完整性异常属于安全信号，不静默降级。','完整性不通过返回结果中的 integrity_ok=false 或错误；传输层不会标记已引导。','账户上下文 → 章程摘要与完整性状态',['crates/mcp/src/transport/dispatch.rs:210-245','desktop/hub.go:400-460']),
+    st('章程变更再确认闸门',F.svc,'Re-acknowledge','若核心文件相较已确认版本变化，返回 requires_reacknowledge=true。','dispatch.rs 检查到 requires_reacknowledge 为 true 时提前返回，不执行后续 mark(session_key)。','人类确认入口在 auth-web 控制台（Cookie 会话、账户归属校验）。','反复调用 eva_bootstrap 仍返回 requires_reacknowledge，客户端应展示可理解原因并停止盲目重试。','指纹变化 → 等待人类确认状态',['crates/mcp/src/transport/dispatch.rs:210-248','desktop/hub.go:410-452']),
+    st('为当前 session_key 写入引导戳',F.dispatch,'内存 TTL','当 eva_bootstrap ToolCallResult 非错误且无需再确认时，transport 从返回的 charter_summaries 提取 sha256 拼接指纹并 mark(session_key)。','stamp 含当前治理模式、指纹与 stamped_at。之后每次读 is_valid 都会 purge 过期项。','session_key 优先取 mcp-session-id 头；无头时退化为按 agent 身份键。','MCP 进程重启后 HashMap 清空，所有会话下次变更操作需重新 bootstrap。','成功 bootstrap → bootstrapped_sessions[session_key]',['crates/mcp/src/transport/dispatch.rs:225-260','crates/mcp/src/transport/mod.rs:175-250']),
+    st('后续变更调用的 TTL 校验',F.dispatch,'30 分钟默认 TTL','非只读工具在 scope 校验后检查 bootstrap_gate_enabled 与 stamp.is_valid(now)。','过期或不存在返回 is_error=true 的 HUB_EVA_BOOTSTRAP_REQUIRED，提示先调用 eva_bootstrap。','超时引导戳不复用旧 fingerprint；章程修订引发的会话失效要求重新加载上下文。','只读工具不受此门阻塞，避免引导失败时连排查读都不可用。','session_key → 通过或 retryable 错误',['crates/mcp/src/transport/dispatch.rs:129-168']),
+    st('桌面本地会话自动引导与续期',F.desktop,'仅 Lite 本地桥','桌面 Start 在 lite stdio session 建立后立刻调用 eva_bootstrap，并启动 renewBootstrap goroutine 按 TTL 续期。','若结果 requires_reacknowledge：设置 local bootstrap 错误「核心文件已变更，需要先在控制台确认后才能写入」；若 integrity 不通过同样记录错误。','只有 cfg.Profile=="lite" 创建的 session 才走这条自动引导。','章程变更不会靠无限重试强行绕过；UI 可展示原因并引导去控制台。','本地 stdio 会话 → 定期刷新引导 TTL',['desktop/hub.go:375-460']),
+    st('高风险操作进入待审批队列',F.svc,'Pending Approval','例如 restore(replace) 在 MCP 工具层不执行恢复，而是插入 EvaPendingApproval（kind=RestoreReplace，status=Pending，payload 带 backup_id）。','审批记录按 account_id 归属；记录 requested_by 和时间。','MCP 调用方不能“自证自批”。','写入待审批失败则返回错误，不执行恢复。','高风险请求 → pending approval_id',['crates/mcp/src/tools/backup.rs:42-65','crates/mem-core/src/backup_service.rs:1777-1808']),
+    st('控制台 CAS 认领与执行',F.console,'Human-in-loop','POST /console/eva/approvals/resolve：登录 Cookie 会话 → claim_pending_approval（pending→processing CAS）。','若批准且 kind==RestoreReplace：解析 backup_id，用 account.username + account.id + Scope::Admin 构造临时 AuthCtx，调用 restore_after_approval。','只有 claim 成功的请求能执行；并发点击只有一个认领者。','backup_id 缺失或恢复执行失败 → release_pending_approval 退回 pending，可修正后重试，不写 approved。','approval_id + approve → 执行副作用',['crates/auth-web/src/routes/console.rs:555-630']),
+    st('副作用完成后才 finalize 审批',F.console,'状态闭环','restore_after_approval 成功后调用 finalize_pending_approval 写 approved/rejected、处理人和备注，再 302 回 /console。','如果不 approve（驳回），跳过恢复执行直接 finalize 为拒绝。','顺序是：先做事并成功，再落 approved 终态。','finalize 若因并发状态异常失败，控制台返回 400 供排查，不伪造成功页面。','执行结果 → 审批终态与审计',['crates/auth-web/src/routes/console.rs:595-630'])]},
+
+  backup:{title:'v7 快照创建、三级恢复与保留策略',summary:'备份快照在数据库内以带 SHA-256 校验和的不可变负载保存；MCP 的 replace 必须经控制台人工确认。当前格式版本是 v7，不是部分文档写的 v6。',triggers:['memory_backup_create / list','memory_restore（dry_run / merge / replace）','后台 BackupJob 定时快照与 prune'],states:['Backup PayloadVersion：V1..V7（当前写出 V7；恢复按 payload.version 选唯一 checksum_vN）','RestoreMode：dry_run · merge · replace','恢复审批：pending → processing →（成功后）approved 或（失败后）pending'],invariants:['手工 create/restore 要求 Scope::Admin；单命名空间 create 额外检查目标 write 权限，恢复对每个目标命名空间检查 write。','v7 手工全量快照 namespace="*" 才包含账户级 Eva 治理资产；单命名空间与后台 system_snapshot 的治理段为空。','后台定时 BackupJob 对每个已注册命名空间分别建快照，不做一条 namespace="*" 的合并快照。','恢复支持 v1–v7 旧格式，但旧版本二进制不能恢复含 v6/v7 新字段的新格式备份（docs 对此有明确提醒）。'],steps:[
+    st('入口分流：MCP 工具或系统 BackupJob',F.svc,'两条路径','手工 memory_backup_create 走 DefaultBackupService.create（AuthCtx + Admin scope）；后台 BackupJob 用系统身份调 system_snapshot。','工具层 create 只返回 BackupSummary，不回传整份 payload；列表工具也返回摘要。','系统路径不经 AuthCtx，但内部按注册命名空间解析 account_id 并用 AccountScopedStore 收集。','后台任务中途失败返回 Err，周期循环记 error 日志下 tick 重试。','namespace / 系统遍历 → 快照上下文',['crates/mcp/src/tools/backup.rs:1-22','crates/worker/src/backup_job.rs:55-115','crates/mem-core/src/backup_service.rs:758-860']),
+    st('Admin 与命名空间写权限检查',F.svc,'Admin 硬门','DefaultBackupService.create 与 restore_inner 开头都调用 require_admin（Scope::Admin）。','手工单命名空间 create 还调用 require_write(namespace)；namespace="*" 则在账户作用域内 list_namespaces 展开。','require_admin 只看 Auth scope；stdio 本地桥因 Scope::all 包含 Admin 可满足。','无 Admin 返回 InsufficientScope；无目标写权限拒绝恢复（包括 dry_run）。','AuthCtx + namespace → 通过权限检查',['crates/mem-core/src/backup_service.rs:235-251,1190-1195,1206-1229,1672-1685']),
+    st('收集 11 类业务实体资产',F.pg,'统一 load_assets','load_assets 一次性收集 RestoreSnapshot 的 10 段业务资产：entries、memory_versions、evidences、relations、tasks、experiences、experience_versions、task_experiences、coding_threads、coding_revisions；v7 另加第 11 段账户级 eva_governance。','全量 create 遍历命名空间 append 合并 RestoreSnapshot；accounts/collections 等配置类数据按备份契约决定（记忆集合绑定属配置不入快照）。','通过 AccountScopedStore 限定在当前账户沙箱。','任一实体读取存储失败会中止快照创建，不写出半截 JSON。','命名空间集合 → RestoreSnapshot bundle',['crates/mem-core/src/backup_service.rs:520-550','docs/upgrade/DEPLOYMENT_MODES.md:120-140（集合配置边界）']),
+    st('组装 v7 载荷、Eva 段与 SHA-256',F.svc,'BACKUP v7','payload_of 写入 version=7、namespace、各实体数组与 eva_governance。checksum_v7 对各段按固定顺序序列化后做 SHA-256。','只有手工 create(namespace="*") 调 load_eva_governance 读取非空账户治理包；单命名空间与 system_snapshot 传 EvaGovernanceBundle::default()，governance_mode 刻意不入快照。','哈希顺序固定，不依赖 HashMap 遍历序。','序列化/存储保存失败则不产生可用备份记录。','SnapshotAssets → BackupRecord（payload + checksum）',['crates/mem-core/src/backup_service.rs:34-40,487-550,758-860,1690-1735']),
+    st('定时备份的保留策略 prune',F.worker,'keep + TTL','周期备份完成后按 namespace 分组、created_at 从新到旧排序：idx>=keep（默认 10）淘汰；retention_days（默认 90）仅淘汰非最新（idx>=1）的旧快照。','至少保留每组最新 1 份（TTL 条件带 idx>=1）；超出份数淘汰与 TTL 淘汰是 OR。','prune 对全库系统列表执行，不带请求账户。','删除单条快照失败会中断该次 prune 并向上报错。','历史备份列表 → 淘汰旧快照',['crates/worker/src/backup_job.rs:90-135']),
+    st('恢复：读取备份与版本专属校验',F.svc,'完整性优先','restore_inner 先取 backup，读取 payload.version；PayloadVersion::from_raw 仅接受支持的 V1–V7。','按声明版本调用对应 checksum_vN（不跨版本 OR 试算）与 assets 对比 checksum。','版本缺失、未知版本或校验和不符一律拒绝恢复。','校验失败返回 Internal/完整性错误，不写任何目标数据。','backup_id → 已验证快照资产',['crates/mem-core/src/backup_service.rs:1141-1195']),
+    st('预检目标命名空间与写权限（含 dry_run）',F.svc,'真实预演','从 entries/evidences/tasks/experiences/coding 等实体的 namespace 汇总目标集合（单命名空间备份也加入 backup.namespace），排序去重并 validate_target_namespaces。','对每个目标 require_write。即使 dry_run 也执行这步权限检查。','避免 dry_run 给出真正执行时必然失败的乐观报告。','目标名非法或权限不足直接返回错误。','快照资产 → 已验证目标 namespaces',['crates/mem-core/src/backup_service.rs:1206-1229']),
+    st('模式 A：dry_run（只算差异）',F.svc,'零写预演','逐条 store.get(namespace, id)：存在且完全相等计 unchanged；存在但不同计 updated；仅 NotFound 计 created。','不创建安全备份、不清空、不写任何记录。','查询遇到非 NotFound 的存储故障必须报错，不伪装成 created。','存储错误中止预演并返回 Err。','快照条目 → RestoreReport（created/updated/unchanged）',['crates/mem-core/src/backup_service.rs:1229-1242']),
+    st('模式 B：replace（审批后安全重建）',F.console,'单事务替换','MCP 层收到 Replace 只调 request_replace_confirmation 入队列；控制台批准后调 restore_after_approval → restore_inner。','内层对每个目标 ns 调 create_safety_backup（note="restore-safety:<ns>"）→ 组装 snapshots_for_replace → store.replace_namespaces_from_snapshots（单次存储事务）。','目标集合 namespaces 已从具体条目/证据/任务等字段展开且不含通配符 "*"（非通配备份才额外 push backup.namespace），所以循环逐个创建具体命名空间的安全备份；helper 里的 "*" 跳过分支在常规 restore_inner 路径不可达。当前状态为空的命名空间返回 None（无内容无需备份）。','replace 事务内任何一步失败整体回滚；前置安全备份保留。','已批准 Replace → 安全备份 IDs + 原子重建',['crates/mcp/src/tools/backup.rs:42-65','crates/mem-core/src/backup_service.rs:538-585,1243-1273','crates/auth-web/src/routes/console.rs:575-615']),
+    st('模式 C：merge（逐实体合并 + 补偿账本）',F.svc,'合并恢复','默认 mode=merge。恢复证据、关系、任务/经验/版本与代码实体；单条非致命失败计数并汇总告警，继续其余实体。','对条目主线与版本历史这类“数据分叉”致命失败，使用 MergeJournal 补偿账本回滚本次已新建对象；返回报告标 failed_* 与 partial 语义。','Merge 不是 replace 那种单次大事务；它用补偿账本平衡“尽量恢复”与“避免半恢复分叉”。','致命主线失败触发 compensate_merge；单实体非致命失败计入报告而不是全部丢弃。','快照资产 → Merge 写入 + RestoreReport / 补偿结果',['crates/mem-core/src/backup_service.rs:1275-1295,1585-1615'])]}
+};
+// Ensure service alias used in read step is labeled cleanly.
+flows.read.steps[1].actor='HybridRetriever';
+flows.read.steps[9].actor='ContextService';
+
+let currentFlow='write', currentStep=0, flowTimer=null;
+const conditions={embed:'off',extractor:'disabled',consolidation:'rules'};
+function stepActive(step){return !step.skip||!step.skip(conditions);}
+function activeIndices(flow){const out=[];flow.steps.forEach((s,i)=>{if(stepActive(s))out.push(i);});return out.length?out:[0];}
+function stopFlow(){if(flowTimer){clearInterval(flowTimer);flowTimer=null;$('#flow-play').textContent='播放流程';}}
+function conditionBannerHtml(key){
+  let title='当前条件对这条链路无直接改变',body='下方条件选择器仅影响嵌入、Chat 抽取器与整合候选相关的链路；授权、Eva 与备份主流程保持不变。';
+  if(key==='write'){
+    if(conditions.embed==='off'){title='嵌入已关闭（off）';body='写入完全跳过 embedder：embedding 与 embedding_model 以 NULL 落库，不发出外部请求；正文、版本与词法检索照常。';}
+    else if(conditions.embed==='http'){title='HTTP 真实嵌入已开启';body='每条写入/修订调用外部 /embeddings 并 L2 归一化；调用失败或超时会返回 (None,None)，正文仍然写入（该条暂时无向量）。';}
+    else{title='Mock 嵌入（伪向量）';body='本地计算确定性 SHA-256 伪向量并写入，不访问外部服务；provides_semantic_signal=false，因此 semantic.ready=false，检索向量相似度维度不参与打分。';}
+  }else if(key==='read'){
+    if(conditions.embed==='off'){title='纯词法检索（off）';body='vector_enabled=false：不计算查询向量、不并发向量召回，只跑 FTS；若 FTS 超时且无结果则走列表兜底。';}
+    else if(conditions.embed==='http'){title='真实双路检索（http）';body='在 500ms 默认共享 deadline 内计算一次查询向量，FTS 与 pgvector 向量召回并发；单路超时/失败只丢该路，阈值过滤后做有界 MMR。';}
+    else{title='Mock 伪向量路径（mock）';body='is_enabled=true 因而会产生伪向量并执行向量路流程，但 provides_semantic_signal=false：向量相似度不参与五维融合打分；代码注释也说明基线保留了伪向量参与 MMR 的既有口径。';}
+  }else if(key==='chat'){
+    if(conditions.extractor==='disabled'){title='当前默认条件：抽取器 disabled —— 链路在第 1 步终止';body='mcp-server 不构造 ChatCognitiveService；工具明确返回不可用，证据和提案都不写。下方第 2–9 步灰显并跳过播放。';}
+    else if(conditions.extractor==='mock'){title='Mock 抽取器：会写证据与提案，但不理解内容';body='流程完整执行：先脱敏落证据，再由占位抽取器返回预设候选，按 Manual 策略产出 pending_review 提案。仅限开发。';}
+    else{title='真实 LLM 抽取：会话正文发往 HUB_LLM_ENDPOINT';body='先持久化脱敏证据再调用外部模型；模型失败时证据保留可重放。MCP 装配治理模式为 Manual，因此合格候选进入人工待审队列。';}
+  }else if(key==='dream'){
+    if(conditions.extractor==='disabled'){title='Dreaming 与 disabled 抽取器不兼容';body='若 HUB_DREAMING_ENABLED=true 且 extractor=disabled，EmbeddedJobs 装配直接失败；若 Dreaming 总开关关闭，则手动服务也不可用。切换为 mock 或 llm 可查看完整回放步骤。';}
+    else{title='回放条件已满足（仍需 HUB_DREAMING_ENABLED=true）';body:'后台 DreamJob 以 dry_run=false 运行并受租约保护；手动工具 dry_run=true 时第 5–9 步仍执行（上面的跳过逻辑仅按抽取器判定，第 4 步 dry_run 分支为运行时分支，详情中已标明互斥关系）。';}
+  }else if(key==='consolidate'){
+    if(conditions.consolidation==='rules'){title='rules 候选模式（默认）';body='本地规范化、词法与重复/冲突规则发现候选，整合候选发现不调用 embedding。';}
+    else{title='hybrid 候选模式';body:'允许向量辅助候选发现；但只有真实嵌入配置启用且整合后台注入 embedder 时才走向量候选，阈值未标定或不可用时按 fallback（默认 rules）降级。自动合并仍只看关系类型与策略。';}
+  }
+  return '<div class="callout info" style="margin:0 0 12px"><strong>'+esc(title)+'</strong><br>'+esc(body)+'</div>';
+}
+function renderFlow(keepIndex){
+  stopFlow();
+  const f=flows[currentFlow];
+  $$('.flow-nav-btn').forEach(b=>b.classList.toggle('active',b.dataset.flow===currentFlow));
+  $('#flow-head').innerHTML='<div class="badges" style="margin:0">'+f.triggers.map(t=>'<span class="badge brand">'+esc(t)+'</span>').join('')+'</div><h3>'+esc(f.title)+'</h3><p>'+esc(f.summary)+'</p>';
+  $('#flow-condition-banner').innerHTML=conditionBannerHtml(currentFlow);
+  const active=activeIndices(f);
+  if(!keepIndex)currentStep=active[0];
+  if(!active.includes(currentStep))currentStep=active[0];
+  const pos=active.indexOf(currentStep);
+  $('#flow-progress-text').textContent='执行步 '+(pos+1)+' / '+active.length+'（原编号 '+(currentStep+1)+'）';
+  $('#flow-progress-fill').style.width=((pos+1)/active.length*100)+'%';
+  $('#flow-play').textContent=flowTimer?'暂停播放':'播放流程';
+  const actors=[];f.steps.forEach((s,i)=>{if(stepActive(s)&&!actors.includes(s.actor))actors.push(s.actor);});
+  $('#actor-chain').innerHTML='<span style="font-weight:700;color:var(--ink)">参与链路：</span>'+actors.map((a,i)=>(i?'<span class="pipe-arrow">→</span>':'')+'<span class="actor-chip">'+esc(a)+'</span>').join('');
+  $('#flow-steps').innerHTML=f.steps.map((s,i)=>{
+    const on=i===currentStep,skip=!stepActive(s);
+    return (i?'<div class="step-connector"></div>':'')+'<div class="flow-step'+(on?' active':'')+(skip?' skipped':'')+'" data-step="'+i+'" tabindex="0" role="button">'+
+      '<div class="flow-step-head"><div class="flow-step-index">'+(i+1)+'</div><div style="flex:1"><div class="flow-step-title">'+esc(s.title)+'</div><div class="flow-step-meta"><span class="badge">'+esc(s.actor)+'</span><span class="badge brand">'+esc(s.badge)+'</span>'+(skip?'<span class="badge amber">当前条件下跳过</span>':'')+'</div></div></div><p class="flow-step-text">'+esc(s.text)+'</p></div>';
+  }).join('');
+  $$('#flow-steps .flow-step').forEach(el=>{
+    const go=()=>{stopFlow();currentStep=Number(el.dataset.step);renderFlow(true);};
+    el.addEventListener('click',go);el.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go();}});
+  });
+  const s=f.steps[currentStep];
+  $('#step-inspector').innerHTML='<div class="inspector-kicker">第 '+(currentStep+1)+' 步 · '+esc(s.actor)+'</div><h4>'+esc(s.title)+'</h4><p class="inspector-lead">'+esc(s.text)+'</p>'+(stepActive(s)?'':'<div class="callout warn">当前运行条件不会执行此步骤；此处展示它所在分支的完整行为供对照。</div>')+'<div class="detail-block"><b>机制与实现细节</b><p>'+esc(s.detail)+'</p></div><div class="detail-block guard"><b>前置条件 / 分支约束</b><p>'+esc(s.guard)+'</p></div><div class="detail-block fail"><b>失败、降级与边界语义</b><p>'+esc(s.fail)+'</p></div><div class="detail-block"><b>输入 → 输出</b><p>'+esc(s.io)+'</p></div><h4 style="font-size:12px;margin-top:14px">源码依据</h4><div class="source-chips">'+srcHtml(s.sources)+'</div>';
+  $('#flow-invariants').innerHTML='<h3 style="margin:0 0 8px">状态模型与本链路不变量</h3><div class="state-chips">'+f.states.map(x=>'<span class="state-chip">'+esc(x)+'</span>').join('')+'</div><ul class="clean-list" style="margin-top:10px">'+f.invariants.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>';
+}
+function stepFlow(dir){
+  const f=flows[currentFlow],active=activeIndices(f);let p=active.indexOf(currentStep);
+  if(p<0)p=0;else p=(p+dir+active.length)%active.length;
+  currentStep=active[p];renderFlow(true);
+}
+$$('.flow-nav-btn').forEach(b=>b.addEventListener('click',()=>{currentFlow=b.dataset.flow;renderFlow(false);}));
+['embed','extractor','consolidation'].forEach(k=>{$('#cond-'+k).addEventListener('change',e=>{conditions[k]=e.target.value;renderFlow(false);});});
+$('#flow-prev').addEventListener('click',()=>{stopFlow();stepFlow(-1);});
+$('#flow-next').addEventListener('click',()=>{stopFlow();stepFlow(1);});
+$('#flow-reset').addEventListener('click',()=>{stopFlow();currentStep=activeIndices(flows[currentFlow])[0];renderFlow(true);});
+$('#flow-play').addEventListener('click',()=>{
+  if(flowTimer){stopFlow();$('#flow-play').textContent='播放流程';return;}
+  $('#flow-play').textContent='暂停播放';
+  flowTimer=setInterval(()=>stepFlow(1),1700);
+});
+
+// Scheduler modes and lease simulator
+const schedModes={
+  'prod-worker':{banner:'<div class="callout ok"><strong>Production Full 默认：</strong>独立 backup-worker 常驻；MCP 默认不内嵌作业。所有周期任务要求 PostgreSQL，租约窗口默认 24h。</div>',active:[0,1,2,3,4,5]},
+  'lite-embedded':{banner:'<div class="callout info"><strong>Compose Lite 默认：</strong>内嵌循环在 mcp-server 内运行；备份与 24h 整合扫描开启，expiry_sweep_interval_h=0 使过期清理和证据清理在周期循环中关闭。用 --once 可手动跑全套。</div>',active:[0,3,4,5]},
+  'desktop-default':{banner:'<div class="callout danger"><strong>桌面端默认：下述常驻周期循环均不运行。</strong>桌面只打包 mcp-server 与 auth-server，embedded_worker 默认 false，也不启动 backup-worker。需要快照/清理时调用 MCP 备份工具，或显式配置内嵌（注意环境继承与双 MCP 进程）。</div>',active:[]},
+  'once-manual':{banner:'<div class="callout ok"><strong>--once 单次模式：</strong>不走 cron、不调用 with_lease_from（不占周期租约），执行一轮后打印 pretty JSON 到 stdout 并退出。在 lite profile 下这是唯一允许的 backup-worker 模式；无参常驻会 exit(2)。</div>',active:[1,2,4,5,0,3],once:true}
+};
+const jobsData=[
+  ['定时快照 BackupJob','BACKUP_CRON（默认 0 3 * * *）','JobLease global_key("backup")','对每个已注册命名空间分别 system_snapshot（v7，治理段空），随后按 keep=10 / retention_days=90 淘汰。skipped_leased 时不推进 last_backup。'],
+  ['过期记忆归档','EXPIRY_SWEEP_INTERVAL_H（Production 6h；Lite 0=关）','EmbeddedJobs 挂 JobLease（expire_stale 内部按实现使用）','archive_expired(now) 把 expires_at 到期的记忆归档（保留历史）。仅 expiry_interval.is_some() 时执行。'],
+  ['证据保留清理','跟随过期清理间隔（Lite 常驻关）','EvidenceRetentionJob + JobLease','物理清理超过保留期限的证据行，并清理到期 Dreaming transcripts（若 store 提供 transcript store）。证据默认保留 90 天。'],
+  ['整合扫描 IntegrationScanJob','本地间隔 24h（非 cron 字符串判断）','租约按命名空间统计 skipped_leased','扫描活跃条目（默认上限 2000，超限标 truncated），rules 默认零嵌入，产出提案不自动乱并。成功后推进 last_scan。'],
+  ['Eva 周期维护','位于 24h 扫描分支末尾','EvaMaintenanceJob + JobLease','HUB_EVA_TIERING_MODE 默认 shadow（统计将发生的分层变化而不写库）；也处理常驻工具生命周期状态。扫描失败使 last_scan 不推进时，下 tick 会再次进入该分支。'],
+  ['Dreaming 回放 DreamJob','HUB_DREAMING_CRON（默认 0 4 * * *）','JobLease；skipped_leased 不推进游标','默认 dreaming_enabled=false。开启且抽取器非 disabled 时，run_all(false) 回放缓冲会话、产待审提案、重建主题页并失效上下文缓存。']
+];
+let currentSched='prod-worker';
+function renderScheduler(){
+  $$('#scheduler-modes .scenario-btn').forEach(b=>b.classList.toggle('active',b.dataset.sched===currentSched));
+  const m=schedModes[currentSched];
+  $('#scheduler-banner').innerHTML=m.banner;
+  if(m.once){
+    const order=[jobsData[1],jobsData[2],jobsData[4],jobsData[3],jobsData[5],jobsData[0]];
+    $('#job-grid').innerHTML='<div class="card card-pad" style="grid-column:1/-1"><h3>run_once_cycle 的精确代码顺序（6 段）</h3><p style="color:var(--muted);font-size:12.5px">源码注释有时简写成五段，但实际代码在过期归档与证据清理之后、整合扫描之前还插入了 <code>eva_job.run_once(now)</code>。</p><div class="pipe-nodes" style="margin-top:12px">'+['过期归档 expire_stale','证据清理 evidence_job','Eva 维护 eva_job','整合扫描 integration_job','Dreaming（若配置）dream_job','逐命名空间备份 + prune'].map((x,i)=>'<span class="pipe-node"><b>'+(i+1)+'</b> · '+x+'</span>'+(i<5?'<span class="pipe-arrow">→</span>':'')).join('')+'</div></div>'+order.map((j,idx)=>'<article class="card job-card"><span class="badge brand">Once 顺序 #'+(idx+1)+'</span><h4>'+esc(j[0])+'</h4><p>'+esc(j[3])+'</p><div class="job-facts">不占周期租约（EmbeddedJobs::new 直接调用，未挂 JobLease）</div></article>').join('');
+    return;
+  }
+  $('#job-grid').innerHTML=jobsData.map((j,idx)=>{
+    const on=m.active.includes(idx);
+    return '<article class="card job-card" style="'+(on?'':'opacity:.55;')+'"><span class="badge '+(on?'brand':'')+'">'+(on?'此模式下周期启用':'此模式下默认关闭')+'</span><h4>'+esc(j[0])+'</h4><div class="job-facts" style="margin-bottom:8px">触发：'+esc(j[1])+'<br>互斥：'+esc(j[2])+'</div><p style="margin-bottom:0">'+esc(j[3])+'</p></article>';
+  }).join('');
+}
+$$('#scheduler-modes .scenario-btn').forEach(b=>b.addEventListener('click',()=>{currentSched=b.dataset.sched;renderScheduler();}));
+let leaseTaken=false;
+$('#lease-trigger').addEventListener('click',()=>{
+  const boxes=$$('#lease-boxes .replica-box');
+  boxes.forEach((b,i)=>{b.className='replica-box '+(i===0&&!leaseTaken||leaseTaken?'':'') ;});
+  if(!leaseTaken){
+    leaseTaken=true;
+    boxes[0].className='replica-box won';boxes[0].innerHTML='<b>副本 A</b><span>获取租约 · 执行 backup</span>';
+    boxes[1].className='replica-box blocked';boxes[1].innerHTML='<b>副本 B</b><span>窗口已占用 · skipped_leased</span>';
+    boxes[2].className='replica-box blocked';boxes[2].innerHTML='<b>副本 C</b><span>窗口已占用 · skipped_leased</span>';
+    $('#lease-result').className='callout ok';$('#lease-result').innerHTML='<strong>结果：只有 1 个副本真正执行。</strong>B、C 返回 skipped_leased；周期循环对定时备份/Dreaming 不推进游标，30s 后再试。若点击的是 --once，则没有这层租约拦截。';
+  }else{
+    $('#lease-result').className='callout warn';$('#lease-result').innerHTML='<strong>窗口仍未结束：</strong>再次触发依然由已占窗口拦截（演示首次胜出语义）。点击「推进窗口并重置」模拟进入新窗口。';
+  }
+});
+$('#lease-reset').addEventListener('click',()=>{
+  leaseTaken=false;$$('#lease-boxes .replica-box').forEach(b=>{b.className='replica-box';b.innerHTML='<b>'+b.querySelector('b').textContent+'</b><span>等待触发</span>';});
+  $('#lease-result').className='callout';$('#lease-result').textContent='已进入新的租约窗口：下一次触发将重新竞争，首个获得窗口令牌的副本执行。';
+});
+
+// Desktop sidecar lifecycle simulator
+const sim={started:false,restarts:0,mcpHealth:true,authHealth:true,pg:false,mcp:false,auth:false,stdio:false,logs:[]};
+function simLog(line){sim.logs.push(line);if(sim.logs.length>30)sim.logs.shift();$('#sim-log').textContent=sim.logs.join('\n');$('#sim-log').scrollTop=$('#sim-log').scrollHeight;}
+function renderSim(){
+  const states={pg:sim.pg?'up':'down',mcp:sim.mcp?(sim.mcpHealth?'up':'degraded'):'down',auth:sim.auth?(sim.authHealth?'up':'degraded'):'down',stdio:sim.stdio?'up':'down'};
+  const labels={up:'运行 / healthy',degraded:'进程存活 / healthy=false',down:'未运行'};
+  $$('#sim-procs .sim-proc').forEach(el=>{const k=el.dataset.p;el.className='sim-proc '+states[k];el.querySelector('span').textContent=labels[states[k]]+(k==='mcp'&&sim.restarts?' · 重启 '+sim.restarts+'/3':'');});
+}
+function simStop(silent){sim.pg=sim.mcp=sim.auth=sim.stdio=false;sim.mcpHealth=sim.authHealth=true;if(!silent)simLog('执行 Stop()：关 stdin 回收 stdio → SIGTERM Auth（5s 超时后 Kill）→ SIGTERM MCP → pg_ctl fast stop；全部进程已停止。');renderSim();}
+$$('[data-sim]').forEach(b=>b.addEventListener('click',()=>{
+  const a=b.dataset.sim;
+  if(a==='reset'){simStop(true);sim.restarts=0;sim.logs=[];simLog('已重置模拟器。');renderSim();}
+  else if(a==='start'){
+    simStop(true);sim.logs=[];sim.pg=true;simLog('1. 检测 postgresql@15 与 pgvector → initdb（如需）→ pg_ctl start → Bootstrap（默认 Lite，端口 5433）。');
+    sim.mcp=true;simLog('2. 拉起 mcp-server（http），先跑迁移；/healthz 200 后标记 healthy。');
+    sim.auth=true;simLog('3. Auth 在 MCP healthy 后拉起；共享 DSN 与 HUB_TOKEN_SECRET；/healthz 200。');
+    sim.stdio=true;simLog('4. Lite：拉起第二个 mcp-server（stdio，agent=desktop），initialize + eva_bootstrap 成功，启动续期。');
+    renderSim();
+  }else if(a==='probe'){
+    if(!sim.mcp&&!sim.auth){simLog('栈未启动，无法做健康探针演示。');return;}
+    sim.mcpHealth=false;simLog('Sidecar 健康探针超时（2s client timeout）：MCP healthy=false、state 暂时不在 healthy 列表；因为子进程没有退出，exited() 不触发，不立即重启。');renderSim();
+  }else if(a==='crash'){
+    if(!sim.mcp){simLog('MCP 当前未运行；先点「启动栈」或「重置监督计数」再演示。');return;}
+    if(sim.restarts>=3){sim.mcp=false;simLog('MCP 再次意外退出：restarts 累计已达 maxRestarts=3 → Sidecar 标记 StateFailed，停止自动重启（源码错误文案写“连续退出”，但计数器实际未在恢复后清零）。数据库和其他 sidecar 仍保留，UI 展示 failed。');renderSim();return;}
+    sim.restarts++;sim.mcpHealth=true;simLog('MCP 子进程意外退出 → exited() 检测非主动停止 → backoff 2s → 第 '+sim.restarts+'/3 次重启 → 新进程健康检查通过，MCP 恢复 running/healthy（下一次未运行探针默认恢复 true）。');renderSim();
+  }else if(a==='stop'){simStop(false);}
+}));
+
+// Evidence search
+const sourceRows=$$('#source-table tbody tr');
+$('#source-search').addEventListener('input',e=>{
+  const q=e.target.value.trim().toLowerCase();let n=0;
+  sourceRows.forEach(tr=>{const on=!q||tr.textContent.toLowerCase().includes(q);tr.style.display=on?'':'none';if(on)n++;});
+  $('#source-count').textContent=n+' / '+sourceRows.length+' 项';
+});
+
+$$('.flow-nav-btn').forEach(b=>{const f=flows[b.dataset.flow];if(f)b.querySelector('small').textContent=f.steps.length+' 步';});
+const pageParams=new URLSearchParams(location.search);
+const initFlow=pageParams.get('flow');
+if(initFlow&&flows[initFlow])currentFlow=initFlow;
+const initScenario=pageParams.get('scenario');
+renderScenario(initScenario&&scenarios[initScenario]?initScenario:'desktop-lite');
+renderFlow(false);
+renderScheduler();
+renderSim();
+const initTab=pageParams.get('tab');
+if(initTab&&['topology','workflows','scheduler','delivery','optplan','evidence'].includes(initTab))activateTab(initTab);
+const focusMap={graph:'.graph-card',flows:'.flow-main',jobs:'#job-grid',optplan:'#optplan-model',delivery:'.delivery-grid',sources:'#source-table'};
+const focusSel=focusMap[pageParams.get('focus')];
+if(focusSel){const target=document.querySelector(focusSel);if(target)target.scrollIntoView({block:'start'});}
+})();
+</script>
+<script>
+(function(){
+'use strict';
+const $=(s,r=document)=>r.querySelector(s);
+const $$=(s,r=document)=>Array.from(r.querySelectorAll(s));
+const ids=['mig','cte','cache','search','pg','lease','acl','sched','dual'];
+function checked(id){return $('#om-'+id).checked;}
+function fmt(n){return Number(n).toLocaleString('zh-CN');}
+function pct(before,after){if(!before)return '0%';const v=(before-after)/before*100;return v.toFixed(v%1?1:0)+'%';}
+function changeText(before,after){if(before===after)return '与基线持平';const drop=Math.abs(before-after)/before*100;return (after<before?'减少 ':'增加 ')+drop.toFixed(drop%1?1:0)+'%';}
+function updateModel(){
+  const mig=checked('mig'),cte=checked('cte'),cache=checked('cache'),search=checked('search'),pg=checked('pg'),lease=checked('lease'),acl=checked('acl'),sched=checked('sched'),dual=checked('dual');
+  const storeCount=dual?2:3;
+  const migTotal=mig?storeCount:storeCount*145;
+  const txCount=mig?0:storeCount*29;
+  const lockCount=mig?0:storeCount*28;
+  $('#ov-mig').textContent=fmt(migTotal);
+  $('#ov-mig-sub').textContent=storeCount+' 个 store 实例 · '+txCount+' 个事务 / '+lockCount+' 次咨询锁（'+changeText(435,migTotal)+'）';
+
+  const a=acl?1:3,t=cte?1:4;
+  const putSql=a+1+t+1, insertSql=a+t+1;
+  $('#ov-put').textContent=fmt(putSql);
+  $('#ov-put-sub').textContent='同 key '+changeText(9,putSql)+' · 无 key 新建 8 → '+insertSql+'（'+changeText(8,insertSql)+'）';
+
+  $('#ov-cache').textContent=cache?'2':'3';
+  $('#ov-cache-sub').textContent=cache?'ACL 只读查询 + 缓存 SELECT（0 次热路径 DELETE）':'ACL SELECT + 全表过期 DELETE + 缓存 SELECT';
+
+  $('#ov-proc').textContent=dual?'4':'5';
+  $('#ov-proc-sub').textContent='含 GUI 宿主 · MCP 进程 '+(dual?'1':'2')+' 个 · Auth 保持独立 · '+(sched?'租约/清扫已对齐':'租约节奏未改（O6 仅冷却）');
+
+  const authPool=pg?4:10;
+  const mcpPools=dual?10:(pg?8:10), stdioPool=dual?0:(pg?4:10);
+  const poolTotal=authPool+mcpPools+stdioPool;
+  $('#ov-pool').textContent=fmt(poolTotal);
+  $('#ov-pool-sub').textContent='示例配置上限：'+mcpPools+(dual?'（共享 MCP 池）':'（HTTP MCP）')+(stdioPool?' + '+stdioPool+'（stdio）':'')+' + '+authPool+'（Auth）· min=0';
+
+  $('#ov-lease').textContent=lease?'96':'2,880';
+  $('#ov-lease-sub').textContent=lease?'15 分钟冷却 · 最坏补跑增加 ≤15 分钟（减 96.7%）':'每 30s 重试 · 落选者可空转整个 24h 窗口';
+
+  const sb=$('#om-search-banner');
+  if(search){
+    sb.className='callout ok';sb.style.marginBottom='0';
+    sb.textContent='检索效果：FTS 从 t=0 起跑并独立受 500ms 软超时保护；向量分支仍保留完整 500ms 窗口。嵌入超时不再作废已完成的 FTS 结果。';
+  }else{
+    sb.className='callout warn';sb.style.marginBottom='0';
+    sb.textContent='当前检索口径：查询嵌入先串行 await，随后 FTS 才启动并与嵌入共享绝对 deadline。慢嵌入接近 500ms 时 FTS 易超时并退化列表召回。';
+  }
+}
+function setPreset(name){
+  const p0=['mig','cte','cache','search','pg','lease'];
+  const p1=['acl','sched','dual'];
+  p0.forEach(k=>{$('#om-'+k).checked=(name==='p0'||name==='all');});
+  p1.forEach(k=>{$('#om-'+k).checked=(name==='all');});
+  $$('[data-ompreset]').forEach(b=>b.classList.toggle('active',b.dataset.ompreset===name));
+  updateModel();
+}
+$$('.om-input').forEach(i=>i.addEventListener('change',()=>{
+  $$('[data-ompreset]').forEach(b=>b.classList.remove('active'));
+  updateModel();
+}));
+$$('[data-ompreset]').forEach(b=>b.addEventListener('click',()=>setPreset(b.dataset.ompreset)));
+$$('[data-opf]').forEach(b=>b.addEventListener('click',()=>{
+  const f=b.dataset.opf;
+  $$('[data-opf]').forEach(x=>x.classList.toggle('active',x===b));
+  $$('#op-items .op-item').forEach(el=>{el.style.display=(f==='all'||el.dataset.opcat===f)?'':'none';});
+}));
+let detailsState=null;
+window.addEventListener('beforeprint',()=>{
+  detailsState=$$('#op-items details').map(d=>d.open);
+  $$('#op-items details').forEach(d=>{if(d.closest('.op-item').style.display!=='none')d.open=true;});
+});
+window.addEventListener('afterprint',()=>{
+  if(detailsState){$$('#op-items details').forEach((d,i)=>{d.open=detailsState[i];});detailsState=null;}
+});
+updateModel();
+})();
+</script>
+</body>
+</html>

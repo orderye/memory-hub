@@ -241,38 +241,36 @@ func (m *Manager) Stop(ctx context.Context) error {
 
 // Bootstrap creates the role, the database and the extensions the hub's
 // migrations need. The role's password is set to password.
+// 所有 DDL 在一个 psql 进程内执行；SQL 走 stdin，口令绝不进入子进程 argv。
 func (m *Manager) Bootstrap(ctx context.Context, password string) error {
 	if password == "" {
 		return errors.New("数据库角色口令为空")
 	}
-	createRole := fmt.Sprintf(
-		`DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '%s') THEN CREATE ROLE %s LOGIN; END IF; END $$;`,
-		m.dbUser, m.dbUser)
-	if _, err := m.psql(ctx, "postgres", createRole); err != nil {
-		return err
+	roleLit := sqlLiteral(m.dbUser)
+	pwLit := sqlLiteral(password)
+	dbLit := sqlLiteral(m.dbName)
+	lines := []string{
+		"SET standard_conforming_strings = on;",
+		"SELECT format('CREATE ROLE %I LOGIN', " + roleLit + ") WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = " + roleLit + ")",
+		`\gexec`,
+		"SELECT format('ALTER ROLE %I LOGIN CREATEROLE PASSWORD %L', " + roleLit + ", " + pwLit + ")",
+		`\gexec`,
+		"SELECT format('CREATE DATABASE %I OWNER %I', " + dbLit + ", " + roleLit + ") WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = " + dbLit + ")",
+		`\gexec`,
+		`\connect :"target_db"`,
+		`CREATE EXTENSION IF NOT EXISTS "uuid-ossp";`,
+		`CREATE EXTENSION IF NOT EXISTS vector;`,
 	}
-	// CREATEROLE, because the hub's first migration creates its own
-	// audit_writer role; the project's own deployment gets this by
-	// running the app as the cluster's superuser.
-	if _, err := m.psql(ctx, "postgres", fmt.Sprintf("ALTER ROLE %s LOGIN CREATEROLE PASSWORD '%s';", m.dbUser, password)); err != nil {
-		return err
-	}
-
-	exists, err := m.psql(ctx, "postgres", fmt.Sprintf("SELECT 1 FROM pg_database WHERE datname = '%s';", m.dbName))
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(exists) == "" {
-		if _, err := m.psql(ctx, "postgres", fmt.Sprintf("CREATE DATABASE %s OWNER %s;", m.dbName, m.dbUser)); err != nil {
-			return err
-		}
-	}
-
-	// The migrations run `create extension if not exists`, which a
-	// non-superuser cannot do: create them here, as the cluster's owner.
-	_, err = m.psql(ctx, m.dbName, `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE EXTENSION IF NOT EXISTS vector;`)
+	script := strings.Join(lines, "\n") + "\n"
+	_, err := m.runWithInput(ctx, script, m.bin("psql"),
+		"-h", m.sockDir, "-p", strconv.Itoa(m.port), "-U", m.superUser,
+		"-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "target_db="+m.dbName, "-q", "-At")
 	m.InvalidateDetectCache()
 	return err
+}
+
+func sqlLiteral(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", "''") + "'"
 }
 
 // Namespaces is retained only for legacy PG-manager tests and diagnostics.
@@ -315,12 +313,19 @@ func (m *Manager) DSN(password string) string {
 }
 
 func (m *Manager) psql(ctx context.Context, database, sql string) (string, error) {
-	return m.run(ctx, m.bin("psql"),
+	if !strings.HasSuffix(sql, "\n") {
+		sql += "\n"
+	}
+	return m.runWithInput(ctx, sql, m.bin("psql"),
 		"-h", m.sockDir, "-p", strconv.Itoa(m.port), "-U", m.superUser,
-		"-d", database, "-v", "ON_ERROR_STOP=1", "-At", "-c", sql)
+		"-d", database, "-v", "ON_ERROR_STOP=1", "-At")
 }
 
 func (m *Manager) run(ctx context.Context, name string, args ...string) (string, error) {
+	return m.runWithInput(ctx, "", name, args...)
+}
+
+func (m *Manager) runWithInput(ctx context.Context, input string, name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -328,6 +333,9 @@ func (m *Manager) run(ctx context.Context, name string, args ...string) (string,
 	// valid locale ("postmaster became multithreaded during startup"), so
 	// every command runs with the locale the cluster was created with.
 	cmd.Env = append(os.Environ(), "LC_ALL="+clusterLocale, "LANG="+clusterLocale)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {

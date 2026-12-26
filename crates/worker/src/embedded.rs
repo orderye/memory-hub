@@ -35,6 +35,19 @@ const WORKER_ID: &str = "backup-worker";
 /// 常驻模式主循环 tick 间隔（秒）
 const TICK_SECS: u64 = 30;
 
+/// 租约跳过后的最小重试间隔：窗口被其它副本持有期间不空转，窗口释放后仍及时补跑。
+fn lease_skip_cooldown_secs(lease_window_h: u32) -> u64 {
+    let window_secs = u64::from(lease_window_h).saturating_mul(3600);
+    (window_secs / 2).clamp(1, 15 * 60)
+}
+
+fn lease_cooldown_active(
+    until: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    until.is_some_and(|t| t > now)
+}
+
 /// 后台作业编排：持有装配好的作业与调度计划
 pub struct EmbeddedJobs {
     backup_job: BackupJob,
@@ -47,6 +60,7 @@ pub struct EmbeddedJobs {
     expiry_interval: Option<Duration>,
     scan_max_entries: usize,
     profile_label: String,
+    lease_skip_cooldown: Duration,
 }
 
 impl EmbeddedJobs {
@@ -184,6 +198,7 @@ impl EmbeddedJobs {
             expiry_interval,
             scan_max_entries: cfg.integration_scan_max_entries,
             profile_label: cfg.deployment_profile.as_str().to_string(),
+            lease_skip_cooldown: Duration::from_secs(lease_skip_cooldown_secs(cfg.job_lease_h)),
         })
     }
 
@@ -260,8 +275,10 @@ impl EmbeddedJobs {
             dream_schedule,
             expiry_interval,
             scan_max_entries,
+            lease_skip_cooldown,
             ..
         } = self;
+        let skip_cooldown = chrono::Duration::seconds(lease_skip_cooldown.as_secs() as i64);
 
         info!(
             cron = %schedule_debug(&schedule),
@@ -274,6 +291,8 @@ impl EmbeddedJobs {
         let mut last_scan = chrono::Utc::now() - chrono::Duration::days(365);
         let mut last_evidence = chrono::Utc::now() - chrono::Duration::days(365);
         let mut last_dream = chrono::Utc::now() - chrono::Duration::days(365);
+        let mut backup_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
+        let mut dream_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
 
         let mut ticker = tokio::time::interval(Duration::from_secs(TICK_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -284,15 +303,17 @@ impl EmbeddedJobs {
 
             // 1. 定时备份
             if let Some(next) = schedule.next_after(last_backup) {
-                if next <= now {
+                if next <= now && !lease_cooldown_active(backup_retry_not_before, now) {
                     match backup_job.run_once(now).await {
                         Ok(report) => {
                             if report.skipped_leased {
-                                // **不推进 last_backup**：推进等于"本轮已处理"，而实际什么都没做。
-                                // 租约窗口是连续补充的（cap/window），下次到点若差几毫秒没补满令牌
-                                // 就会被拒绝——推进游标会让单副本部署稳定隔天备份一次。
-                                // 保持到点状态，下个 tick 重试，令牌补满后立即执行。
-                                info!("定时备份被租约跳过（其它副本已执行），下个 tick 重试");
+                                // 租约仍由其它副本持有：保持业务到点状态，但冷却一段时间再查租约，
+                                // 避免 24h 令牌桶补充期内每 30s 打一次租约 SQL。
+                                backup_retry_not_before = Some(now + skip_cooldown);
+                                info!(
+                                    cooldown_secs = lease_skip_cooldown.as_secs(),
+                                    "定时备份租约由其它副本持有，冷却后重试"
+                                );
                             } else {
                                 info!(
                                     snapshots = report.created.len(),
@@ -300,6 +321,7 @@ impl EmbeddedJobs {
                                     "定时备份完成"
                                 );
                                 last_backup = now;
+                                backup_retry_not_before = None;
                             }
                         }
                         Err(e) => error!(error = %e, "定时备份失败（下个 tick 重试）"),
@@ -380,16 +402,21 @@ impl EmbeddedJobs {
             // 5. Dreaming 回放（独立 cron；失败只记录，不推进游标）
             if let (Some(job), Some(schedule)) = (&dream_job, &dream_schedule) {
                 if let Some(next) = schedule.next_after(last_dream) {
-                    if next <= now {
+                    if next <= now && !lease_cooldown_active(dream_retry_not_before, now) {
                         match job.run_once(now).await {
                             Ok(report) => {
                                 if report.skipped_leased {
-                                    info!("Dreaming 被租约跳过（其它副本已执行），下个 tick 重试");
+                                    dream_retry_not_before = Some(now + skip_cooldown);
+                                    info!(
+                                        cooldown_secs = lease_skip_cooldown.as_secs(),
+                                        "Dreaming 租约由其它副本持有，冷却后重试"
+                                    );
                                 } else {
                                     let proposals: usize =
                                         report.runs.iter().map(|r| r.proposals_created).sum();
                                     info!(runs = report.runs.len(), proposals, "Dreaming 完成");
                                     last_dream = now;
+                                    dream_retry_not_before = None;
                                 }
                             }
                             Err(e) => error!(error = %e, "Dreaming 失败（下个 tick 重试）"),
@@ -428,6 +455,87 @@ fn schedule_debug(schedule: &CronSchedule) -> String {
     match schedule.next_after(chrono::Utc::now()) {
         Some(next) => format!("next={}", next.to_rfc3339()),
         None => "next=none-within-a-year".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod p0_lease_cooldown_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 记录调用次数的真实共享内存限流桶包装（只计数并转发，不改限流语义）。
+    struct CountingRateStore {
+        inner: common::InMemoryRateLimitStore,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl RateLimitStore for CountingRateStore {
+        async fn try_acquire_in_window(
+            &self,
+            dimension: common::RateDimension,
+            key: &str,
+            capacity: u32,
+            window_seconds: u32,
+        ) -> common::Result<bool> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner
+                .try_acquire_in_window(dimension, key, capacity, window_seconds)
+                .await
+        }
+    }
+
+    #[test]
+    fn cooldown_arithmetic_scales_and_caps() {
+        assert_eq!(lease_skip_cooldown_secs(24), 900);
+        assert_eq!(lease_skip_cooldown_secs(1), 900);
+        assert_eq!(lease_skip_cooldown_secs(0), 1);
+        assert_eq!(lease_skip_cooldown_secs(2), 900);
+    }
+
+    #[tokio::test]
+    async fn losing_replica_skips_ticks_during_cooldown_then_retries() {
+        let store = Arc::new(CountingRateStore {
+            inner: common::InMemoryRateLimitStore::new(),
+            calls: AtomicUsize::new(0),
+        });
+        let lease_a = JobLease::from_hours(store.clone(), 24).unwrap();
+        let lease_b = JobLease::from_hours(store.clone(), 24).unwrap();
+        assert!(lease_a
+            .try_acquire(&JobLease::global_key("backup"))
+            .await
+            .unwrap());
+        assert!(!lease_b
+            .try_acquire(&JobLease::global_key("backup"))
+            .await
+            .unwrap());
+
+        let cooldown = Duration::from_secs(lease_skip_cooldown_secs(24));
+        let t0 = chrono::Utc::now();
+        let mut retry_until = Some(t0 + chrono::Duration::seconds(cooldown.as_secs() as i64));
+        let job_key = JobLease::global_key("backup");
+        let before_ticks = store.calls.load(Ordering::SeqCst);
+        // 模拟冷却期内的 29 个 30 秒 tick：触发到点检查但不应执行租约查询。
+        for tick in 1..30 {
+            let now = t0 + chrono::Duration::seconds(tick * 30);
+            if !lease_cooldown_active(retry_until, now) {
+                let _ = lease_b.try_acquire(&job_key).await.unwrap();
+            }
+        }
+        assert_eq!(
+            store.calls.load(Ordering::SeqCst) - before_ticks,
+            0,
+            "冷却未到期不得重复打租约 SQL"
+        );
+        assert!(!lease_cooldown_active(
+            retry_until,
+            t0 + chrono::Duration::seconds(901)
+        ));
+        retry_until = None;
+        assert!(!lease_cooldown_active(
+            retry_until,
+            t0 + chrono::Duration::seconds(901)
+        ));
     }
 }
 

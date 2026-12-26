@@ -25,10 +25,14 @@ pub const DEFAULT_CONTEXT_BUDGET_TOKENS: usize = 2_000;
 /// 单次预算上限，防止调用方索要整库
 pub const MAX_CONTEXT_BUDGET_TOKENS: usize = 8_000;
 
+/// 缓存过期物理清理的最小间隔：读命中永不触发 DELETE，重建后至多按此间隔后台单飞清理。
+const CACHE_CLEANUP_INTERVAL_SECS: i64 = 30 * 60;
+
 pub struct ContextService {
     store: Arc<dyn ContextStore>,
     access: Option<Arc<dyn AccessChecker>>,
     cache_ttl_s: u64,
+    next_cache_cleanup_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 
 impl ContextService {
@@ -37,6 +41,7 @@ impl ContextService {
             store,
             access: None,
             cache_ttl_s,
+            next_cache_cleanup_at: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         }
     }
 
@@ -61,11 +66,7 @@ impl ContextService {
             .clamp(200, MAX_CONTEXT_BUDGET_TOKENS);
         let now = Utc::now();
 
-        // 缓存清理是尽力而为：失败不能阻塞会话启动入口
-        if let Err(e) = self.store.purge_expired_context_cache(now).await {
-            tracing::warn!(error = %e, "过期 Injected Context 缓存清理失败");
-        }
-
+        // 过期判定由下方 expires_at > now 在读取侧完成；命中路径绝不执行 DELETE。
         if !refresh {
             match self
                 .store
@@ -107,7 +108,39 @@ impl ContextService {
                 tracing::warn!(error = %e, "Injected Context 缓存写入失败（不影响本次返回）");
             }
         }
+        self.schedule_expired_cache_cleanup();
         Ok(payload)
+    }
+
+    /// 重建后按需触发一次后台清理；30 分钟内后续重建/命中都不再打清理 SQL。
+    fn schedule_expired_cache_cleanup(&self) {
+        use std::sync::atomic::Ordering;
+        let now_ts = Utc::now().timestamp();
+        let current = self.next_cache_cleanup_at.load(Ordering::Relaxed);
+        if current > now_ts {
+            return;
+        }
+        if self
+            .next_cache_cleanup_at
+            .compare_exchange(
+                current,
+                now_ts + CACHE_CLEANUP_INTERVAL_SECS,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let store = self.store.clone();
+                handle.spawn(async move {
+                    if let Err(e) = store.purge_expired_context_cache(Utc::now()).await {
+                        tracing::warn!(error = %e, "后台过期 Injected Context 缓存清理失败（不影响读取）");
+                    }
+                });
+            } else {
+                tracing::debug!("非 Tokio 上下文：跳过本次后台过期缓存清理");
+            }
+        }
     }
 
     /// 记录调用方是否使用了注入的上下文/记忆。

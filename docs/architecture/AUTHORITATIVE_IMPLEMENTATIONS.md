@@ -17,14 +17,14 @@
 | 内容规范化与去重指纹 | `mem-core/src/fingerprint.rs`（`canonical_form` / `content_fingerprint`） | 不要用 `trim().to_lowercase()` 之类近似替代 | `fingerprint::tests::*`（保留否定词/版本号/路径） |
 | CJK 分词 / FTS 词元 | `mem-core/src/cjk.rs`（`tokenize_for_fts` / `fts_*`） | 不要在 store 或 retrieval 另写 bigram | `store` 迁移回填测试、`retrieval` 词法测试 |
 | 向量余弦相似度 | `mem-core/src/algorithm.rs`：`cosine_similarity`（输入已归一化） / `cosine_similarity_unnormalized`（真余弦） | 不要手写点积再叫“余弦” | `algorithm::tests::test_cosine_similarity_basic`、`store` 内存/ PG 对齐测试 |
-| 检索打分 / MMR / 场景权重 | `mem-core/src/algorithm.rs` + `retrieval/src/hybrid/mod.rs` | 不要在工具层重算分数 | `retrieval` 单测 + `eval_bench` |
+| 检索打分 / MMR / 场景权重 | `mem-core/src/algorithm.rs` + `retrieval/src/hybrid/mod.rs`（FTS 与向量分支并发起跑） | 不要在工具层重算分数；不要让查询嵌入阻塞 FTS 起跑 | `retrieval` 单测 + `eval_bench` + `retrieval/tests/p0_slow_embed.rs` |
 | 账户沙箱 / 命名空间前缀 | `mem-core/src/account_scope.rs`（`scope_name` / `AccountScopedStore`） | 不要手工拼 `{account}/{ns}` | `store/src/account_scope_tests.rs` |
 | 读/写前置授权（scope + ACL） | `mem-core/src/access.rs`（`ensure_read` / `ensure_write`；`GrantChecker` 对通配 ACL 放行） | 不要在服务里手写 `has_scope + can_read`；不要让令牌携带 `*` 授权 | `access::gate_tests`（含 `grant_checker_follows_store_unless_acl_is_wildcard`）+ `authz` `test_wildcard_grant_is_dropped` + 各服务跨命名空间测试 |
 | 命名空间/键名校验 | `mem-core/src/access.rs`（`validate_namespace` / `validate_key`） | 不要在各工具重复正则 | `access::tests::test_validate_*` |
 | 上下文使用反馈 | `ContextFeedbackStore` + `memory_context_feedback` | 不要把反馈当记忆事实 | ContextService 反馈测试 |
 | LLM 成本事件 | `LlmUsageStore` + `llm_usage` + `memory_cost_status` | 不要记录 prompt/会话正文 | LLM usage 单测/PG 往返 |
 | Injected Context | `crates/mem-core/src/context_service.rs` + 迁移 022 | 不要在工具层现场调用 LLM 或手写 token 裁剪 | `test_context_service_builds_budgeted_context_and_cache` |
-| 上下文缓存 | `ContextCacheStore` + `memory_context_cache` | 不要把缓存当事实源 | 内存/PG 往返 + TTL 测试 |
+| 上下文缓存 | `crates/mem-core/src/context_service.rs`（命中不 DELETE、后台单飞清理）+ `ContextCacheStore` + `memory_context_cache` | 不要把缓存当事实源；不要在每次命中前全表 DELETE | 内存/PG 往返 + TTL 测试 + `pg_context_cache_hot_hits_do_not_trigger_purge_delete` |
 | 主题页（派生 Wiki） | `crates/mem-core/src/page_service.rs` + 迁移 021 | 不要把页面当事实源、不要在页面里存无来源断言 | `test_page_rebuild_and_read_service`、store 页面测试 |
 | 主题页存储 | `MemoryPageStore` + `memory_pages` / `memory_page_links` | 不要用 memory 条目模拟 Wiki 页面 | 内存测试 + PG roundtrip |
 | Dreaming 回放缓冲 | `crates/store/migrations/20261202000019_dream_transcripts.sql` + `DreamTranscriptStore` | 不要把完整会话塞进 `memory_evidence` | store 单测 + PG roundtrip |
@@ -37,8 +37,8 @@
 | 经验检索（环境边界/状态权重） | `mem-core/src/working_memory_service.rs`（`search_experiences_governed`） | 不要在工具层重新实现打分 | `test_experience_search_is_tokenized_and_env_aware` 等 |
 | 代码修订安全校验 | `mem-core/src/domain.rs`（`validate_coding_revision` / `validate_safe_relative_path`） | 不要只信客户端 diff | `domain` 安全测试 + `coding_memory_service` 测试 |
 | Agent 记忆集合解析 | `mem-core/src/collection_service.rs`（`resolve` / `resolve_for_agent`） | 不要在检索工具里直接读集合表 | `mem-core/tests/asset_governance.rs` |
-| 备份载荷 / 校验和 | `mem-core/src/backup_service.rs`：`load_assets`、`payload_of`、`checksum_v6`、`BACKUP_PAYLOAD_VERSION` | 不要另写“简化快照” | `backup_service` 测试 + `worker/backup_job.rs` v6 测试 |
-| 恢复 / replace 安全备份 | `mem-core/src/backup_service.rs`（`restore` / `restore_inner` / `snapshots_for_replace` / `PayloadVersion`） | 不要绕过服务直接删表重建；不要再用 v1–v6 全量重算再 OR | `backup_service/tests.rs` + PG 恢复矩阵；`payload_version_*` 测试 |
+| 备份载荷 / 校验和 | `mem-core/src/backup_service.rs`：`load_assets`、`payload_of`、`checksum_v7`、`BACKUP_PAYLOAD_VERSION` | 不要另写“简化快照” | `backup_service` 测试 + `worker/backup_job.rs` 测试 |
+| 恢复 / replace 安全备份 | `mem-core/src/backup_service.rs`（`restore` / `restore_inner` / `snapshots_for_replace` / `PayloadVersion`） | 不要绕过服务直接删表重建；不要在各版本间重算再 OR | `backup_service/tests.rs` + PG 恢复矩阵；`payload_version_*` 测试 |
 | 备份多命名空间合并 | `mem-core/src/domain.rs`（`RestoreSnapshot::append`） | 不要在 create 里抄 10 段循环 | 新增字段会编译失败 |
 | 全量快照的实体清单 | `backup_service::load_assets` | 不要在 `create` / `system_snapshot` 各列一份 | 编译期字段解构 + 备份测试 |
 | MCP 工具定义 / scope | `mcp/src/schema.rs`（`ToolDefinition.required_scope: common::Scope`） | 不要再写字符串 scope 或第二份工具清单 | `tool_schema_contract`（黄金快照 + schema↔dispatch↔scope） |
@@ -55,10 +55,12 @@
 | 统一错误码 / 可重试语义 | `common/src/error.rs`（`HubError` / `ErrorDetail`） | 不要返回裸字符串错误 | `common::error::tests::*` |
 | 配置读取 / 默认值 / 校验 | `common/src/config.rs`（`AppConfig::from_env`） | 不要在 bin 里直接 `env::var` 业务开关 | 配置单测 + `.env.example` 清单测试 |
 | 部署模式默认值 | `common/src/profile.rs`（`DeploymentProfile`） | 不要在 docker-compose 里再定义一套等价开关 | `config` 的 profile 测试 |
-| 数据库迁移清单 | `store/src/postgres/mod.rs::MIGRATIONS` + `store/migrations/*.sql` | 不要手工在运行期建表 | CI 的 PG job 按文件顺序执行 |
+| 数据库迁移清单 | `store/src/postgres/mod.rs::MIGRATIONS` + `store/migrations/*.sql`（`run_migrations` 稳态全记账快路径，缺版本走咨询锁慢路径） | 不要手工在运行期建表；不要删除慢路径咨询锁 | CI 的 PG job 按文件顺序执行 + `pg_migration_fast_path_and_slow_path_lock_semantics` |
+| PG 记忆与初始/修订版本原子写入 | `store/src/postgres/memory.rs`（`insert_initial` / `revise` 单语句 CTE） | 不要在领域层拆写主表与版本表而绕过存储原子契约 | `pg_cte_insert_revise_atomicity_and_concurrent_conflict` + 既有 PG CRUD/版本测试 |
+| 桌面本机 PG Bootstrap 与 sidecar 池预算 | `desktop/internal/pg/pg.go::Bootstrap`（单 psql、stdin 脚本）+ `desktop/hub.go::withPoolBudget` | 不要用 `psql -c` 在 argv 传口令；不要给所有 sidecar 同一默认池上限而忽略显式配置 | `go test ./desktop/...`（`pool_budget_test.go`）+ 隔离 PG `TestBootstrapSecretStdinAndQuoteRealPG` |
 | 限流 | `common/src/rate_limit.rs` + `store/src/rate_limit.rs` | 不要在路由里写计数器 | 限流测试（IP/Agent/token） |
 | 令牌签发/校验 | `auth-core/`（`access_token` / `token_family` / `pkce` / `confirm`） | 不要另写 JWT/HMAC | `auth-core` 单测 + auth-web 流程测试 |
-| 定时备份 / 清理 / 整合作业 | `worker/`（`BackupJob` / `EvidenceJob` / `cognitive` 等） | 不要在 bin 里手写第二套调度 | `worker` 单测 + 内嵌模式测试 |
+| 定时备份 / 清理 / 整合作业 | `worker/`（`EmbeddedJobs` 周期租约跳过冷却；`BackupJob` / `EvidenceJob` 等） | 不要在 bin 里手写第二套调度；不要在 24h 租约窗口内每 30s 空转重试 | `worker` 单测 + 内嵌模式测试 + `embedded::p0_lease_cooldown_tests` |
 | 备份/恢复操作手册 | `docs/backup-restore.md` | 不要只写在代码注释 | 文档评审 |
 | 当前口径（工具数/迁移数/阈值） | `docs/README.md`「当前口径速查」 + 根 `README.md` | 不要照 `docs/upgrade/*` 历史快照写接口 | README 工具表测试 |
 | 双远程推送流程 | `GEMINI.md` §1 + `docs/upgrade/PUSH_PROCESS.md` + `scripts/push-cnb.sh` | 不要手工 cherry-pick 猜范围 | 脚本内建 patch-id 校验 |
@@ -100,7 +102,7 @@
 
 1. 领域加类型；`RestoreSnapshot` 加字段（`append` 与 `create` 的逐字段解构会强制你处理）。
 2. `backup_service::load_assets` 加读取。
-3. `payload_of` / `checksum_v6` / 恢复路径加序列化与恢复。
+3. `payload_of` / `checksum_vN` / 恢复路径加序列化与恢复。
 4. 升 `BACKUP_PAYLOAD_VERSION`（旧备份必须仍可恢复；写迁移/兼容测试）。
 5. 更新 `docs/backup-restore.md` 的“vN 载荷包含 N 类实体”。
 6. 跑备份/恢复测试与 worker 定时快照测试。

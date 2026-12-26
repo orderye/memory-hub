@@ -421,3 +421,36 @@
   `mcp::tools::tests::test_grant_allows_foreign_namespace_for_wildcard_admin`、
   `mcp::tools::tests::test_grant_rejects_foreign_namespace_without_wildcard`、
   `mcp::tools::tests::test_revoke_allows_foreign_namespace_for_wildcard_admin`。
+
+## ADR-021 P0 运行期减耗：快路径与单语句原子写入不改动契约与安全门
+
+- **日期**：2026-12-26
+- **批次**：进程与工作流 P0 减负（O1–O6）
+- **背景**：进程与 SQL 核查发现六类纯重复开销：已迁移库每次存储连接仍逐版本开事务查账本并抢咨询锁；
+  连接池新建连接逐条 SET 且为 pgvector 版本探测额外建独立连接；insert/revise 拆成显式事务多次往返；
+  上下文缓存每次命中前执行全表过期 DELETE；慢查询嵌入先跑完才让 FTS 起跑并共享同一绝对 deadline；
+  多副本落选租约的副本在 24h 令牌桶补充窗口内每 30 秒空转查租约。
+- **决策**：
+  1. 迁移账本先做一次版本覆盖计数查询；全部已记账（账本与 DDL 同事务提交）即返回，表不存在（42P01）
+     或缺版本完整保留原 advisory-lock 慢路径。pgvector 探测改在迁移后复用池执行，会话 GUC 用单条
+     set_config 查询合并设置并覆盖当前池连接与后续新连接。
+  2. insert_initial / revise 改为单条数据修改 CTE（UPDATE/INSERT 主表 RETURNING → INSERT 版本），
+     保持原乐观锁参数序号、Conflict 错误与版本行幂等冲突处理。
+  3. ContextService 命中路径只做原有 ensure_read 与 get_context_cache（expires_at 校验不变），
+     过期物理 DELETE 移到重建成功后的进程内节流后台单飞任务（间隔 30 分钟）。
+  4. 混合检索 FTS future 与（嵌入→向量）future 同时起跑，各自包到同一绝对截止时间的 timeout_at；
+     不缩短向量分支原有总预算，向量超时后已完成 FTS 结果直接保留。
+  5. 桌面本机 PG Bootstrap 合并为一个 psql 进程、SQL 走 stdin，DDL 由服务端 format(%I/%L) + \gexec
+     执行；sidecar 池预算按角色给内部默认值且尊重已有 HUB_DB_MAX_CONNECTIONS 环境覆盖。
+  6. 周期备份与 Dreaming 租约跳过时不推进业务游标，但设置 min(15min, lease_window/2) 冷却，
+     冷却期内 30s tick 不再查询租约；--once 手动模式不走周期冷却。
+- **边界**：MCP 工具名/参数/scope 与黄金快照不变；无新迁移、无新表；OAuth、命名空间 ACL、Eva 引导门、
+  证据先落库脱敏、备份 v7 与 replace 人工确认全部保留。
+- **兼容/回滚**：全部 P0 改动无 schema 与持久化格式变化，逐项 git revert 即可回滚。
+- **机器把关**：pg_migration_fast_path_and_slow_path_lock_semantics、
+  pg_cte_insert_revise_atomicity_and_concurrent_conflict、
+  pg_context_cache_hot_hits_do_not_trigger_purge_delete、
+  retrieval/tests/p0_slow_embed.rs、embedded::p0_lease_cooldown_tests、
+  desktop 的 pool_budget_test.go 与 TestBootstrapSecretStdinAndQuoteRealPG，以及 tool_schema_contract。
+- **基准**：使用隔离 PG + pg_stat_statements 与前后二进制交替 A/B 对比，实测数据记录在
+  PROCESS_WORKFLOW_OPTIMIZATION_PLAN.md 的 P0 实施结果章节。

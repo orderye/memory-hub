@@ -151,3 +151,33 @@
 - **修复**：测试侧 `store()` 先经 `PostgresHubStore::connect` 应用迁移，再连幂等存储。
 - **防回归**：全新库上全量 18 条 ignored 测试通过（`--test-threads=1`）。
 - **兼容性**：仅测试代码。
+
+## BUG-012 多副本租约落选者在 24h 窗口内每 30 秒空转查租约
+
+- **状态**：已修（ADR-021 / P0-O6，2026-12-26）
+- **影响谁**：启用共享 PostgreSQL 租约的多副本周期备份或 Dreaming 调度；单副本无竞争不受影响。
+- **复现**（修复前）：两个副本同时到点触发每日备份；副本 A 抢到 cap=1、window=24h 租约后，副本 B 因 skipped_leased 不推进 last_backup。底层令牌桶从 0 按 1/86400 每秒补充，B 的游标持续到期，随后每 30 秒 tick 都打一次租约 SQL，最坏约 2,880 次/天且连续落选时跨天持续。
+- **根因**：把“其它副本持有租约”当成需要每 tick 立刻重试的瞬时冲突，混淆了调度到点与租约补充周期。
+- **修复**：租约跳过时保持业务游标到期但设置 min(15min, window/2) 冷却；冷却期内 tick 直接跳过租约调用，成功后清除冷却并推进游标。
+- **防回归**：worker embedded::p0_lease_cooldown_tests 与 scripts/benchmarks/p0_ab_compare.py 的 7 天共享令牌桶模拟。
+- **兼容性**：不丢备份窗口；多副本补跑时点最多增加约 15 分钟冷却延迟；--once 不受影响。
+
+## BUG-013 慢查询嵌入耗尽软超时后使已完成能力外的 FTS 退化为兜底列表
+
+- **状态**：已修（ADR-021 / P0-O4，2026-12-26）
+- **影响谁**：开启 http 嵌入且嵌入端点接近或超过检索软超时（默认 500ms）时的 memory_search。
+- **复现**（修复前）：真实 PostgreSQL 上先写入含 kestrel 的旧目标记忆，再写入 5 条较新的 garden 干扰项；查询 kestrel 时嵌入延迟 250ms、soft_timeout=100ms。返回 5 条 garden 兜底列表而非 FTS 目标（日志 target/p0-bench/results/o4_prefix_repro_pg.log）。
+- **根因**：串行 await 查询嵌入后才创建 FTS 的 timeout_at(deadline, ...)，嵌入耗尽预算后 FTS 在已过期的 deadline 上遇到 IO Pending 立即超时，随后触发 fallback_candidates。
+- **修复**：FTS 与（嵌入→向量）两个分支同时起跑，各自独立包同一绝对 deadline 的 timeout_at，向量分支预算不缩短，已完成的 FTS 结果保留。
+- **防回归**：retrieval/tests/p0_slow_embed.rs 的 pg_slow_embedding_timeout_does_not_discard_completed_fts + eval_bench + HTTP 慢嵌入 A/B。
+- **兼容性**：空查询、off 嵌入、权重/min_score/MMR 不变；正常路径返回结果口径不变。
+
+## BUG-014 桌面 Bootstrap 多次 fork psql 且通过命令行 argv 传角色密码
+
+- **状态**：已修（ADR-021 / P0-O5，2026-12-26）
+- **影响谁**：macOS 桌面端每次启动/重启本机 PostgreSQL 时的角色密码与启动延迟。
+- **复现**（修复前）：桌面重复 Bootstrap 每次启动 4 个 psql 子进程；密码拼接在 ALTER ROLE ... PASSWORD '...' 后作为 psql -c 的 argv 参数传入，含单引号密码会因 SQL 语法错误失败且全部明文出现在本机 argv。
+- **根因**：把建库/建角色/扩展拆成多次 psql 调用，并用字符串拼接密码进 SQL 参数。
+- **修复**：改为单个 psql 进程从 stdin 读取 ON_ERROR_STOP 脚本，DDL 由服务端 format(%I/%L) 生成并经 \gexec 执行，\connect 用 psql 变量切换库；sidecar 池预算增加角色默认值并尊重显式环境覆盖。
+- **防回归**：TestBootstrapSecretStdinAndQuoteRealPG（含单引号密码真实 TCP 登录、argv 无密码）与 pool_budget_test.go。
+- **兼容性**：角色权限（含 CREATEROLE）、数据库 owner 与 uuid-ossp/vector 扩展保持原语义。

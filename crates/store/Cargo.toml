@@ -30,3 +30,7 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 [features]
 default = []
 pg-integration = []
+
+[[example]]
+name = "p0_pg_benchmark"
+required-features = ["pg-integration"]

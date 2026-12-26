@@ -30,7 +30,7 @@ use mem_core::{
     ProposalStatus, RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
 };
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions, PgRow};
-use sqlx::{Connection as _, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 /// 行映射辅助
@@ -402,25 +402,20 @@ impl PostgresHubStore {
 
     /// 探测已安装的 pgvector 是否支持 HNSW 迭代索引扫描（>= 0.8.0）
     ///
-    /// 带 WHERE 过滤的 ANN 查询在 HNSW 上默认"先扫描后过滤"，可能返回不足 k 条；
-    /// 0.8.0 起可用 `hnsw.iterative_scan` 让索引继续扫描直到凑满结果。
-    /// 探测使用独立连接，失败（如全新库尚未建扩展）按不支持处理。
-    async fn probe_hnsw_iterative_scan(database_url: &str) -> bool {
-        let mut conn = match PgConnection::connect(database_url).await {
-            Ok(c) => c,
+    /// 探测通过已有连接池执行，失败按“不支持”降级并告警，不阻断存储连接。
+    async fn probe_hnsw_iterative_scan(pool: &PgPool) -> bool {
+        match sqlx::query_scalar::<_, String>(
+            "select extversion from pg_extension where extname = 'vector'",
+        )
+        .fetch_optional(pool)
+        .await
+        {
+            Ok(Some(v)) => Self::pgvector_version_at_least(&v, (0, 8, 0)),
+            Ok(None) => false,
             Err(e) => {
-                tracing::debug!(error = %e, "pgvector 版本探测建连失败，按不支持迭代索引扫描处理");
-                return false;
+                tracing::warn!(error = %e, "pgvector 版本探测失败，按不支持迭代索引扫描处理");
+                false
             }
-        };
-        let version: Option<String> =
-            sqlx::query_scalar("select extversion from pg_extension where extname = 'vector'")
-                .fetch_optional(&mut conn)
-                .await
-                .unwrap_or(None);
-        match version {
-            Some(v) => Self::pgvector_version_at_least(&v, (0, 8, 0)),
-            None => false,
         }
     }
 
@@ -436,31 +431,35 @@ impl PostgresHubStore {
             .idle_timeout(std::time::Duration::from_secs(120))
             .max_lifetime(std::time::Duration::from_secs(1800));
 
-        // 每连接会话设置：语句超时 +（pgvector >= 0.8）HNSW 迭代索引扫描
-        let hnsw_iterative = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
-            Self::probe_hnsw_iterative_scan(database_url).await,
-        ));
+        // 每连接会话设置合并成一次 set_config 查询，减少新物理连接的协议往返。
+        let hnsw_iterative = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let flag = hnsw_iterative.clone();
             builder = builder.after_connect(move |conn, _| {
                 let flag = flag.clone();
                 Box::pin(async move {
-                    if statement_timeout_ms > 0 {
-                        sqlx::query(&format!("set statement_timeout = '{statement_timeout_ms}'"))
+                    let hnsw = flag.load(std::sync::atomic::Ordering::Relaxed);
+                    if statement_timeout_ms > 0 && hnsw {
+                        sqlx::query(
+                            r#"select set_config('statement_timeout', $1, false),
+                             set_config('hnsw.iterative_scan', 'relaxed_order', false),
+                             set_config('hnsw.ef_search', '100', false)"#,
+                        )
+                        .bind(statement_timeout_ms.to_string())
+                        .execute(&mut *conn)
+                        .await?;
+                    } else if statement_timeout_ms > 0 {
+                        sqlx::query("select set_config('statement_timeout', $1, false)")
+                            .bind(statement_timeout_ms.to_string())
                             .execute(&mut *conn)
                             .await?;
-                    }
-                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                        sqlx::query("set hnsw.iterative_scan = 'relaxed_order'")
-                            .execute(&mut *conn)
-                            .await?;
-                        // HNSW 图探索宽度（默认 40）对候选池 vec_k=100 过窄：
-                        // 迭代扫描下 ef_search 决定单轮探索量，过窄会为凑满 k
-                        // 反复回扫。flag 已保证 pgvector >= 0.8，ef_search（0.5
-                        // 引入）必可用；召回不足时先调这里，再考虑 vec_k。
-                        sqlx::query("set hnsw.ef_search = 100")
-                            .execute(&mut *conn)
-                            .await?;
+                    } else if hnsw {
+                        sqlx::query(
+                            r#"select set_config('hnsw.iterative_scan', 'relaxed_order', false),
+                             set_config('hnsw.ef_search', '100', false)"#,
+                        )
+                        .execute(&mut *conn)
+                        .await?;
                     }
                     Ok(())
                 })
@@ -473,20 +472,31 @@ impl PostgresHubStore {
         store.run_migrations().await?;
         store.backfill_fts_tokens().await?;
 
-        // 迁移可能刚创建 vector 扩展：再探测一次并置位（对之后新建的连接生效）
-        if !hnsw_iterative.load(std::sync::atomic::Ordering::Relaxed)
-            && Self::probe_hnsw_iterative_scan(database_url).await
-        {
+        // 不变量：connect 尚未对外发布且迁移/回填均串行借还连接，池内至多 1 条 idle 连接。
+        // 会话调优失败只告警，后续新连接仍由 after_connect 按 flag 设置。
+        if Self::probe_hnsw_iterative_scan(&store.pool).await {
             hnsw_iterative.store(true, std::sync::atomic::Ordering::Relaxed);
-            tracing::info!("pgvector 支持 HNSW 迭代索引扫描：已对新建连接启用（重启后全量生效）");
-        } else if hnsw_iterative.load(std::sync::atomic::Ordering::Relaxed) {
-            tracing::info!(
-                "已启用 pgvector HNSW 迭代索引扫描（hnsw.iterative_scan = relaxed_order）"
-            );
+            match store.pool.acquire().await {
+                Ok(mut conn) => match sqlx::query(
+                    r#"select set_config('hnsw.iterative_scan', 'relaxed_order', false),
+                     set_config('hnsw.ef_search', '100', false)"#,
+                )
+                .execute(&mut *conn)
+                .await
+                {
+                    Ok(_) => tracing::info!(
+                        "已启用 pgvector HNSW 迭代索引扫描（当前池连接与后续新建连接）"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "当前池连接 HNSW 参数设置失败，后续新建连接仍将尝试设置")
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(error = %e, "获取池连接配置 HNSW 参数失败，后续新建连接仍将尝试设置")
+                }
+            }
         } else {
-            tracing::info!(
-                "未启用 pgvector HNSW 迭代索引扫描（需要 pgvector >= 0.8.0）：过滤型向量检索可能返回不足 k 条"
-            );
+            tracing::info!("未启用 pgvector HNSW 迭代索引扫描（需要 pgvector >= 0.8.0 或当前探测失败）：过滤型向量检索可能返回不足 k 条");
         }
 
         Ok(store)
@@ -511,6 +521,32 @@ impl PostgresHubStore {
     /// 并发进程在锁上排队，拿到锁后看到账本已记录即提交空事务跳过；
     /// 锁随事务结束自动释放，无需手动 unlock。
     async fn run_migrations(&self) -> Result<()> {
+        // 稳态快路径：所有目标版本均已在账本中（账本行与 DDL 同事务提交），
+        // 无需开启 28 个事务、获取咨询锁再逐个重查。缺表或缺版本时落到下方原锁内慢路径。
+        let expected_versions: Vec<String> =
+            MIGRATIONS.iter().map(|(v, _)| (*v).to_string()).collect();
+        let applied_result: std::result::Result<i64, sqlx::Error> = sqlx::query_scalar(
+            "select count(*) from _hub_migrations where version = any($1::text[])",
+        )
+        .bind(&expected_versions)
+        .fetch_one(&self.pool)
+        .await;
+        match applied_result {
+            Ok(n) if n as usize == MIGRATIONS.len() => {
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let undefined_table = e
+                    .as_database_error()
+                    .and_then(|d| d.code())
+                    .is_some_and(|c| c.as_ref() == "42P01");
+                if !undefined_table {
+                    return Err::<(), sqlx::Error>(e).pg();
+                }
+            }
+        }
+
         // 账本建表与首个迁移同处一把锁下：并发进程同时 create table
         // 虽有 if not exists，但 PG 的 create table 并非完全无竞态
         // （并行建表/建索引可能撞 pg_type 唯一键 23505），一并串行化。
