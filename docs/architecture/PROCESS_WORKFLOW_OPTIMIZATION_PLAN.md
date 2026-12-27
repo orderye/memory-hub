@@ -464,4 +464,61 @@ cd desktop && go test ./... && go vet ./...
 
 - 严格限定在 N1–N4；P2（只读 batch 并发、批量写新工具、batch 预检 N+1 配额口径、整合 O(n²) 剪枝）与暂缓项（Auth 并入 MCP、在线 introspection 替代离线验签、授权 allow TTL 缓存）均未触碰。
 - 54 工具黄金契约、28 个迁移（零新迁移文件）、备份 v7、OAuth scope、命名空间 ACL、撤权即时性、离线 JWT 验签、Eva 引导门、证据脱敏落库与 `replace` 人工确认均保持不变。
-- 24h 浸泡未执行（本机单次会话窗口内完成短周期验证）；P1 改动当前保留在工作区未提交。
+- 15 分钟桌面隔离浸泡（含基线对照与 15 次故障注入）已在提交 `a5be709` 之后补做并通过，结果见第 12.7 节；24h 长浸泡未执行。
+
+### 12.7 桌面 dualMcp 隔离浸泡实测（2026-12-27，15 分钟 + 基线对照）
+
+#### 隔离环境与执行方法
+
+- **代码版本**：基于 P1 提交 `a5be709f583d`构建的 release `mcp-server` 与 `auth-server`；浸泡测试 `desktop/hub_dual_soak_test.go` 与驱动脚本 `scripts/benchmarks/p1_dual_soak.py` 为本次新增（浸泡测试默认 `t.Skip`，不拖慢常规 `go test`；原始 JSON 结果保存在 Git 忽略的 `target/p1-soak/dual_soak_results.json`）。
+- **隔离边界**：驱动脚本启动独立临时 PostgreSQL 15（独立 `/tmp` 数据目录、独立 Unix socket 目录、动态端口、`fsync=on`、新建独立数据库），使用临时生成的令牌密钥、临时目录中的 `hub.json`（`SaveConfig` 通过注入的落盘函数写入该临时文件）以及动态分配的回环 `MCPBind`/`AuthBind` 端口。全程不连接或修改本机 5432 实例，不读写用户 `hub.json` 或 Keychain；结束后临时 PG 自动 `pg_ctl -m fast stop` 并删除全部临时目录。
+- **开关与阶段**：先以 `dualMcp=false`（桌面原有两进程形态：HTTP MCP Sidecar 池 8 + 独立 stdio `startSession` 池 4）运行 **120.1 秒基线窗口**；随后切到 `dualMcp=true` 运行 **900 秒（15 分钟）双通道浸泡**（同一个 `mcp-server` `HUB_SERVE_MODE=dual` 进程同时服务本地 stdio 会话与外部 OAuth HTTP 客户端，`auth-server` 独立进程持续运行）。结束后做关闭 `dualMcp` 的重启回滚验证。
+- **混合负载**（全程并发）：
+  - 本地 stdio：1 个写 goroutine 交替 `memory_put` 新建/同 key upsert（50ms 间隔）+ 1 个读 goroutine 交替 `memory_get`（读取最近成功写入的 key）与 `memory_search`（60ms 间隔），写走桌面 `Hub.write` 真实路径。
+  - 外部 HTTP：经 `auth-server` 真实注册 confidential Agent、本地会话 `memory_grant` 授予命名空间读写权限、`IssueToken` 签发 OAuth Bearer 令牌，2 个 worker 各自固定 `mcp-session-id` 交替调用 `memory_put` / `memory_search`；收到 `HUB_EVA_BOOTSTRAP_REQUIRED` 时按真实客户端契约自动 `eva_bootstrap` 后重试一次。浸泡期间定时刷新令牌（共 3 次）。
+  - 跨通道隔离探针：每 15 秒在崩溃窗口外，用 HTTP 携带 `mcp-session-id: desktop` 和另一个未引导 session 键尝试调用 `memory_put`，期望被 Eva 引导门以 `HUB_EVA_BOOTSTRAP_REQUIRED` 拒绝（不借本地 stdio 引导戳）。
+- **故障注入**：浸泡期间每 60 秒对统一 MCP 子进程发送一次 `SIGKILL`（14 次周期 kill），并在第 3 次恢复后 6 秒额外注入 1 次突发 kill（模拟小于 30 秒稳定窗口内的连续崩溃，共 15 次注入）。每次 kill 后测量 HTTP `/healthz` 恢复、本地 stdio 新代数重绑并 `eva_bootstrap` 完成、以及首次验证写入成功的时间。
+
+#### 稳定性与崩溃恢复结果
+
+| 稳定性指标 | 实测结果 |
+|---|---|
+| 注入 SIGKILL 次数 / Sidecar 累计 `Restarts` | 15 / 15（1:1 一致，无非预期额外崩溃重启） |
+| 完成新代数重绑并通过验证写入的次数 | 15 / 15（成功率 100%，含 1 次 6 秒间隔突发补杀） |
+| 单次崩溃恢复到 HTTP `/healthz` 健康 | p50 2214.510 ms · p95 2545.310 ms · 最大 2547.300 ms |
+| 单次崩溃恢复到本地 stdio 重新引导完成 | p50 2087.510 ms · p95 2361.950 ms · 最大 2362.780 ms |
+| 单次崩溃恢复到首次真实 `memory_put` 写入成功 | p50 2220.510 ms · p95 2546.440 ms · 最大 2548.960 ms |
+| Sidecar 进入 `StateFailed` 次数 | 0 次 |
+| 崩溃窗口外非预期业务/传输错误 | 本地 0 次、HTTP 0 次（全部为 0） |
+| 崩溃窗口内预期瞬态错误（对端被杀/重启中） | 本地 1004 次、HTTP 1224 次 |
+| 外部 HTTP 会话在重启后自动重引导并重试成功次数 | 32 次 |
+| 本地会话成功操作 / HTTP 成功操作总数 | 28265 次 / 32170 次（合计 60435 次） |
+| 跨通道隔离探针（拿到服务端明确应答的判定数 / 失败数） | 94 次 / 0 次（0 泄漏；另在崩溃边界发生 6 次连接重置传输重试、20 个崩溃窗口内探针周期跳过） |
+| Go Hub 进程 goroutine 数（浸泡开始 → 结束后沉降 5s） | 26 → 19（15 代会话替换后无 goroutine 泄漏） |
+| `SaveConfig` 落盘 `hub.json` 保留 `dualMcp=true` | true |
+| 关闭 `dualMcp` 重启回滚验证 | mcp-server 进程数回到 2 个，本地写验证通过：true |
+
+> 探针口径说明：进程 `SIGKILL` 切换期间，探针的 HTTP 请求可能遇到对端 `connection reset` 或 `connection refused`。第一轮运行时曾将这类传输错误直接计入隔离失败（出现 8 次，全部无服务端放行）；随后把探针改为仅对拿到服务端明确 JSON-RPC 应答的请求做隔离判定，对传输失败做有限退避重试并单独计数，本节数据来自修正口径后的完整 15 分钟正式轮（`verdict_pass=true`）。
+
+#### 进程内存与数据库连接
+
+| 资源指标 | dualMcp=false 基线 | dualMcp=true 浸泡 | 变化 |
+|---|---|---|---|
+| `mcp-server` 子进程数 | 2 | 1 | 2 → 1 |
+| 负载进行中 `phys_footprint` 中位数（基线每 15s 采样、dual 每 30s 采样） | 22.38 MiB（22912 KB） | 15.34 MiB（15712 KB） | **-31.42%**（15 次崩溃重启下仍降低约三成） |
+| dual 初始启动 / 浸泡结束停载后 `phys_footprint` | — | 初始 17.98 MiB → 结束 14.23 MiB | 未见增长（-20.85%） |
+| 本库 PG 客户端连接数（30s 采样，排除 psql 自身） | — | 最小 6 · 中位 8 · 最大 8 | 共享 MCP 池上限 8 内稳定，无连接堆积 |
+
+#### 负载延迟对比（中位数 p50 / p95，ms）
+
+| 本地或 HTTP 操作 | 基线 dualMcp=false（样本数 · p50 / p95） | 浸泡 dualMcp=true（样本数 · p50 / p95） | 变化 / 说明 |
+|---|---|---|---|
+| 本地 `memory_put` 新建 | 1134 · 1.676 / 3.386 | 8087 · 1.426 / 13.053 | p50 -14.92% · p95 +285.50% |
+| 本地 `memory_put` 同 key upsert | 1134 · 1.680 / 3.339 | 8085 · 1.433 / 12.088 | p50 -14.70% · p95 +262.02% |
+| 本地 `memory_get` | 931 · 0.533 / 1.157 | 6044 · 0.450 / 1.060 | p50 -15.57% · p95 -8.38% |
+| 本地 `memory_search` | 931 · 6.345 / 10.235 | 6049 · 19.648 / 35.593 | p50 +209.66% · p95 +247.76% |
+| 外部 HTTP `memory_put` | — | 16053 · 1.626 / 2.766 | p99 5.510 ms |
+| 外部 HTTP `memory_search` | — | 16085 · 4.484 / 6.462 | p99 9.516 ms |
+
+- **延迟客观解读**：简单 `memory_put`/`memory_get` 的 p50 在双通道模式下下降约 15%（本地共享服务与更暖的共享缓存）。但本地写 p95/p99（约 12–13ms / 28–29ms）和本地 `memory_search`（p50 6.345→19.648ms、p95 10.235→35.593ms）高于基线：基线里 HTTP 压测跑在独立的 HTTP MCP 进程与独立连接池上，stdio 本地会话有专属进程和池；dual 模式下本地与外部 HTTP 两路压测并发共享同一进程 CPU 与 8 连接池。同时基线窗口从空库起步（检索时表内约 0–1.1k 行），而浸泡后期 `soak-local` 累积了上万行，FTS 检索规模不同。这两类因素在本轮中未拆分单测，真实数字如实列出。
+- **结论与边界**：桌面灰度开关 `dualMcp=true` 在隔离环境中通过了 15 分钟连续混合负载 + 15 次故障注入（含 1 次突发双杀）的稳定性验证：重绑与恢复 100% 成功、崩溃窗口外零业务错误、跨通道引导隔离零泄漏、物理内存中位数降低约三成、回滚开关随时可切回两进程。本轮为 15 分钟浸泡，24 小时长浸泡与浸泡下的生产嵌入端点负载仍未执行。

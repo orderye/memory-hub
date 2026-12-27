@@ -755,6 +755,7 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
       </tbody>
     </table></div>
     <p style="color:var(--muted);font-size:12px;margin:10px 0 0">测试门禁：cargo test --workspace 705 通过 0 失败；两套 Clippy -D warnings 通过；全新临时库 PG 集成测试 26 通过 0 失败；工具黄金快照 4/4、env 清单、eval_bench、consolidation_eval、Go vet+全量测试通过；真实 Go Hub 绑定最终 release mcp-server 连续 2 轮 SIGKILL 均自动重绑并写库成功。完整方法与原始数值见方案文档第 12 节。</p>
+<p style="color:var(--muted);font-size:12px;margin:8px 0 0"><strong>隔离浸泡补充（提交 a5be709 · 独立临时 PG）：</strong>先跑 120s dualMcp=false 基线，再开启 dualMcp=true 跑 15 分钟双通道混合负载（本地 28,265 次 + 外部 OAuth HTTP 32,170 次成功操作），注入 15 次 SIGKILL（含 1 次突发补杀）全部重绑并验证写入成功（恢复到首次可写 p50 2221ms），崩溃窗口外本地/HTTP 错误均为 0，跨通道隔离探针 94 次服务端判定 0 泄漏；负载中 MCP phys_footprint 中位数较基线下降 31.42%，关闭开关重启回滚验证通过。</p>
   </div>
 
   <div class="card card-pad mt-16">
