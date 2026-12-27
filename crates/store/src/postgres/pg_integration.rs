@@ -484,7 +484,7 @@ async fn pg_migration_018_dedupes_existing_open_duplicates() {
 /// 因此用两组对照：
 /// 1. 关闭 seqscan：若谓词不匹配部分索引，规划器无论如何也选不到它 → 必须出现索引名；
 /// 2. 反向验证：把状态谓词换成参数化 `status = any($1)`（修复前的写法），
-///    同一设置下索引**不应**被选用——这正是本任务修复的缺陷。
+///    同一设置下观察参数化谓词是否仍能命中索引（仅记录事实）。
 #[tokio::test]
 #[ignore = "需要 DATABASE_URL"]
 async fn pg_ann_query_actually_uses_partial_index() {
@@ -519,10 +519,17 @@ async fn pg_ann_query_actually_uses_partial_index() {
         .await
         .unwrap();
 
-    // 在**同一会话**内设置参数并跑 EXPLAIN，保证设置生效
-    let mut conn = pool.acquire().await.unwrap();
+    // SET LOCAL 只在显式事务块内生效（事务外执行会被 PostgreSQL 忽略，导致索引选择随成本估计波动）。
+    // 仅关 enable_seqscan 仍可能让 B-tree Bitmap Index Scan 成本低于 HNSW（5000 行随机样本下间歇发生），
+    // 因此同时关闭 enable_bitmapscan，只保留纯 Index Scan 来验证部分索引本身的可匹配性。
+    // 事务结束回滚，不污染池连接会话状态。
+    let mut tx = pool.begin().await.unwrap();
     sqlx::query("set local enable_seqscan = off")
-        .execute(&mut *conn)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("set local enable_bitmapscan = off")
+        .execute(&mut *tx)
         .await
         .unwrap();
 
@@ -539,7 +546,7 @@ async fn pg_ann_query_actually_uses_partial_index() {
         "#,
     )
     .bind(q.clone())
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await
     .unwrap();
     let literal_text = plan_literal.join("\n");
@@ -563,13 +570,13 @@ async fn pg_ann_query_actually_uses_partial_index() {
     )
     .bind(q)
     .bind(vec!["active".to_string()])
-    .fetch_all(&mut *conn)
+    .fetch_all(&mut *tx)
     .await
     .unwrap();
     let param_text = plan_param.join("\n");
     println!("[ann-plan] 参数化谓词计划：\n{param_text}");
 
-    drop(conn);
+    tx.rollback().await.unwrap();
     sqlx::query("delete from memories where namespace = $1")
         .bind(ns)
         .execute(&pool)

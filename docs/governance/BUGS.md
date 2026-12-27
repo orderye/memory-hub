@@ -238,3 +238,12 @@
 - **修复**：`waitHealthy` 在探测前与 200ms 等待间隔均 `select` 监听 `done` 与 `ctx.Done()`；`supervise` 捕获到 `done` 已关闭时改调 `s.exited(cmd, err)` 走正常重启预算逻辑；`fail` 仅在 `s.cmd == cmd` 时停止当前进程。
 - **防回归**：`sidecar.TestSidecarProcessExitBeforeHealthyRestartsImmediately`（无外部二进制依赖，3 秒内连续重启 ≥2 次并验证 Stop 干净）；`TestHubDualWithRealMcpBinaryAndPG`（真实 release `mcp-server` dual 连续 2 轮 SIGKILL 均重绑并写 PG）。
 - **兼容性**：正常启动首次探测即通过的 Sidecar 行为不变（探测间隔从固定 sleep 400ms 改为可提前被事件唤醒的 200ms 定时器，健康判定条件不变）。
+
+## BUG-018 ANN 部分索引计划测试因 SET LOCAL 未生效与 B-tree 成本竞争在 CI 间歇失败
+
+- **状态**：已修（CI 修复批次，2026-12-27）
+- **影响谁**：GitHub Actions `PostgreSQL 集成测试`（Rust stable 与 pgvector Docker 镜像环境）；本地连跑多次也曾在随机样本下偶发失败。
+- **复现**（修复前）：`pg_ann_query_actually_uses_partial_index` 在池连接上执行 `set local enable_seqscan = off` 后直接 `EXPLAIN`，但 `SET LOCAL` 在非事务块外会被 PostgreSQL 忽略；即便放进事务只关 `enable_seqscan`，5000 行随机向量样本下 `Bitmap Index Scan on idx_memories_expires` 的成本仍可能低于 HNSW 扫描（成本随随机图页数在 73~460 间波动），断言 `idx_memories_embedding_hf` 间歇失败并阻断后续 PG 测试目标。
+- **根因**：测试把“部分索引谓词可被规划器匹配”偷换成了“规划器在成本竞争下一定选 HNSW”，同时误用事务外的 `SET LOCAL`。
+- **修复**：改为在显式事务内执行 `set local enable_seqscan = off` 与 `set local enable_bitmapscan = off`（只保留纯 Index Scan，HNSW 直接提供距离排序），结束后 `tx.rollback()` 不污染池连接；同批将 `domain.rs` 中部测试模块移至文件末尾以满足 Rust 1.101 `clippy::items_after_test_module`。
+- **防回归**：同一断言在本地模拟 CI `psql` 预迁移流程 + 10 组随机向量矩阵下 100% 命中 `idx_memories_embedding_hf`；完整 PG ignored 套件 26 项全部通过；Rust 1.101 `--all-features` Clippy（除本机空格路径限制下的 jemalloc feature）与 `cargo doc` 全通过。

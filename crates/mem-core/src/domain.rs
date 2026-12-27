@@ -2320,291 +2320,6 @@ pub struct MemoryStats {
     pub expiring_24h: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_validate_safe_relative_path_blocks_traversal_and_sensitive_patterns() {
-        // 合法安全相对路径
-        assert!(validate_safe_relative_path("src/main.rs").is_ok());
-        assert!(validate_safe_relative_path("crates/mem-core/src/domain.rs").is_ok());
-        assert!(validate_safe_relative_path("README.md").is_ok());
-        assert!(validate_safe_relative_path("docs/architecture/flow.png").is_ok());
-
-        // 空路径
-        assert!(validate_safe_relative_path("").is_err());
-        assert!(validate_safe_relative_path("   ").is_err());
-
-        // 空字符注入
-        assert!(validate_safe_relative_path("src/foo\0bar.rs").is_err());
-
-        // 路径穿越 (..)
-        assert!(validate_safe_relative_path("../secret.txt").is_err());
-        assert!(validate_safe_relative_path("src/../../etc/passwd").is_err());
-        assert!(validate_safe_relative_path("foo/../bar").is_err());
-        assert!(validate_safe_relative_path(r"foo\..\bar").is_err());
-
-        // 绝对路径
-        assert!(validate_safe_relative_path("/etc/passwd").is_err());
-        assert!(validate_safe_relative_path(r"\Windows\System32\cmd.exe").is_err());
-
-        // Windows UNC 共享路径
-        assert!(validate_safe_relative_path(r"\\server\share\file.txt").is_err());
-        assert!(validate_safe_relative_path("//server/share/file.txt").is_err());
-        assert!(validate_safe_relative_path(r"\\?\C:\foo").is_err());
-
-        // Windows 盘符路径
-        assert!(validate_safe_relative_path(r"C:\Windows\System32").is_err());
-        assert!(validate_safe_relative_path("c:/users/admin").is_err());
-        assert!(validate_safe_relative_path("D:file.txt").is_err());
-
-        // 敏感配置文件与私钥路径
-        assert!(validate_safe_relative_path(".env").is_err());
-        assert!(validate_safe_relative_path("config/.env.local").is_err());
-        assert!(validate_safe_relative_path(".git/config").is_err());
-        assert!(validate_safe_relative_path(r".git\HEAD").is_err());
-        assert!(validate_safe_relative_path("keys/id_rsa").is_err());
-        assert!(validate_safe_relative_path("keys/id_ed25519").is_err());
-        assert!(validate_safe_relative_path("certs/server.pem").is_err());
-        assert!(validate_safe_relative_path("certs/private.key").is_err());
-        assert!(validate_safe_relative_path("credentials.json").is_err());
-        assert!(validate_safe_relative_path("auth/service-account.json").is_err());
-    }
-
-    #[test]
-    fn test_contains_sensitive_credentials_detects_all_token_variants() {
-        // 安全正常内容
-        assert!(!contains_sensitive_credentials(
-            "Normal code and documentation"
-        ));
-        assert!(!contains_sensitive_credentials(
-            "fn process_data(input: &str) -> Result<()>"
-        ));
-
-        // 误报回归：普通业务文本不得被整条拒收。旧子串匹配会把
-        // "task-"/"risk-"/"desk-" 中的 "sk-" 当成 API Key，把配置讨论里的
-        // "password=" 一律拦截——本函数是候选/经验/diff 三道入库闸门的共用底座
-        assert!(!contains_sensitive_credentials("完成 task-1"));
-        assert!(!contains_sensitive_credentials("这个 risk-2 问题已关闭"));
-        assert!(!contains_sensitive_credentials("desk-top 机器已下线"));
-        // 空值 / 超短值 / 说明文字不是真凭证
-        assert!(!contains_sensitive_credentials("password= 详见部署文档"));
-        assert!(!contains_sensitive_credentials("password: (待填)"));
-        assert!(!contains_sensitive_credentials("bearer token 的用法说明"));
-        assert!(!contains_sensitive_credentials("api_key 字段应该如何配置"));
-        // 前缀后 token 不足 16 位：不像真实厂商密钥，放行
-        assert!(!contains_sensitive_credentials("sk-1234567890"));
-        assert!(!contains_sensitive_credentials("xoxe-1234567890"));
-
-        // Bearer 凭证：后跟 >=20 位 token
-        assert!(contains_sensitive_credentials(concat!(
-            "Authorization: Bearer ",
-            "eyJhbGciOiJIUzI1NiIs..."
-        )));
-
-        // OpenAI / LLM API keys：前缀后 >=16 位 token
-        assert!(contains_sensitive_credentials(concat!(
-            "sk-",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "sk_live_",
-            "1234567890abcdefg"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "sk_test_",
-            "1234567890abcdefg"
-        )));
-
-        // GitHub 令牌变体（分段拼接：本仓库公开，secret scanning 不得看到连续字面量）
-        assert!(contains_sensitive_credentials(concat!(
-            "ghp_",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "gho_",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "ghu_",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "ghs_",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "ghr_",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "github_pat_",
-            "1234567890abcdefgz"
-        )));
-
-        // GitLab 令牌
-        assert!(contains_sensitive_credentials("glpat-abcdef1234567890"));
-
-        // Slack 令牌变体：前缀后 >=16 位
-        assert!(contains_sensitive_credentials(concat!(
-            "xoxb-",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "xoxp-",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "xoxa-",
-            "1234567890abcdefgz"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "xoxe-",
-            "1234567890abcdefgz"
-        )));
-
-        // AWS 访问密钥：AKIA/ASIA + 16 位大写字母数字。
-        // 分段拼接：本仓库公开，secret scanning 会把连续字面量当成真实凭据上报
-        // （曾误报 AWS 临时密钥）。拼接后运行时取值不变。
-        assert!(contains_sensitive_credentials(concat!(
-            "AKIA",
-            "IOSFODNN7EXAMPLE"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "ASIA",
-            "IOSFODNN7EXAMPLE"
-        )));
-        // aws_secret_access_key / aws_access_key_id 不再裸词匹配，
-        // 仅在跟随赋值 + 值时命中（并入赋值类）
-        assert!(contains_sensitive_credentials(concat!(
-            "aws_secret_access_key = ",
-            "wJalrXUtnFEMIK7MDENG"
-        )));
-
-        // 各格式私钥
-        assert!(contains_sensitive_credentials(
-            "-----BEGIN PRIVATE KEY-----"
-        ));
-        assert!(contains_sensitive_credentials(
-            "-----BEGIN RSA PRIVATE KEY-----"
-        ));
-        assert!(contains_sensitive_credentials(
-            "-----BEGIN OPENSSH PRIVATE KEY-----"
-        ));
-        assert!(contains_sensitive_credentials(
-            "-----BEGIN EC PRIVATE KEY-----"
-        ));
-
-        // 通用密码 / 敏感键分配：键 + =/: + >=8 位非空白值
-        assert!(contains_sensitive_credentials(concat!(
-            "password=",
-            "s3cret-value-99"
-        )));
-        assert!(contains_sensitive_credentials("password: 'mypassword'"));
-        assert!(contains_sensitive_credentials(concat!(
-            "api_key=",
-            "zm9uLXRlc3QtY2F1"
-        )));
-        assert!(contains_sensitive_credentials(concat!(
-            "client_secret = ",
-            "'s3cret-value-99'"
-        )));
-    }
-
-    #[test]
-    fn test_validate_coding_revision_enforces_safety_and_diff_limits() {
-        let mut rev = NewCodingRevision {
-            id: None,
-            thread_id: None,
-            namespace: "coding-ns".to_string(),
-            repository: "memory-hub".to_string(),
-            branch: Some("main".to_string()),
-            commit_sha: Some("abc1234".to_string()),
-            parent_sha: None,
-            file_path: "crates/mem-core/src/domain.rs".to_string(),
-            change_kind: CodeChangeKind::Modify,
-            diff_content: "+ pub fn test() {}".to_string(),
-            symbol_fingerprint: None,
-            is_committed: true,
-            author: Some("developer".to_string()),
-            occurred_at: None,
-            source_evidence_id: None,
-            source_task_id: None,
-        };
-
-        // 合法 revision
-        assert!(validate_coding_revision(&rev).is_ok());
-
-        // 包含敏感凭证
-        rev.diff_content = "+ let api_key = \"ghp_1234567890abcdef\";".to_string();
-        assert!(validate_coding_revision(&rev).is_err());
-
-        // 包含危险路径
-        rev.diff_content = "+ pub fn clean() {}".to_string();
-        rev.file_path = "../../etc/shadow".to_string();
-        assert!(validate_coding_revision(&rev).is_err());
-    }
-
-    fn cognitive_candidate(content: &str) -> CognitiveCandidate {
-        CognitiveCandidate {
-            content: content.to_string(),
-            scene: MemoryScene::Chat,
-            layer: CognitiveLayer::Fact,
-            confidence: 0.9,
-            valid_from: None,
-            valid_until: None,
-            occurred_at: None,
-            tags: vec![],
-            metadata: serde_json::json!({}),
-            relation_kind: None,
-            target_memory_id: None,
-        }
-    }
-
-    #[test]
-    fn test_validate_cognitive_candidate_rejects_invalid_shapes() {
-        assert!(validate_cognitive_candidate(&cognitive_candidate("   ")).is_err());
-
-        let mut long = cognitive_candidate(&"a".repeat(8193));
-        long.confidence = 0.9;
-        assert!(validate_cognitive_candidate(&long).is_err());
-
-        let mut low = cognitive_candidate("正常事实");
-        low.confidence = -0.1;
-        assert!(validate_cognitive_candidate(&low).is_err());
-
-        let mut high = cognitive_candidate("正常事实");
-        high.confidence = 1.1;
-        assert!(validate_cognitive_candidate(&high).is_err());
-
-        let mut tags = cognitive_candidate("正常事实");
-        tags.tags = (0..33).map(|i| format!("t{i}")).collect();
-        assert!(validate_cognitive_candidate(&tags).is_err());
-    }
-
-    #[test]
-    fn test_validate_cognitive_candidate_blocks_credentials_and_speculation() {
-        // 共享凭证清单里的厂商形态必须在候选层被拒（含此前漏掉的 Google/JWT）
-        let google = concat!("AIza", "SyA1234567890abcdefghijklmnopqrstuv");
-        assert!(validate_cognitive_candidate(&cognitive_candidate(google)).is_err());
-        let jwt = concat!(
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-            ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
-            ".dBjftJeZ4CVPmB92K27uhbUJU1p1r"
-        );
-        assert!(validate_cognitive_candidate(&cognitive_candidate(jwt)).is_err());
-
-        let mut intention = cognitive_candidate("可能会考虑迁移到新数据库");
-        intention.layer = CognitiveLayer::Intention;
-        assert!(validate_cognitive_candidate(&intention).is_err());
-
-        assert!(
-            validate_cognitive_candidate(&cognitive_candidate("服务使用 PostgreSQL 15")).is_ok()
-        );
-    }
-}
-
 // ===== Eva Phase 1 领域类型 =====
 
 /// 记忆来源可信度分级（`AC-05`，与经验状态机的 candidate 解耦）
@@ -3045,4 +2760,289 @@ pub struct EvaToolReview {
     pub verdict: String,
     pub reviewer_kind: String,
     pub created_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_safe_relative_path_blocks_traversal_and_sensitive_patterns() {
+        // 合法安全相对路径
+        assert!(validate_safe_relative_path("src/main.rs").is_ok());
+        assert!(validate_safe_relative_path("crates/mem-core/src/domain.rs").is_ok());
+        assert!(validate_safe_relative_path("README.md").is_ok());
+        assert!(validate_safe_relative_path("docs/architecture/flow.png").is_ok());
+
+        // 空路径
+        assert!(validate_safe_relative_path("").is_err());
+        assert!(validate_safe_relative_path("   ").is_err());
+
+        // 空字符注入
+        assert!(validate_safe_relative_path("src/foo\0bar.rs").is_err());
+
+        // 路径穿越 (..)
+        assert!(validate_safe_relative_path("../secret.txt").is_err());
+        assert!(validate_safe_relative_path("src/../../etc/passwd").is_err());
+        assert!(validate_safe_relative_path("foo/../bar").is_err());
+        assert!(validate_safe_relative_path(r"foo\..\bar").is_err());
+
+        // 绝对路径
+        assert!(validate_safe_relative_path("/etc/passwd").is_err());
+        assert!(validate_safe_relative_path(r"\Windows\System32\cmd.exe").is_err());
+
+        // Windows UNC 共享路径
+        assert!(validate_safe_relative_path(r"\\server\share\file.txt").is_err());
+        assert!(validate_safe_relative_path("//server/share/file.txt").is_err());
+        assert!(validate_safe_relative_path(r"\\?\C:\foo").is_err());
+
+        // Windows 盘符路径
+        assert!(validate_safe_relative_path(r"C:\Windows\System32").is_err());
+        assert!(validate_safe_relative_path("c:/users/admin").is_err());
+        assert!(validate_safe_relative_path("D:file.txt").is_err());
+
+        // 敏感配置文件与私钥路径
+        assert!(validate_safe_relative_path(".env").is_err());
+        assert!(validate_safe_relative_path("config/.env.local").is_err());
+        assert!(validate_safe_relative_path(".git/config").is_err());
+        assert!(validate_safe_relative_path(r".git\HEAD").is_err());
+        assert!(validate_safe_relative_path("keys/id_rsa").is_err());
+        assert!(validate_safe_relative_path("keys/id_ed25519").is_err());
+        assert!(validate_safe_relative_path("certs/server.pem").is_err());
+        assert!(validate_safe_relative_path("certs/private.key").is_err());
+        assert!(validate_safe_relative_path("credentials.json").is_err());
+        assert!(validate_safe_relative_path("auth/service-account.json").is_err());
+    }
+
+    #[test]
+    fn test_contains_sensitive_credentials_detects_all_token_variants() {
+        // 安全正常内容
+        assert!(!contains_sensitive_credentials(
+            "Normal code and documentation"
+        ));
+        assert!(!contains_sensitive_credentials(
+            "fn process_data(input: &str) -> Result<()>"
+        ));
+
+        // 误报回归：普通业务文本不得被整条拒收。旧子串匹配会把
+        // "task-"/"risk-"/"desk-" 中的 "sk-" 当成 API Key，把配置讨论里的
+        // "password=" 一律拦截——本函数是候选/经验/diff 三道入库闸门的共用底座
+        assert!(!contains_sensitive_credentials("完成 task-1"));
+        assert!(!contains_sensitive_credentials("这个 risk-2 问题已关闭"));
+        assert!(!contains_sensitive_credentials("desk-top 机器已下线"));
+        // 空值 / 超短值 / 说明文字不是真凭证
+        assert!(!contains_sensitive_credentials("password= 详见部署文档"));
+        assert!(!contains_sensitive_credentials("password: (待填)"));
+        assert!(!contains_sensitive_credentials("bearer token 的用法说明"));
+        assert!(!contains_sensitive_credentials("api_key 字段应该如何配置"));
+        // 前缀后 token 不足 16 位：不像真实厂商密钥，放行
+        assert!(!contains_sensitive_credentials("sk-1234567890"));
+        assert!(!contains_sensitive_credentials("xoxe-1234567890"));
+
+        // Bearer 凭证：后跟 >=20 位 token
+        assert!(contains_sensitive_credentials(concat!(
+            "Authorization: Bearer ",
+            "eyJhbGciOiJIUzI1NiIs..."
+        )));
+
+        // OpenAI / LLM API keys：前缀后 >=16 位 token
+        assert!(contains_sensitive_credentials(concat!(
+            "sk-",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "sk_live_",
+            "1234567890abcdefg"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "sk_test_",
+            "1234567890abcdefg"
+        )));
+
+        // GitHub 令牌变体（分段拼接：本仓库公开，secret scanning 不得看到连续字面量）
+        assert!(contains_sensitive_credentials(concat!(
+            "ghp_",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "gho_",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "ghu_",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "ghs_",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "ghr_",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "github_pat_",
+            "1234567890abcdefgz"
+        )));
+
+        // GitLab 令牌
+        assert!(contains_sensitive_credentials("glpat-abcdef1234567890"));
+
+        // Slack 令牌变体：前缀后 >=16 位
+        assert!(contains_sensitive_credentials(concat!(
+            "xoxb-",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "xoxp-",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "xoxa-",
+            "1234567890abcdefgz"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "xoxe-",
+            "1234567890abcdefgz"
+        )));
+
+        // AWS 访问密钥：AKIA/ASIA + 16 位大写字母数字。
+        // 分段拼接：本仓库公开，secret scanning 会把连续字面量当成真实凭据上报
+        // （曾误报 AWS 临时密钥）。拼接后运行时取值不变。
+        assert!(contains_sensitive_credentials(concat!(
+            "AKIA",
+            "IOSFODNN7EXAMPLE"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "ASIA",
+            "IOSFODNN7EXAMPLE"
+        )));
+        // aws_secret_access_key / aws_access_key_id 不再裸词匹配，
+        // 仅在跟随赋值 + 值时命中（并入赋值类）
+        assert!(contains_sensitive_credentials(concat!(
+            "aws_secret_access_key = ",
+            "wJalrXUtnFEMIK7MDENG"
+        )));
+
+        // 各格式私钥
+        assert!(contains_sensitive_credentials(
+            "-----BEGIN PRIVATE KEY-----"
+        ));
+        assert!(contains_sensitive_credentials(
+            "-----BEGIN RSA PRIVATE KEY-----"
+        ));
+        assert!(contains_sensitive_credentials(
+            "-----BEGIN OPENSSH PRIVATE KEY-----"
+        ));
+        assert!(contains_sensitive_credentials(
+            "-----BEGIN EC PRIVATE KEY-----"
+        ));
+
+        // 通用密码 / 敏感键分配：键 + =/: + >=8 位非空白值
+        assert!(contains_sensitive_credentials(concat!(
+            "password=",
+            "s3cret-value-99"
+        )));
+        assert!(contains_sensitive_credentials("password: 'mypassword'"));
+        assert!(contains_sensitive_credentials(concat!(
+            "api_key=",
+            "zm9uLXRlc3QtY2F1"
+        )));
+        assert!(contains_sensitive_credentials(concat!(
+            "client_secret = ",
+            "'s3cret-value-99'"
+        )));
+    }
+
+    #[test]
+    fn test_validate_coding_revision_enforces_safety_and_diff_limits() {
+        let mut rev = NewCodingRevision {
+            id: None,
+            thread_id: None,
+            namespace: "coding-ns".to_string(),
+            repository: "memory-hub".to_string(),
+            branch: Some("main".to_string()),
+            commit_sha: Some("abc1234".to_string()),
+            parent_sha: None,
+            file_path: "crates/mem-core/src/domain.rs".to_string(),
+            change_kind: CodeChangeKind::Modify,
+            diff_content: "+ pub fn test() {}".to_string(),
+            symbol_fingerprint: None,
+            is_committed: true,
+            author: Some("developer".to_string()),
+            occurred_at: None,
+            source_evidence_id: None,
+            source_task_id: None,
+        };
+
+        // 合法 revision
+        assert!(validate_coding_revision(&rev).is_ok());
+
+        // 包含敏感凭证
+        rev.diff_content = "+ let api_key = \"ghp_1234567890abcdef\";".to_string();
+        assert!(validate_coding_revision(&rev).is_err());
+
+        // 包含危险路径
+        rev.diff_content = "+ pub fn clean() {}".to_string();
+        rev.file_path = "../../etc/shadow".to_string();
+        assert!(validate_coding_revision(&rev).is_err());
+    }
+
+    fn cognitive_candidate(content: &str) -> CognitiveCandidate {
+        CognitiveCandidate {
+            content: content.to_string(),
+            scene: MemoryScene::Chat,
+            layer: CognitiveLayer::Fact,
+            confidence: 0.9,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+            tags: vec![],
+            metadata: serde_json::json!({}),
+            relation_kind: None,
+            target_memory_id: None,
+        }
+    }
+
+    #[test]
+    fn test_validate_cognitive_candidate_rejects_invalid_shapes() {
+        assert!(validate_cognitive_candidate(&cognitive_candidate("   ")).is_err());
+
+        let mut long = cognitive_candidate(&"a".repeat(8193));
+        long.confidence = 0.9;
+        assert!(validate_cognitive_candidate(&long).is_err());
+
+        let mut low = cognitive_candidate("正常事实");
+        low.confidence = -0.1;
+        assert!(validate_cognitive_candidate(&low).is_err());
+
+        let mut high = cognitive_candidate("正常事实");
+        high.confidence = 1.1;
+        assert!(validate_cognitive_candidate(&high).is_err());
+
+        let mut tags = cognitive_candidate("正常事实");
+        tags.tags = (0..33).map(|i| format!("t{i}")).collect();
+        assert!(validate_cognitive_candidate(&tags).is_err());
+    }
+
+    #[test]
+    fn test_validate_cognitive_candidate_blocks_credentials_and_speculation() {
+        // 共享凭证清单里的厂商形态必须在候选层被拒（含此前漏掉的 Google/JWT）
+        let google = concat!("AIza", "SyA1234567890abcdefghijklmnopqrstuv");
+        assert!(validate_cognitive_candidate(&cognitive_candidate(google)).is_err());
+        let jwt = concat!(
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            ".dBjftJeZ4CVPmB92K27uhbUJU1p1r"
+        );
+        assert!(validate_cognitive_candidate(&cognitive_candidate(jwt)).is_err());
+
+        let mut intention = cognitive_candidate("可能会考虑迁移到新数据库");
+        intention.layer = CognitiveLayer::Intention;
+        assert!(validate_cognitive_candidate(&intention).is_err());
+
+        assert!(
+            validate_cognitive_candidate(&cognitive_candidate("服务使用 PostgreSQL 15")).is_ok()
+        );
+    }
 }
