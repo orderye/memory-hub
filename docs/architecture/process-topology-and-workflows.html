@@ -387,10 +387,11 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
   <section id="panel-topology" class="tab-panel active" role="tabpanel">
     <div class="section-head">
       <div><h2>运行形态与进程拓扑</h2><p>切换部署形态；点击节点或连线查看端口、协议、身份、生命周期与源码位置。</p></div>
-      <span class="badge brand">6 种运行形态</span>
+      <span class="badge brand">7 种运行形态</span>
     </div>
     <div class="scenario-bar" id="scenario-bar">
       <button class="scenario-btn active" data-scenario="desktop-lite"><strong>桌面端 · Lite</strong><span>macOS 默认形态</span></button>
+      <button class="scenario-btn" data-scenario="desktop-lite-dual"><strong>桌面 Lite · dual 灰度</strong><span>dualMcp=true 时单 MCP 进程</span></button>
       <button class="scenario-btn" data-scenario="desktop-prod"><strong>桌面端 · Production</strong><span>不建本地 stdio 桥</span></button>
       <button class="scenario-btn" data-scenario="compose-full"><strong>容器 · Production Full</strong><span>4 个常驻容器</span></button>
       <button class="scenario-btn" data-scenario="compose-lite"><strong>容器 · Personal Lite</strong><span>3 常驻 + 手动作业</span></button>
@@ -597,7 +598,7 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
           <li><b>检测并初始化 PG</b><span>要求 Homebrew <code>postgresql@15</code> 与匹配的 pgvector；默认端口 5433，<code>initdb</code>、<code>pg_ctl start</code>、角色/库/extension bootstrap。</span></li>
           <li><b>先启动 HTTP MCP 并等健康</b><span><code>HUB_SERVE_MODE=http</code>，最多等待 60 秒 <code>/healthz</code>。它在连接 PG 时先跑迁移。</span></li>
           <li><b>再启动 Auth 并等健康</b><span>避免两个 sidecar 同时做初始迁移；两者共享 DSN、HUB_TOKEN_SECRET、issuer 与 resource URI。</span></li>
-          <li><b>Lite 才建立私有 stdio 会话</b><span>拉起第二个 <code>mcp-server</code>（<code>HUB_STDIO_LOCAL_AGENT=desktop</code>），initialize 后立即 <code>eva_bootstrap</code>，后台按 TTL 续期。Production 跳过此步。</span></li>
+          <li><b>Lite 才建立私有 stdio 会话</b><span>默认拉起第二个 <code>mcp-server</code>（<code>HUB_STDIO_LOCAL_AGENT=desktop</code>），initialize 后立即 <code>eva_bootstrap</code>，后台按 TTL 续期。开启内部开关 <code>dualMcp=true</code> 时改为只启动一个 <code>HUB_SERVE_MODE=dual</code> 子进程，Go Hub 通过 Sidecar 管道会话接入并在重启后按代数重绑。Production 跳过此步。</span></li>
         </ol></div>
         <div><div class="badge purple" style="margin-bottom:9px">Stop()（逆依赖回收）</div><ol class="seq-list">
           <li><b>停止引导续期与 stdio 子进程</b><span>关闭 stop channel；关闭 stdin 管道，stdio MCP 读到 EOF 后退出主循环并回收。</span></li>
@@ -667,7 +668,7 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
   </section>
 
 <section id="panel-optplan" class="tab-panel op" role="tabpanel">
-  <div class="section-head"><div><h2>进程与工作流减负优化方案</h2><p>核心原则：先删纯重复劳动，再收敛运行时进程；权限、撤权即时性、证据链与恢复审批原样保留。</p></div><span class="badge brand">P0 已实施并实测通过 · P1 仍为方案</span></div>
+  <div class="section-head"><div><h2>进程与工作流减负优化方案</h2><p>核心原则：先删纯重复劳动，再收敛运行时进程；权限、撤权即时性、证据链与恢复审批原样保留。</p></div><span class="badge brand">P0 已提交（3656107）· P1 已实施（dualMcp 默认关）</span></div>
 
   <div class="op-hero">
     <div>
@@ -693,7 +694,7 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-search" checked><div><b>O4 · FTS 与嵌入→向量分支并发</b><span>共用绝对截止时间，但 FTS 不再空等嵌入</span></div></label>
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-pg" checked><div><b>O5 · 桌面 psql 单会话与池预算</b><span>4–5 个 psql 子进程 → 1；口令改走 stdin；池示例 8/4/4</span></div></label>
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-lease" checked><div><b>O6 · 租约跳过冷却 15 分钟</b><span>防止落选副本在 24h 窗口内每 30s 轮询租约</span></div></label>
-      <div class="op-group-label">P1 · 结构收敛（独立灰度与验收）</div>
+      <div class="op-group-label">P1 · 结构收敛（N1/N2 已生效；N3/N4 由 dualMcp 灰度控制）</div>
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-acl"><div><b>N1 · 写权限快路径与原子慢路径</b><span>已授权 can_write 命中即返回，前置 3 次 SQL → 1 次只读</span></div></label>
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-sched"><div><b>N2 · 租约节奏与证据批删对齐</b><span>过期清扫补租约；证据租约窗口对齐间隔并批量 DELETE</span></div></label>
       <label class="op-toggle-row"><input type="checkbox" class="om-input" id="om-dual"><div><b>N3+N4 · 桌面单 MCP 双通道（dual）</b><span>前置：会话键加通道与 agent；Go 复用 Sidecar 管道</span></div></label>
@@ -727,6 +728,33 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
       <tbody><tr><td>冷 connect p50 / p95</td><td>20.861 / 22.941 ms</td><td><b>11.625 / 12.739 ms</b></td><td>−44.27% / −44.47%</td></tr><tr><td>insert_initial SQL/次 · p50</td><td>4.02 次 · 0.293 ms</td><td><b>1.02 次 · 0.196 ms</b></td><td>p50 −33.07%</td></tr><tr><td>revise SQL/次 · p50</td><td>4 次 · 0.231 ms</td><td><b>1 次 · 0.174 ms</b></td><td>p50 −24.91%</td></tr><tr><td>put 无 key 新建 SQL/次 · p50</td><td>8 次 · 0.407 ms</td><td><b>5 次 · 0.346 ms</b></td><td>SQL −37.50% · p50 −15.08%</td></tr><tr><td>put 同 key upsert SQL/次 · p50</td><td>9 次 · 0.529 ms</td><td><b>6 次 · 0.477 ms</b></td><td>SQL −33.33% · p50 −9.74%</td></tr><tr><td>开启 ACL 缓存命中 SQL/次 · p50</td><td>3 次（1 DELETE）· 0.299 ms</td><td><b>2 次（0 DELETE）· 0.229 ms</b></td><td>300 次命中 DELETE 300→0 · p50 −23.29%</td></tr><tr><td>桌面重复 Bootstrap p50 / p95</td><td>67.129 / 70.114 ms</td><td><b>19.947 / 21.954 ms</b></td><td>−70.29% / −68.69% · 密码入 argv 15→0</td></tr><tr><td>慢嵌入 180ms 重 FTS p50 / p95</td><td>217.969 / 225.347 ms</td><td><b>191.209 / 192.642 ms</b></td><td>−12.28% / −14.51%</td></tr><tr><td>嵌入超时 550ms 目标命中率</td><td>0%（无关兜底列表）</td><td><b>100%（FTS 目标）</b></td><td>延迟 506.882→503.965ms（等向量超时，未砍预算）</td></tr><tr><td>正常嵌入 10ms（每轮 100 次）p50 / p95</td><td>16.691 / 17.736 ms</td><td><b>16.650 / 17.501 ms</b></td><td>−0.25% / −1.32%，命中率均 100%</td></tr><tr><td>7 天模拟租约 SQL · 备份数</td><td>20,167 · 7 次</td><td><b>679 · 7 次</b></td><td>−96.63% · 最大间隔均 24.0h</td></tr></tbody>
     </table></div>
     <p style="color:var(--muted);font-size:12px;margin:10px 0 0">测试门禁：cargo test --workspace 695 通过 0 失败；CI 原 PG 命令 21 通过 0 失败；契约快照 4/4、env 清单 2/2、eval_bench、consolidation_eval、Go vet+全量测试全部通过。独立代码审查 PASS 且三条非阻塞建议已吸收。另完成桌面 8/4/4 池预算混合并发压测（HTTP MCP+stdio+Auth 同库并发，1,504 请求/侧累计 0 错误、最大延迟均 <33ms，池上限合计 30→16）。完整方法见方案文档第 11 节。</p>
+  </div>
+
+
+
+  <div class="card card-pad mt-16" id="p1-measured-results">
+    <h3>P1 实测前后对比（基线 P0 提交 3656107 · 隔离 PostgreSQL 15.20 · 前后二进制 5 轮交错 A/B）</h3>
+    <p style="color:var(--muted);font-size:12.5px;margin-top:0">N1/N2 直接生效；N3/N4 由桌面内部开关 <code>dualMcp</code> 控制（默认 false，关闭并 Restart 即回旧形态）。下表全部来自最终代码与固定 P0 基线二进制的交错实测，物理内存用 macOS <code>phys_footprint</code>（已核对 <code>vmmap</code>）。</p>
+    <div class="measured-kpis">
+      <div class="snapshot-metric"><b>3 → 1 SQL</b><span>写前置只读查询（去掉写前 INSERT agents）</span></div>
+      <div class="snapshot-metric"><b>500 → 5</b><span>500 命名空间证据清理 DELETE 次数</span></div>
+      <div class="snapshot-metric"><b>2 → 1 进程</b><span>dual 开启后桌面 mcp-server 进程数</span></div>
+      <div class="snapshot-metric"><b>30.77% ↓</b><span>MCP phys_footprint 合计降幅</span></div>
+    </div>
+    <div class="measured-table-hint">窄屏可左右滑动表格查看「P1」与「变化」列</div>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>实测指标</th><th>P0 基线</th><th>P1 最终</th><th>变化 / 说明</th></tr></thead>
+      <tbody>
+        <tr><td>put 无 key 新建 SQL/次 · p50</td><td>5.000 次 · 0.349 ms</td><td><b>3.000 次 · 0.250 ms</b></td><td>SQL -40.00% · p50 -28.40% · p95 -19.59%</td></tr>
+        <tr><td>put 同 key upsert SQL/次 · p50</td><td>6.000 次 · 0.472 ms</td><td><b>4.000 次 · 0.377 ms</b></td><td>SQL -33.33% · p50 -20.10% · p95 -13.25%</td></tr>
+        <tr><td>写前置 ACL 纯 SQL（非通配 / 本地桥已存在命名空间）</td><td>3 次（含 INSERT agents 写）</td><td><b>1 次只读（SELECT EXISTS / get_namespace）</b></td><td>撤权立即生效，不做 allow 缓存</td></tr>
+        <tr><td>证据批删（500 命名空间 / 5,000 到期行）</td><td>500 次 DELETE · p50 99.363 ms</td><td><b>5 次 DELETE · p50 50.082 ms</b></td><td>DELETE -99.00% · 耗时 -49.60%</td></tr>
+        <tr><td>dual MCP phys_footprint 合计（5 次预热写后）</td><td>8.735 MiB</td><td><b>6.047 MiB</b></td><td>-30.77%（达到 ≥25% 建议目标）</td></tr>
+        <tr><td>PG 客户端连接数（稳态中位数）/ 已迁移就绪中位数</td><td>4 连接 · 29.159 ms</td><td><b>2 连接 · 28.119 ms</b></td><td>连接 4→2 · 启动就绪基本持平</td></tr>
+        <tr><td>stdio memory_put p50 / p95（并发 HTTP 探活下）</td><td>0.617 / 1.223 ms</td><td><b>0.521 / 1.680 ms</b></td><td>p50 -15.48% · 全程 0 业务/探活错误</td></tr>
+      </tbody>
+    </table></div>
+    <p style="color:var(--muted);font-size:12px;margin:10px 0 0">测试门禁：cargo test --workspace 705 通过 0 失败；两套 Clippy -D warnings 通过；全新临时库 PG 集成测试 26 通过 0 失败；工具黄金快照 4/4、env 清单、eval_bench、consolidation_eval、Go vet+全量测试通过；真实 Go Hub 绑定最终 release mcp-server 连续 2 轮 SIGKILL 均自动重绑并写库成功。完整方法与原始数值见方案文档第 12 节。</p>
   </div>
 
   <div class="card card-pad mt-16">
@@ -765,11 +793,11 @@ table.data-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:
 
       <article class="op-item" data-opcat="p0"><details><summary><span class="op-id">O6</span><b>租约跳过冷却，消除多副本 30 秒空转</b><span class="badge brand">最坏租约 SQL 减 96.7%</span><span class="badge">约 1 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>备份和 Dreaming 在 skipped_leased 时不推进游标；底层 cap=1、24h 窗口令牌桶要攒满 1 个令牌需完整 24h，导致落选副本在窗口剩余时间里每 30s 查一次租约（最坏约 2,880 次/天，连续落选可跨天持续）。设置 retry_not_before = now + min(15min, window/2) 冷却。</p></div><div><h5>损耗 / 风险 / 回滚</h5><p>租约持有副本照常执行原任务；未持有租约者最迟在窗口释放后约 15 分钟内补跑，不丢备份窗口。纯内存游标状态，进程重启清零，revert 即回滚。</p></div><div><h5>验收测试</h5><p>抽出纯 next_due_state 决策函数单测 + 两个 JobLease 共享计数 RateLimitStore 集成测试：落选后 15 分钟内不再打租约 SQL，窗口到期后能补跑。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/worker/src/embedded.rs:275-395</span><span class="source-chip">crates/worker/src/lease.rs:29-65</span><span class="source-chip">crates/store/src/rate_limit.rs:36-62</span></div></div></div></details></article>
 
-      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N1</span><b>写权限前置统一：can_write 快路径 + 原子慢路径</b><span class="badge purple">ACL 3 → 1 SQL</span><span class="badge amber">权限专项 · 2–3 人日</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>复用 Working 已有的“先查 Write scope、再确保命名空间”顺序并收口到 access.rs。已授权命名空间先调 can_write（改 SELECT EXISTS），命中直接返回；只有未命中（新建或无授权）进慢路径，调 GrantStore 带默认实现的 ensure_write_access（PG 用事务/CTE 原子建 namespace/grant 并显式传 account_id）。agents.agent_id 为全局主键，慢路径须拒绝已归属其他账户的同名 agent。</p></div><div><h5>损耗 / 顺带修复</h5><p>不做 allow 缓存，撤权立即生效。顺带修复 PG ensure_namespace 每次写前 INSERT agents、owner_account_id 写死 bootstrap、非事务 check-then-act 竞态与 read-only scope 产生授权副作用。memory_put 与 Working 共用同一入口。</p></div><div><h5>验收测试</h5><p>PG 集成：无 Write scope 零副作用、撤权下一次写立即拒绝、非 bootstrap 账户归属正确、两 agent 并发首写仅一个 owner。同步 AUTHORITATIVE_IMPLEMENTATIONS。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/mem-core/src/working_memory_service.rs:76-88</span><span class="source-chip">crates/store/src/postgres/access.rs:5-38,152-163</span></div></div></div></details></article>
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N1</span><b>写权限前置统一：can_write 快路径 + 原子慢路径</b><span class="badge purple">前置 3 → 1 SQL · 已实施</span><span class="badge brand">p50 −28.4% / −20.1%</span></summary><div class="op-detail"><div><h5>机制与源码</h5><p>复用 Working 已有的“先查 Write scope、再确保命名空间”顺序并收口到 access.rs。已授权命名空间非通配先调 can_write（SELECT EXISTS）、通配本地桥查 get_namespace 确认命名空间行存在，命中直接返回；只有未命中（新建或无授权）进慢路径，调 GrantStore 带默认实现的 ensure_write_access（PG 用事务/CTE 原子建 namespace/grant 并显式传 account_id）。agents.agent_id 为全局主键，慢路径须拒绝已归属其他账户的同名 agent。</p></div><div><h5>损耗 / 顺带修复</h5><p>不做 allow 缓存，撤权立即生效。顺带修复 PG ensure_namespace 每次写前 INSERT agents、owner_account_id 写死 bootstrap、非事务 check-then-act 竞态与 read-only scope 产生授权副作用。memory_put 与 Working 共用同一入口。</p></div><div><h5>验收测试</h5><p>PG 集成：无 Write scope 零副作用、撤权下一次写立即拒绝、非 bootstrap 账户归属正确、两 agent 并发首写仅一个 owner。同步 AUTHORITATIVE_IMPLEMENTATIONS。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/mem-core/src/working_memory_service.rs:76-88</span><span class="source-chip">crates/store/src/postgres/access.rs:5-38,152-163</span></div></div></div></details></article>
 
-      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N2</span><b>租约节奏与清扫语义对齐 + 证据批量删除</b><span class="badge purple">后台写放大收敛</span><span class="badge">约 2–3 人日</span></summary><div class="op-detail"><div><h5>现状问题</h5><p>IntegrationScanJob.expire_stale 忽略 self.lease，多副本每 6h 都执行 archive_expired；EvidenceRetentionJob 挂了 24h 租约却按 6h 唤醒，实际约 24h 才成功一次，期间返回 Ok(0) 让调用方分不清“0 行”与“租约被占”；清理按 namespace 逐个 DELETE。</p></div><div><h5>改法与取舍</h5><p>周期租约判断上提到 EmbeddedJobs，明确周期带租约、--once 不带租约；过期清扫用 expiry-sweep 租约键；证据租约窗口对齐 expiry_interval（6h）并返回 skipped_leased 报告。PG 增加 namespace=ANY($1) 每批 100 个的批删（默认 trait 方法循环以兼容其他 store）。若产品要改 24h 证据节奏，须走 ADR。</p></div><div><h5>验收测试</h5><p>两个周期调度共享 PG 租约验证同一窗口只有一个执行；--once 无租约跑全套；批删只覆盖原注册 namespace 列表且 NULL expires_at 不动。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/worker/src/integration_job.rs:148-163</span><span class="source-chip">crates/worker/src/evidence_job.rs:50-88</span><span class="source-chip">crates/store/src/postgres/working.rs:143-152</span></div></div></div></details></article>
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N2</span><b>租约节奏与清扫语义对齐 + 证据批量删除</b><span class="badge purple">DELETE 500 → 5 · 已实施</span><span class="badge brand">批删耗时 -49.6%</span></summary><div class="op-detail"><div><h5>现状问题</h5><p>IntegrationScanJob.expire_stale 忽略 self.lease，多副本每 6h 都执行 archive_expired；EvidenceRetentionJob 挂了 24h 租约却按 6h 唤醒，实际约 24h 才成功一次，期间返回 Ok(0) 让调用方分不清“0 行”与“租约被占”；清理按 namespace 逐个 DELETE。</p></div><div><h5>改法与取舍</h5><p>周期租约判断上提到 EmbeddedJobs，明确周期带租约、--once 不带租约；过期清扫用 expiry-sweep 租约键；证据租约窗口对齐 expiry_interval（6h）并返回 skipped_leased 报告。PG 增加 namespace=ANY($1) 每批 100 个的批删（默认 trait 方法循环以兼容其他 store）。若产品要改 24h 证据节奏，须走 ADR。</p></div><div><h5>验收测试</h5><p>两个周期调度共享 PG 租约验证同一窗口只有一个执行；--once 无租约跑全套；批删只覆盖原注册 namespace 列表且 NULL expires_at 不动。</p></div><div><h5>源码依据</h5><div class="source-chips"><span class="source-chip">crates/worker/src/integration_job.rs:148-163</span><span class="source-chip">crates/worker/src/evidence_job.rs:50-88</span><span class="source-chip">crates/store/src/postgres/working.rs:143-152</span></div></div></div></details></article>
 
-      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N3+N4</span><b>桌面单 MCP 双通道（dual）与 Go 管道会话重绑</b><span class="badge purple">顶层进程 5 → 4</span><span class="badge amber">需前置会话隔离</span></summary><div class="op-detail"><div><h5>为什么不能直接合并</h5><p>当前 session_key 为 account_id + (mcp-session-id 或 agent_id)，不含 agent（有头时）与通道；temp_tools 取首段冒号前作 account_id。两个独立进程的内存表互不相通，合并成一个进程后同账户 HTTP 请求伪造 mcp-session-id: desktop 可撞上本地 stdio 键。必须先改成 <code>{account_id}:{channel}:{agent_id}:{session}</code> 并保持首段 account_id 不变。</p></div><div><h5>Rust 侧（约 4–5 人日）</h5><p>HUB_SERVE_MODE 新增 dual，http/stdio 原模式不变。日志走 stderr，stdout 专供 JSON-RPC；HTTP server 与 run_stdio 并发共享一个 Arc&lt;McpTransportState&gt;。session_key 还会写入 eva.rs 三处 TEXT session_id：对 header 会话值设长度上限或定长哈希摘要，并测审计聚合兼容。stdin EOF 只停本地 stdio，HTTP 继续；HTTP 异常退出则进程退出交监督器重启。</p></div><div><h5>Go 侧（约 4–6 人日）</h5><p>把 mcpclient.Session 拆为管道帧会话与独立子进程包装；复用 Sidecar 已启动子进程的 stdin/stdout，绝不调用会再次 exec.Command 的 StartSession。Sidecar 继续唯一拥有 cmd.Wait；重启用 generation 识别新管道并重做 initialize+eva_bootstrap。dualMcp 开关首轮默认关，Restart 即回滚。</p></div><div><h5>收益口径与验收</h5><p>桌面 MCP 进程 2→1、顶层进程（含 GUI）5→4、MCP 的 PostgresHubStore 3→2（含 Auth）。目标用 phys_footprint/PSS 测量下降≥25%（不直接累加 RSS），kill 100 次重连无串会话，跨通道键隔离测试全过。</p></div></div></details></article>
+      <article class="op-item" data-opcat="p1"><details><summary><span class="op-id">N3+N4</span><b>桌面单 MCP 双通道（dual）与 Go 管道会话重绑</b><span class="badge purple">顶层 5→4 · phys_footprint -30.8%</span><span class="badge brand">已实施 · dualMcp 默认关</span></summary><div class="op-detail"><div><h5>为什么不能直接合并</h5><p>当前 session_key 为 account_id + (mcp-session-id 或 agent_id)，不含 agent（有头时）与通道；temp_tools 取首段冒号前作 account_id。两个独立进程的内存表互不相通，合并成一个进程后同账户 HTTP 请求伪造 mcp-session-id: desktop 可撞上本地 stdio 键。必须先改成 <code>{account_id}:{channel}:{agent_id}:{session}</code> 并保持首段 account_id 不变。</p></div><div><h5>Rust 侧（约 4–5 人日）</h5><p>HUB_SERVE_MODE 新增 dual，http/stdio 原模式不变。日志走 stderr，stdout 专供 JSON-RPC；HTTP server 与 run_stdio 并发共享一个 Arc&lt;McpTransportState&gt;。session_key 还会写入 eva.rs 三处 TEXT session_id：对 header 会话值设长度上限或定长哈希摘要，并测审计聚合兼容。stdin EOF 只停本地 stdio，HTTP 继续；HTTP 异常退出则进程退出交监督器重启。</p></div><div><h5>Go 侧（约 4–6 人日）</h5><p>把 mcpclient.Session 拆为管道帧会话与独立子进程包装；复用 Sidecar 已启动子进程的 stdin/stdout，绝不调用会再次 exec.Command 的 StartSession。Sidecar 继续唯一拥有 cmd.Wait；重启用 generation 识别新管道并重做 initialize+eva_bootstrap。dualMcp 开关首轮默认关，Restart 即回滚。</p></div><div><h5>收益口径与验收</h5><p>桌面 MCP 进程 2→1、顶层进程（含 GUI）5→4、MCP 的 PostgresHubStore 3→2（含 Auth）。目标用 phys_footprint/PSS 测量下降≥25%（不直接累加 RSS），kill 100 次重连无串会话，跨通道键隔离测试全过。</p></div></div></details></article>
 
       <article class="op-item" data-opcat="defer"><details><summary><span class="op-id">P2-a</span><b>只读 batch 并发与一等批量写入接口</b><span class="badge">暂缓到有批量负载证据</span></summary><div class="op-detail"><div><h5>方案</h5><p>只读 batch 可在整批确认只读后用索引 JoinSet 限并发 4 并加全局信号量；写批次保持顺序。批量写入可用 Embedder::embed(&amp;[String]) 合并嵌入请求。</p></div><div><h5>暂缓原因</h5><p>批量写若新增 MCP 工具会改 54 工具黄金契约与 README；并发 batch 需防 32×并发 放大。等 P0/P1 后仍有真实批量延迟瓶颈再立项。</p></div></div></details></article>
 
@@ -871,6 +899,24 @@ const scenarios={
     tasks:[['2 个 access writer（每个 MCP 进程各 1）','HTTP MCP 与 stdio MCP 各自有独立 Tokio 任务消费命中访问事件并写回 PG。'],['0 个 EmbeddedJobs 调度循环（默认）','hubEnv 不主动设置 HUB_EMBEDDED_WORKER，代码默认 false；若父进程环境继承了该变量为 1，两个 MCP 子进程都会装配内嵌循环。'],['Go 监督与日志 goroutine','2 个 Sidecar supervise、日志转发；本地会话存活时另有 bootstrap 续期 goroutine。']],
     warn:'环境继承风险：desktop/hub.go 的 hubEnv 以 os.Environ() 为底，只覆盖固定键，没有覆盖 HUB_EMBEDDED_WORKER。如果启动 .app 的外部 shell 环境带有 HUB_EMBEDDED_WORKER=1，HTTP 与 stdio 两个 MCP 进程都会启动周期调度器；PG 租约能降低重复执行概率，但架构上会出现两个调度源。'
   },
+  'desktop-lite-dual':{
+    title:'桌面端 · Lite 开启 dualMcp 灰度形态',formula:'Memory Hub.app + PG(5433) + mcp-server(dual :3000) + auth(:8080)（共 4 个顶层进程，含宿主；dualMcp 默认 false）',
+    desc:'内部开关 dualMcp=true 且 lite 档位时生效。只拉起一个 mcp-server（HUB_SERVE_MODE=dual、HUB_STDIO_LOCAL_AGENT=desktop），同一 Arc<McpTransportState> 同时服务 HTTP 与 stdio；共享一份连接池（上限 8）、服务图与检索器。关闭开关并 Hub.Restart() 即回到上方默认两 MCP 进程形态。',
+    kpis:[['4','顶层进程（含宿主）'],['1','mcp-server 进程'],['0','常驻后台作业进程'],['channel 隔离','HTTP / stdio 会话键互不相通']],
+    groups:[{x:215,y:190,w:260,h:190,label:'macOS .app 宿主进程边界'},{x:495,y:25,w:565,h:595,label:'桌面托管的本机服务（127.0.0.1）'}],
+    nodes:[agentNode(20,92),humanNode(20,470),desktopNode('lite'),Object.assign(mcpHttpNode(515,115,false),{id:'mcp-dual',title:'mcp-server（dual）',sub:'HTTP /mcp + stdio 同进程',meta:'HUB_SERVE_MODE=dual · 池 8',role:'单进程双通道模式：日志写 stderr，stdout 只走 JSON-RPC 帧。同时监听 127.0.0.1:3000 HTTP 并循环读取自身 stdin。',endpoint:'HTTP :3000/mcp + 子进程 stdin/stdout 管道',storage:'单一 PostgresHubStore 与共享 sqlx 连接池（上限 8）',identity:'stdio 使用 HUB_STDIO_LOCAL_AGENT=desktop 本地桥上下文；HTTP 仍按 Bearer JWT 离线验签与 ACL 判定',lifecycle:'stdin EOF 或 stdio 本地错误只结束 stdio 循环，HTTP 继续服务；HTTP 异常退出则整个进程退出交 Sidecar 重启',responsibilities:['HTTP 外部 Agent 请求处理','stdio 本地桥请求处理','共享 access writer 单实例'],sources:['crates/bins/mcp-server/src/main.rs','crates/mcp/src/transport/dispatch.rs']}),authNode(515,305),pgNode(850,245,5433,false),embedNode(850,45,'off'),llmNode(850,505,false),base('dual-note','task',515,465,225,100,{kicker:'灰度与回滚',title:'Sidecar 管道会话重绑',sub:'NewPipeSession + Generation',meta:'Sidecar 唯一 cmd.Wait',role:'Go Hub 通过 Sidecar.WithStdioPipes 的 PipeEvent 获取每代子进程 stdin/stdout；NewPipeSession 的 Close 只关自身 stdin 并唤醒在途调用，从不 Wait 进程。子进程被杀后 Sidecar 重启并发出新代数事件，Hub 重新 Initialize + eva_bootstrap 并替换 h.local。',endpoint:'PipeEvent{Generation, PID, Stdin, Stdout, Done}',storage:'—',identity:'仅 lite + HUB_STDIO_LOCAL_AGENT 本地桥',lifecycle:'退避期 Stop 也会置 stopping=true 防止退避后拉起；Status().Restarts 保持累计值，连续失败预算在稳定健康后复位',responsibilities:['按代数丢弃旧会话','防止旧会话迟到 EOF 误清新会话'],sources:['desktop/internal/sidecar/sidecar.go','desktop/internal/mcpclient/session.go','desktop/hub.go']})],
+    edges:[
+      {id:'a-mcp',from:'agent',to:'mcp-dual',d:'M190 124 L400 124 L400 155 L515 155',color:'#2563eb',protocol:'http',label:'Streamable HTTP',lx:350,ly:104,detail:'外部 Agent 通过 HTTP 调用；会话键含 http channel。',auth:'Bearer JWT 离线验签 + scope + ACL + Eva',failure:'Origin 403 / 令牌 401 / 超限 429。'},
+      {id:'a-auth',from:'agent',to:'auth',d:'M190 160 L468 160 L468 325 L515 325',color:'#b96808',protocol:'http',label:'OAuth 2.1 :8080',lx:330,ly:149,detail:'Auth 保持独立进程。',auth:'PKCE / client_secret',failure:'Auth 未运行时新令牌无法签发。'},
+      {id:'d-stdio',from:'desktop',to:'mcp-dual',d:'M450 295 L482 295 L482 205 L515 205',color:'#6d4aff',protocol:'stdio',label:'stdio',lx:495,ly:242,detail:'Go Hub 复用 Sidecar 同一子进程的 stdin/stdout 管道，不另起第二个 mcp-server。',auth:'HUB_STDIO_LOCAL_AGENT=desktop + lite → 本地桥身份；会话键含 stdio channel',failure:'子进程崩溃后 Sidecar 重启新管道，Hub 按新 Generation 重绑并重新 eva_bootstrap。'},
+      {id:'d-mcp',from:'desktop',to:'mcp-dual',d:'M450 255 L475 255 L475 145 L515 145',color:'#64748b',protocol:'control',label:'Sidecar 监督',lx:470,ly:205,dash:true,detail:'Sidecar 是唯一 cmd.Wait() 与重启进程所有者；stdout 接帧会话，stderr 进日志环。',auth:'子进程 env',failure:'连续崩溃超过预算进入 failed 状态；稳定健康后连续失败计数清零。'},
+      {id:'m-pg',from:'mcp-dual',to:'pg',d:'M740 155 L798 155 L798 275 L850 275',color:'#146c5c',protocol:'sql',label:'共享 SQLx 池 8',lx:798,ly:113,detail:'HTTP 与 stdio 共享同一个 PostgresHubStore 与连接池（上限 8，min_connections=0）。',auth:'同一 DSN',failure:'PG 启动失败进程退出。'},
+      {id:'au-pg',from:'auth',to:'pg',d:'M740 345 L850 315',color:'#146c5c',protocol:'sql',label:'SQLx 池 4',lx:785,ly:336,detail:'Auth 独立池。',auth:'同一 DSN',failure:'/readyz 503。'}
+    ],
+    startup:[['PG 启动与 Bootstrap','单 psql 脚本建角色/库/扩展'],['统一 dual MCP 拉起','HUB_SERVE_MODE=dual：先绑定 HTTP 监听，stdio 循环并发启动，日志写 stderr'],['Auth 后启动','MCP /healthz 就绪后启动 auth-server'],['stdio 管道绑定与引导','Hub 读取 Sidecar PipeEvent → NewPipeSession → Initialize + eva_bootstrap → TTL 续期']],
+    tasks:[['1 个 access writer（共享）','HTTP 与 stdio 共用一个命中事件写回 Tokio 任务。'],['MCP 会话键隔离','格式 {account_id}:{channel}:{agent_id}:{session}，首段仍为 account_id；HTTP 伪造 mcp-session-id 也碰不到 stdio 引导戳或临时工具。']],
+    warn:'灰度开关：dualMcp 默认 false，本拓扑只在显式打开开关并重启后启用。会话状态全在内存，进程切换自然重建；关闭 dualMcp 执行 Hub.Restart() 即回到 desktop-lite 的 HTTP + 独立 stdio 两个 MCP 进程，无需数据库迁移。'
+  },
   'desktop-prod':{
     title:'桌面端 · Production 档位',formula:'Memory Hub.app + PG(5433) + mcp-http + auth（共 4 个顶层进程，含宿主；无本地 stdio 会话）',
     desc:'startSession 明确拒绝非 lite 档位。桌面 UI 失去 bootstrap 全权限本地桥，外部 HTTP 路径强制 OAuth scope、命名空间 ACL 与 Eva 闸门。',
@@ -881,7 +927,7 @@ const scenarios={
       {id:'a-mcp',from:'agent',to:'mcp-http',d:'M190 124 L400 124 L400 115 L515 115',color:'#2563eb',protocol:'http',label:'HTTP + Bearer',lx:350,ly:104,detail:'外部 Agent 请求 MCP。',auth:'JWT 离线验签 + scope + ACL + Eva',failure:'无有效令牌 tools/call 拒绝。'},
       {id:'a-auth',from:'agent',to:'auth',d:'M190 160 L468 160 L468 294 L515 294',color:'#b96808',protocol:'http',label:'OAuth :8080',lx:330,ly:149,detail:'OAuth 元数据与令牌端点。',auth:'PKCE / client_secret',failure:'Auth 重启会丢失内存授权码和刷新族。'},
       {id:'h-auth',from:'human',to:'auth',d:'M190 515 L488 515 L488 350 L515 350',color:'#b96808',protocol:'http',label:'控制台',lx:330,ly:505,detail:'浏览器管理控制台。',auth:'Cookie 会话',failure:'未登录跳登录。'},
-      {id:'d-mcp',from:'desktop',to:'mcp-http',d:'M450 255 L485 255 L485 135 L515 135',color:'#64748b',protocol:'control',label:'托管/探活',lx:483,ly:204,dash:true,detail:'Go Sidecar 拉起与监控。',auth:'子进程 env',failure:'异常退出最多自动重启 3 次（同一 Sidecar 实例累计计数，恢复健康不清零）。'},
+      {id:'d-mcp',from:'desktop',to:'mcp-http',d:'M450 255 L485 255 L485 135 L515 135',color:'#64748b',protocol:'control',label:'托管/探活',lx:483,ly:204,dash:true,detail:'Go Sidecar 拉起与监控。',auth:'子进程 env',failure:'连续异常退出最多自动重启 3 次；持续健康达到稳定窗口（默认 30s）后连续失败计数清零，Status().Restarts 仍为实例内累计重启次数。'},
       {id:'d-auth',from:'desktop',to:'auth',d:'M450 295 L515 295',color:'#64748b',protocol:'control',label:'',lx:482,ly:280,dash:true,detail:'MCP 健康后启动 Auth。',auth:'子进程 env',failure:'启动失败向上返回。'},
       {id:'m-pg',from:'mcp-http',to:'pg',d:'M740 125 L798 125 L798 275 L850 275',color:'#146c5c',protocol:'sql',label:'SQLx',lx:798,ly:113,detail:'共享 PG。',auth:'DSN',failure:'PG 不可用默认退出。'},
       {id:'au-pg',from:'auth',to:'pg',d:'M740 315 L850 303',color:'#146c5c',protocol:'sql',label:'SQLx',lx:798,ly:332,detail:'共享 PG。',auth:'DSN',failure:'PG 不可用 readyz 503。'}

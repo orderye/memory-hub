@@ -451,14 +451,16 @@ impl RateLimiter {
 
 type SharedState = Arc<McpTransportState>;
 
-mod dispatch;
+pub(crate) mod dispatch;
+#[cfg(test)]
+pub(crate) use dispatch::handle_jsonrpc_ext_with_channel;
 mod http;
 mod sse;
 mod stdio;
 pub mod temp_tools;
 
-pub(crate) use dispatch::session_key_for;
 pub use dispatch::{handle_jsonrpc, handle_jsonrpc_ext, handle_raw_frame};
+pub(crate) use dispatch::{session_key_for_with_channel, CHANNEL_INTERNAL};
 pub use http::{first_text, mcp_router, tool_result_to_http};
 pub use stdio::run_stdio;
 pub use temp_tools::{SessionTempToolRegistry, TempToolEntry};

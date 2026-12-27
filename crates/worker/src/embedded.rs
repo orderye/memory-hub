@@ -37,8 +37,14 @@ const TICK_SECS: u64 = 30;
 
 /// 租约跳过后的最小重试间隔：窗口被其它副本持有期间不空转，窗口释放后仍及时补跑。
 fn lease_skip_cooldown_secs(lease_window_h: u32) -> u64 {
-    let window_secs = u64::from(lease_window_h).saturating_mul(3600);
-    (window_secs / 2).clamp(1, 15 * 60)
+    lease_skip_cooldown_duration(Duration::from_secs(
+        u64::from(lease_window_h).saturating_mul(3600),
+    ))
+    .as_secs()
+}
+
+fn lease_skip_cooldown_duration(window: Duration) -> Duration {
+    Duration::from_secs((window.as_secs() / 2).clamp(1, 15 * 60))
 }
 
 fn lease_cooldown_active(
@@ -46,6 +52,16 @@ fn lease_cooldown_active(
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
     until.is_some_and(|t| t > now)
+}
+
+fn periodic_due(
+    now: chrono::DateTime<chrono::Utc>,
+    last_run: chrono::DateTime<chrono::Utc>,
+    interval: Duration,
+    retry_not_before: Option<chrono::DateTime<chrono::Utc>>,
+) -> bool {
+    let interval_dur = chrono::Duration::from_std(interval).unwrap_or(chrono::Duration::hours(6));
+    (now - last_run) >= interval_dur && !lease_cooldown_active(retry_not_before, now)
 }
 
 /// 后台作业编排：持有装配好的作业与调度计划
@@ -61,6 +77,9 @@ pub struct EmbeddedJobs {
     scan_max_entries: usize,
     profile_label: String,
     lease_skip_cooldown: Duration,
+    expiry_lease: Option<JobLease>,
+    evidence_lease: Option<JobLease>,
+    expiry_skip_cooldown: Duration,
 }
 
 impl EmbeddedJobs {
@@ -199,6 +218,11 @@ impl EmbeddedJobs {
             scan_max_entries: cfg.integration_scan_max_entries,
             profile_label: cfg.deployment_profile.as_str().to_string(),
             lease_skip_cooldown: Duration::from_secs(lease_skip_cooldown_secs(cfg.job_lease_h)),
+            expiry_lease: None,
+            evidence_lease: None,
+            expiry_skip_cooldown: expiry_interval
+                .map(lease_skip_cooldown_duration)
+                .unwrap_or(Duration::from_secs(900)),
         })
     }
 
@@ -207,13 +231,19 @@ impl EmbeddedJobs {
     /// 常驻周期模式与内嵌模式必须启用（多副本互斥）；`--once` 人工触发不启用。
     /// `window_h = 0` 表示关闭租约（`from_hours` 返回 None，作业直接执行）。
     pub fn with_lease_from(mut self, rate_store: Arc<dyn RateLimitStore>, window_h: u32) -> Self {
-        if let Some(lease) = JobLease::from_hours(rate_store, window_h) {
+        if let Some(lease) = JobLease::from_hours(rate_store.clone(), window_h) {
             self.backup_job = self.backup_job.with_lease(lease.clone());
             self.integration_job = self.integration_job.with_lease(lease.clone());
-            self.evidence_job = self.evidence_job.with_lease(lease.clone());
             self.eva_job = self.eva_job.with_lease(lease.clone());
             if let Some(dream) = self.dream_job.take() {
                 self.dream_job = Some(dream.with_lease(lease));
+            }
+            // 过期与证据清扫的租约窗口跟随 expiry_sweep_interval_h（默认 6h），
+            // 不再共用 24h 租约导致名义 6h 实际 24h。
+            if let Some(interval) = self.expiry_interval {
+                let secs = interval.as_secs().clamp(1, u64::from(u32::MAX)) as u32;
+                self.expiry_lease = Some(JobLease::from_seconds(rate_store.clone(), secs));
+                self.evidence_lease = Some(JobLease::from_seconds(rate_store, secs));
             }
             info!(window_h, "多副本作业租约已启用");
         }
@@ -276,9 +306,14 @@ impl EmbeddedJobs {
             expiry_interval,
             scan_max_entries,
             lease_skip_cooldown,
+            expiry_lease,
+            evidence_lease,
+            expiry_skip_cooldown,
             ..
         } = self;
         let skip_cooldown = chrono::Duration::seconds(lease_skip_cooldown.as_secs() as i64);
+        let expiry_cooldown =
+            chrono::Duration::seconds(expiry_skip_cooldown.as_secs().max(1) as i64);
 
         info!(
             cron = %schedule_debug(&schedule),
@@ -293,6 +328,8 @@ impl EmbeddedJobs {
         let mut last_dream = chrono::Utc::now() - chrono::Duration::days(365);
         let mut backup_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
         let mut dream_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
+        let mut expiry_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
+        let mut evidence_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
 
         let mut ticker = tokio::time::interval(Duration::from_secs(TICK_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -329,37 +366,55 @@ impl EmbeddedJobs {
                 }
             }
 
-            // 2. 过期清理
-            if expiry_interval.is_some()
-                && (now - last_expiry)
-                    >= chrono::Duration::from_std(expiry_interval.unwrap())
-                        .unwrap_or(chrono::Duration::hours(6))
-            {
-                match integration_job.expire_stale(now).await {
-                    Ok(archived) => {
-                        if archived > 0 {
-                            info!(archived, "过期记忆归档完成");
+            // 2. 过期清理（租约窗口与间隔一致；跳过不推进游标并进入冷却）
+            if let Some(interval) = expiry_interval {
+                if periodic_due(now, last_expiry, interval, expiry_retry_not_before) {
+                    match acquire_periodic_lease(expiry_lease.as_ref(), "expiry-sweep").await {
+                        Ok(true) => match integration_job.expire_stale(now).await {
+                            Ok(archived) => {
+                                if archived > 0 {
+                                    info!(archived, "过期记忆归档完成");
+                                }
+                                last_expiry = now;
+                                expiry_retry_not_before = None;
+                            }
+                            Err(e) => error!(error = %e, "过期清理失败（下个 tick 重试）"),
+                        },
+                        Ok(false) => {
+                            expiry_retry_not_before = Some(now + expiry_cooldown);
+                            info!(
+                                cooldown_secs = expiry_skip_cooldown.as_secs(),
+                                "过期清理租约由其它副本持有，冷却后重试"
+                            );
                         }
-                        last_expiry = now;
+                        Err(e) => error!(error = %e, "过期清理租约获取失败（下个 tick 重试）"),
                     }
-                    Err(e) => error!(error = %e, "过期清理失败（下个 tick 重试）"),
                 }
             }
 
-            // 3. 证据保留期限清理（跟随过期清理节奏）
-            if expiry_interval.is_some()
-                && (now - last_evidence)
-                    >= chrono::Duration::from_std(expiry_interval.unwrap())
-                        .unwrap_or(chrono::Duration::hours(6))
-            {
-                match evidence_job.run_once(now).await {
-                    Ok(purged) => {
-                        if purged > 0 {
-                            info!(purged, "过期证据清理完成");
+            // 3. 证据保留期限清理（跟随过期清理节奏与租约窗口）
+            if let Some(interval) = expiry_interval {
+                if periodic_due(now, last_evidence, interval, evidence_retry_not_before) {
+                    match acquire_periodic_lease(evidence_lease.as_ref(), "evidence-purge").await {
+                        Ok(true) => match evidence_job.run_purge(now).await {
+                            Ok(purged) => {
+                                if purged > 0 {
+                                    info!(purged, "过期证据清理完成");
+                                }
+                                last_evidence = now;
+                                evidence_retry_not_before = None;
+                            }
+                            Err(e) => error!(error = %e, "过期证据清理失败（下个 tick 重试）"),
+                        },
+                        Ok(false) => {
+                            evidence_retry_not_before = Some(now + expiry_cooldown);
+                            info!(
+                                cooldown_secs = expiry_skip_cooldown.as_secs(),
+                                "证据清理租约由其它副本持有，冷却后重试"
+                            );
                         }
-                        last_evidence = now;
+                        Err(e) => error!(error = %e, "证据清理租约获取失败（下个 tick 重试）"),
                     }
-                    Err(e) => error!(error = %e, "过期证据清理失败（下个 tick 重试）"),
                 }
             }
 
@@ -448,6 +503,13 @@ pub fn spawn_embedded(
             error!(error = %e, "内嵌作业调度循环异常退出");
         }
     }))
+}
+
+async fn acquire_periodic_lease(lease: Option<&JobLease>, job: &str) -> Result<bool> {
+    match lease {
+        Some(lease) => lease.try_acquire(&JobLease::global_key(job)).await,
+        None => Ok(true),
+    }
 }
 
 /// cron 计划的调试展示（next_after 一次作为可读性摘要）
@@ -625,5 +687,113 @@ mod tests {
             .expect("PG 配置必须可装配");
         // 立即中止：测试只验证装配与 spawn 成功，不真跑 30 秒 tick
         handle.abort();
+    }
+
+    #[test]
+    fn n2_periodic_due_keeps_due_state_through_cooldown() {
+        let t0 = chrono::Utc::now();
+        let interval = Duration::from_secs(6 * 3600);
+        let cooldown = Duration::from_secs(lease_skip_cooldown_duration(interval).as_secs());
+        assert_eq!(cooldown.as_secs(), 900);
+        // 租约跳过：游标不推进，只记 retry_not_before。
+        let last_run = t0 - chrono::Duration::hours(7);
+        let mut retry_until = Some(t0 + chrono::Duration::seconds(cooldown.as_secs() as i64));
+        assert!(!periodic_due(
+            t0 + chrono::Duration::minutes(5),
+            last_run,
+            interval,
+            retry_until
+        ));
+        // 冷却结束：无需再推进游标，立即恢复“到点”状态，补跑不被推迟到 6h 之后。
+        assert!(periodic_due(
+            t0 + chrono::Duration::seconds(901),
+            last_run,
+            interval,
+            retry_until
+        ));
+        retry_until = None;
+        assert!(periodic_due(
+            t0 + chrono::Duration::seconds(901),
+            last_run,
+            interval,
+            retry_until
+        ));
+    }
+
+    #[test]
+    fn n2_sweep_leases_use_expiry_interval_not_job_lease_window() {
+        let cfg = AppConfig {
+            expiry_sweep_interval_h: 6,
+            job_lease_h: 24,
+            ..pg_cfg()
+        };
+        let rate_store: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
+        let jobs = EmbeddedJobs::new(memory_store(), None, None, None, &cfg)
+            .unwrap()
+            .with_lease_from(rate_store, 24);
+        assert_eq!(
+            jobs.expiry_lease.as_ref().unwrap().window_seconds(),
+            6 * 3600
+        );
+        assert_eq!(
+            jobs.evidence_lease.as_ref().unwrap().window_seconds(),
+            6 * 3600
+        );
+        assert_eq!(jobs.expiry_skip_cooldown.as_secs(), 900);
+
+        let disabled_cfg = AppConfig {
+            expiry_sweep_interval_h: 0,
+            ..pg_cfg()
+        };
+        let rate_store2: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
+        let jobs2 = EmbeddedJobs::new(memory_store(), None, None, None, &disabled_cfg)
+            .unwrap()
+            .with_lease_from(rate_store2, 24);
+        assert!(jobs2.expiry_lease.is_none() && jobs2.evidence_lease.is_none());
+    }
+
+    #[tokio::test]
+    async fn n2_once_cycle_does_not_consume_periodic_expiry_or_evidence_leases() {
+        let store = memory_store();
+        mem_core::GrantStore::ensure_namespace(store.as_ref(), "ns-once", &"agent-a".to_string())
+            .await
+            .unwrap();
+        let now = chrono::Utc::now();
+        store
+            .append_evidence(&mem_core::NewEvidence {
+                id: None,
+                namespace: "ns-once".into(),
+                source_kind: mem_core::EvidenceSourceKind::Session,
+                source_ref: None,
+                content_hash: "n2-once-h1".into(),
+                excerpt: Some("expired".into()),
+                occurred_at: None,
+                expires_at: Some(now - chrono::Duration::hours(1)),
+            })
+            .await
+            .unwrap();
+
+        let rate_store: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
+        // 模拟周期租约正被其它副本占用。
+        assert!(rate_store
+            .try_acquire_in_window(common::RateDimension::Job, "job:expiry-sweep", 1, 21600)
+            .await
+            .unwrap());
+        assert!(rate_store
+            .try_acquire_in_window(common::RateDimension::Job, "job:evidence-purge", 1, 21600)
+            .await
+            .unwrap());
+
+        let jobs = EmbeddedJobs::new(store.clone(), None, None, None, &pg_cfg())
+            .unwrap()
+            .with_lease_from(rate_store.clone(), 24);
+        let summary = jobs.run_once_cycle(now).await.unwrap();
+        assert_eq!(summary["evidence_purged"], serde_json::json!(1));
+
+        // --once 使用的租约桶是独立维度键且周期桶在窗口内仍未被本副本消耗。
+        assert!(rate_store
+            .try_acquire_in_window(common::RateDimension::Job, "job:once-probe", 1, 21600)
+            .await
+            .unwrap());
     }
 }

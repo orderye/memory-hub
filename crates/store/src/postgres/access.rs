@@ -20,29 +20,97 @@ impl mem_core::GrantStore for PostgresHubStore {
         .await
         .pg()?;
 
-        let existing: Option<String> =
-            sqlx::query_scalar("select namespace from namespaces where namespace = $1")
-                .bind(namespace)
-                .fetch_optional(&self.pool)
-                .await
-                .pg()?;
+        let mut tx = self.pool.begin().await.pg()?;
+        let inserted = sqlx::query(
+            "insert into namespaces (namespace, owner_agent) values ($1, $2) on conflict (namespace) do nothing",
+        )
+        .bind(namespace)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .pg()?;
+        let created = inserted.rows_affected() > 0;
+        let row = sqlx::query(
+            "select namespace, owner_agent, created_at from namespaces where namespace = $1",
+        )
+        .bind(namespace)
+        .fetch_one(&mut *tx)
+        .await
+        .pg()?;
+        tx.commit().await.pg()?;
+        Ok((
+            NamespaceInfo {
+                namespace: row.get("namespace"),
+                owner_agent: row.get("owner_agent"),
+                created_at: row.get("created_at"),
+            },
+            created,
+        ))
+    }
 
-        let created = existing.is_none();
-        if created {
-            sqlx::query("insert into namespaces (namespace, owner_agent) values ($1, $2)")
-                .bind(namespace)
-                .bind(owner)
-                .execute(&self.pool)
+    async fn ensure_write_access(
+        &self,
+        account_id: &common::AccountId,
+        namespace: &str,
+        agent_id: &AgentId,
+    ) -> Result<bool> {
+        // 慢路径只在 can_write 快路径未命中时进入：原子完成 agent 归属校验、
+        // 新命名空间创建与 owner 读写授权。已存在命名空间不补发授权，撤权立即生效。
+        let mut tx = self.pool.begin().await.pg()?;
+        sqlx::query(
+            r#"
+            insert into agents (agent_id, name, owner_account_id)
+            values ($1, $1, $2)
+            on conflict (agent_id) do nothing
+            "#,
+        )
+        .bind(agent_id)
+        .bind(account_id)
+        .execute(&mut *tx)
+        .await
+        .pg()?;
+
+        let owner: Option<common::AccountId> =
+            sqlx::query_scalar("select owner_account_id from agents where agent_id = $1")
+                .bind(agent_id)
+                .fetch_one(&mut *tx)
                 .await
                 .pg()?;
+        if owner != Some(*account_id) {
+            // 同名 agent 属于其他账户（或归属为空）：Fail-Closed，不写授权
+            tx.rollback().await.pg()?;
+            return Ok(false);
         }
 
-        let info = NamespaceInfo {
-            namespace: namespace.to_string(),
-            owner_agent: owner.clone(),
-            created_at: Utc::now(),
-        };
-        Ok((info, created))
+        // PostgreSQL 数据修改 CTE 不对外层 SELECT 快照可见，因此用 ins 行数或既有授权判定。
+        let can_write: bool = sqlx::query_scalar(
+            r#"
+            with ins as (
+                insert into namespaces (namespace, owner_agent)
+                values ($1, $2)
+                on conflict (namespace) do nothing
+                returning namespace
+            ),
+            grant_ins as (
+                insert into namespace_grants (namespace, agent_id, can_read, can_write, granted_by, created_at)
+                select namespace, $2, true, true, $2, now() from ins
+                on conflict (namespace, agent_id) do nothing
+                returning namespace
+            )
+            select (select count(*) from ins) > 0
+                or exists(
+                    select 1 from namespace_grants
+                    where namespace = $1 and agent_id = $2 and can_write
+                ) as can_write
+            "#,
+        )
+        .bind(namespace)
+        .bind(agent_id)
+        .fetch_one(&mut *tx)
+        .await
+        .pg()?;
+        tx.commit().await.pg()?;
+        Ok(can_write)
     }
 
     async fn get_namespace(&self, namespace: &str) -> Result<Option<NamespaceInfo>> {
@@ -135,33 +203,35 @@ impl mem_core::GrantStore for PostgresHubStore {
 
     async fn can_read(&self, namespace: &str, agent_id: &AgentId) -> Result<bool> {
         // 沙箱语义：授权行必须精确匹配命名空间；`*` 通配授权已废除
-        let count: i64 = sqlx::query_scalar(
+        sqlx::query_scalar(
             r#"
-            select count(*) from namespace_grants
-            where agent_id = $1 and namespace = $2 and can_read
+            select exists(
+                select 1 from namespace_grants
+                where agent_id = $1 and namespace = $2 and can_read
+            )
             "#,
         )
         .bind(agent_id)
         .bind(namespace)
         .fetch_one(&self.pool)
         .await
-        .pg()?;
-        Ok(count > 0)
+        .pg()
     }
 
     async fn can_write(&self, namespace: &str, agent_id: &AgentId) -> Result<bool> {
-        let count: i64 = sqlx::query_scalar(
+        sqlx::query_scalar(
             r#"
-            select count(*) from namespace_grants
-            where agent_id = $1 and namespace = $2 and can_write
+            select exists(
+                select 1 from namespace_grants
+                where agent_id = $1 and namespace = $2 and can_write
+            )
             "#,
         )
         .bind(agent_id)
         .bind(namespace)
         .fetch_one(&self.pool)
         .await
-        .pg()?;
-        Ok(count > 0)
+        .pg()
     }
 
     async fn owned_namespaces(&self, agent_id: &AgentId) -> Result<Vec<Namespace>> {

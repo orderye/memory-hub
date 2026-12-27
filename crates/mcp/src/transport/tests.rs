@@ -978,6 +978,105 @@ async fn first_sse_frame_from_stream(stream: &mut axum::body::BodyDataStream) ->
     String::from_utf8(chunk.to_vec()).expect("SSE 帧必须是 UTF-8")
 }
 
+#[test]
+fn test_session_key_channel_isolation_and_bounded_suffix() {
+    let auth = ctx();
+    let mut headers = HeaderMap::new();
+    headers.insert("mcp-session-id", "desktop".parse().unwrap());
+
+    let stdio_key = dispatch::session_key_for_with_channel(&auth, None, dispatch::CHANNEL_STDIO);
+    let http_key =
+        dispatch::session_key_for_with_channel(&auth, Some(&headers), dispatch::CHANNEL_HTTP);
+    let internal_key =
+        dispatch::session_key_for_with_channel(&auth, None, dispatch::CHANNEL_INTERNAL);
+    assert_ne!(stdio_key, http_key);
+    assert_ne!(http_key, internal_key);
+    assert_eq!(
+        http_key.split(':').next().unwrap(),
+        auth.account_id.to_string(),
+        "首段必须保持 account_id 供 temp_tools 解析"
+    );
+
+    let mut long_headers = HeaderMap::new();
+    long_headers.insert("mcp-session-id", "x".repeat(4096).parse().unwrap());
+    let long_key =
+        dispatch::session_key_for_with_channel(&auth, Some(&long_headers), dispatch::CHANNEL_HTTP);
+    assert!(
+        long_key.len() < 512,
+        "超长 session header 应摘要收敛: {}",
+        long_key.len()
+    );
+    assert!(long_key.starts_with(&format!("{}:{}:", auth.account_id, "http")));
+}
+
+#[tokio::test]
+async fn test_dual_channel_bootstrap_stamp_does_not_cross_leak() {
+    let mut s = state();
+    s.bootstrap_gate_enabled = true;
+    // 极端碰撞场景：HTTP 与 stdio 同账户、同 agent_id，且 HTTP 的 mcp-session-id
+    // 恰好等于 stdio 默认会话后缀（改造前两者会得到完全相同的 session_key）。
+    let auth = ctx();
+    let mut headers = HeaderMap::new();
+    headers.insert("mcp-session-id", auth.agent_id.clone().parse().unwrap());
+
+    let stdio_key = dispatch::session_key_for_with_channel(&auth, None, dispatch::CHANNEL_STDIO);
+    let http_key =
+        dispatch::session_key_for_with_channel(&auth, Some(&headers), dispatch::CHANNEL_HTTP);
+    assert_ne!(stdio_key, http_key);
+
+    let boot_req = || JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(1)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "eva_bootstrap",
+            "arguments": { "client_info": "stdio-local" }
+        })),
+    };
+    let stdio_boot = handle_raw_frame(
+        &s,
+        &serde_json::to_string(&boot_req()).unwrap(),
+        Some(&auth),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stdio_boot.result.unwrap()["isError"], json!(false));
+
+    let put_req = || JsonRpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: Some(json!(2)),
+        method: "tools/call".to_string(),
+        params: Some(json!({
+            "name": "memory_put",
+            "arguments": {
+                "namespace": "ns-dual-iso",
+                "kind": "fact",
+                "content": "cross-channel isolation"
+            }
+        })),
+    };
+
+    // stdio 会话已引导可写；同一 auth 通过 HTTP 携带 mcp-session-id 仍不得借用该引导戳。
+    let http_put = handle_jsonrpc_ext_with_channel(
+        &s,
+        Some(&auth),
+        Some(&headers),
+        put_req(),
+        dispatch::CHANNEL_HTTP,
+    )
+    .await;
+    assert_eq!(
+        http_put.result.unwrap()["structuredContent"]["code"],
+        json!("HUB_EVA_BOOTSTRAP_REQUIRED")
+    );
+
+    let stdio_put_raw = serde_json::to_string(&put_req()).unwrap();
+    let stdio_put = handle_raw_frame(&s, &stdio_put_raw, Some(&auth))
+        .await
+        .unwrap();
+    assert_eq!(stdio_put.result.unwrap()["isError"], json!(false));
+}
+
 #[tokio::test]
 async fn test_eva_bootstrap_gate_blocks_write_until_bootstrapped() {
     let mut s = state();

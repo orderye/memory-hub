@@ -1,4 +1,10 @@
 use super::*;
+use sha2::Digest as _;
+
+pub(crate) const CHANNEL_HTTP: &str = "http";
+pub(crate) const CHANNEL_STDIO: &str = "stdio";
+pub(crate) const CHANNEL_SSE: &str = "sse";
+pub(crate) const CHANNEL_INTERNAL: &str = "internal";
 
 /// 处理单条 JSON-RPC 消息（纯函数，无 IO）
 pub async fn handle_jsonrpc(
@@ -6,7 +12,7 @@ pub async fn handle_jsonrpc(
     auth: Option<&AuthCtx>,
     req: JsonRpcRequest,
 ) -> JsonRpcResponse {
-    handle_jsonrpc_ext(state, auth, None, req).await
+    handle_jsonrpc_ext_with_channel(state, auth, None, req, CHANNEL_HTTP).await
 }
 
 /// 处理单条 JSON-RPC 消息（支持传入 HTTP 头以支持中间件特征检测）
@@ -15,6 +21,17 @@ pub async fn handle_jsonrpc_ext(
     auth: Option<&AuthCtx>,
     headers: Option<&HeaderMap>,
     req: JsonRpcRequest,
+) -> JsonRpcResponse {
+    handle_jsonrpc_ext_with_channel(state, auth, headers, req, CHANNEL_HTTP).await
+}
+
+/// 按传输通道分发：会话键携带 channel，保证同进程内 HTTP/SSE/stdio 互不共享引导戳与临时工具。
+pub(crate) async fn handle_jsonrpc_ext_with_channel(
+    state: &McpTransportState,
+    auth: Option<&AuthCtx>,
+    headers: Option<&HeaderMap>,
+    req: JsonRpcRequest,
+    channel: &str,
 ) -> JsonRpcResponse {
     let id = req.id.clone();
 
@@ -54,7 +71,7 @@ pub async fn handle_jsonrpc_ext(
             let Some(auth) = auth else {
                 return JsonRpcResponse::ok(id, handle_tools_list());
             };
-            let session_key = session_key_for(auth, headers);
+            let session_key = session_key_for_with_channel(auth, headers, channel);
             match state
                 .dispatcher
                 .list_dynamic_tool_definitions(&auth.account_id.to_string(), &session_key)
@@ -131,7 +148,7 @@ pub async fn handle_jsonrpc_ext(
             }
 
             // 2.5 Eva Bootstrap Gate（开启时，未过 eva_bootstrap 的会话禁止调用非只读工具）
-            let session_key = session_key_for(auth, headers);
+            let session_key = session_key_for_with_channel(auth, headers, channel);
             if state.bootstrap_gate_enabled && name != "eva_bootstrap" && !is_read_only_tool(name) {
                 // 引导态有 TTL：规程修订后会整体失效，超时也要求重新引导（`AC-17`）
                 let is_bootstrapped = state
@@ -307,6 +324,16 @@ pub async fn handle_raw_frame(
     raw: &str,
     local_auth: Option<&AuthCtx>,
 ) -> Option<JsonRpcResponse> {
+    handle_raw_frame_with_channel(state, raw, local_auth, CHANNEL_STDIO).await
+}
+
+/// 带显式传输通道的原始帧入口。
+pub(crate) async fn handle_raw_frame_with_channel(
+    state: &McpTransportState,
+    raw: &str,
+    local_auth: Option<&AuthCtx>,
+    channel: &str,
+) -> Option<JsonRpcResponse> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -322,7 +349,7 @@ pub async fn handle_raw_frame(
             // stdio 无 HTTP 头：只有显式开启的本地代理才携带身份，否则按"未认证"处理
             // （历史实现注释声称"视为已认证"，但实际传的是 None，导致 stdio 下
             //  tools/call 恒返回 AuthRequired——文档与行为对不上）。
-            Some(handle_jsonrpc(state, local_auth, req).await)
+            Some(handle_jsonrpc_ext_with_channel(state, local_auth, None, req, channel).await)
         }
         Err(e) => Some(JsonRpcResponse::err(
             None,
@@ -376,14 +403,35 @@ pub(super) fn stdio_local_auth_ctx(profile: &str) -> Result<Option<AuthCtx>> {
     )))
 }
 
-/// 会话键的唯一推导：优先客户端提供的 `mcp-session-id`，否则按 agent 身份。
+/// 会话键的唯一推导：`{account_id}:{channel}:{agent_id}:{mcp-session-id 或 agent_id}`。
 ///
 /// 临时工具的隔离、引导态的归属都用它；**只允许这一处**实现，
-/// 否则 tools 层与 transport 层会各自算出不同的键（历史 bug：临时工具变成按 agent 隔离）。
-pub(crate) fn session_key_for(auth: &AuthCtx, headers: Option<&HeaderMap>) -> String {
-    headers
+/// 否则 tools 层与 transport 层会各自算出不同的键。
+/// - 首段保持 `account_id`：`temp_tools.rs` 依赖 `split(':').next()` 解析账户。
+/// - 显式带 `channel` 与 `agent_id`：单进程双通道（dual）下，HTTP 请求即使携带与
+///   stdio 本地会话相同的 `mcp-session-id`，也不会共享引导戳或临时工具。
+/// - 超长（>128 字节）或含控制字符的 `mcp-session-id` 取 SHA-256 定长摘要前缀，
+///   避免任意长 header 写入 Eva 审计 TEXT 字段。
+pub(crate) fn session_key_for_with_channel(
+    auth: &AuthCtx,
+    headers: Option<&HeaderMap>,
+    channel: &str,
+) -> String {
+    let suffix = headers
         .and_then(|h| h.get("mcp-session-id"))
         .and_then(|v| v.to_str().ok())
-        .map(|s| format!("{}:{}", auth.account_id, s))
-        .unwrap_or_else(|| format!("{}:{}", auth.account_id, auth.agent_id))
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.len() <= 128 && !s.chars().any(char::is_control) {
+                s.to_string()
+            } else {
+                let digest = sha2::Sha256::digest(s.as_bytes());
+                format!("sha256-{:x}", digest)
+            }
+        })
+        .unwrap_or_else(|| auth.agent_id.clone());
+    format!(
+        "{}:{}:{}:{}",
+        auth.account_id, channel, auth.agent_id, suffix
+    )
 }

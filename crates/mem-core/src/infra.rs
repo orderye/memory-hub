@@ -296,6 +296,21 @@ pub trait EvidenceStore: Send + Sync {
     /// 证据写入前已脱敏（见 [`crate::redaction`]），本方法是保留期限的执行点：
     /// 到期即物理删除，不让不可变副本无限期留存。
     async fn purge_expired_evidence(&self, namespace: &str, now: DateTime<Utc>) -> Result<usize>;
+
+    /// 批量清理多个已注册命名空间下已到期的证据，返回总删除条数。
+    /// 默认循环单命名空间方法以保持非 PG 存储兼容；实现必须保留
+    /// `expires_at IS NULL` 永久保留语义，且只处理传入的命名空间集合。
+    async fn purge_expired_evidence_batch(
+        &self,
+        namespaces: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let mut total = 0usize;
+        for namespace in namespaces {
+            total += self.purge_expired_evidence(namespace, now).await?;
+        }
+        Ok(total)
+    }
 }
 
 /// 关系网存储（P1 引入）
@@ -644,6 +659,32 @@ pub trait GrantStore: Send + Sync {
     async fn grants_for(&self, agent_id: &AgentId) -> Result<Vec<NamespaceGrantRecord>>;
     async fn can_read(&self, namespace: &str, agent_id: &AgentId) -> Result<bool>;
     async fn can_write(&self, namespace: &str, agent_id: &AgentId) -> Result<bool>;
+    /// 写前置慢路径：为新命名空间建立 owner 与读写授权，返回调用方真实写权限。
+    ///
+    /// 默认实现组合现有 `ensure_namespace` + `grant` + `can_write`，兼容非 PG 存储；
+    /// 覆盖实现必须原子执行、显式按 `account_id` 归属 agent，且仅在新建命名空间时授权，
+    /// 已存在命名空间不得借慢路径复活已撤销授权。`namespace` 为已作用域化的完整键。
+    async fn ensure_write_access(
+        &self,
+        account_id: &AccountId,
+        namespace: &str,
+        agent_id: &AgentId,
+    ) -> Result<bool> {
+        let _ = account_id;
+        let (_info, created) = self.ensure_namespace(namespace, agent_id).await?;
+        if created {
+            self.grant(&NamespaceGrantRecord {
+                namespace: namespace.to_string(),
+                agent_id: agent_id.clone(),
+                can_read: true,
+                can_write: true,
+                granted_by: agent_id.clone(),
+                created_at: chrono::Utc::now(),
+            })
+            .await?;
+        }
+        self.can_write(namespace, agent_id).await
+    }
     /// 某 Agent 拥有的命名空间（owner 判定）
     async fn owned_namespaces(&self, agent_id: &AgentId) -> Result<Vec<Namespace>>;
 }
@@ -1104,6 +1145,20 @@ pub trait AccessChecker: Send + Sync {
     async fn is_owner(&self, auth: &AuthCtx, namespace: &str) -> Result<bool>;
     /// 首次写入时自动注册命名空间并建立 owner 授权
     async fn ensure_namespace(&self, auth: &AuthCtx, namespace: &str) -> Result<()>;
+    /// 统一写前置授权：先 `can_write` 快路径，未命中才进入首次创建慢路径。
+    /// 返回 `Ok(true)` 表示具备写权限，`Ok(false)` 表示写权限不足。
+    async fn ensure_write_access(&self, auth: &AuthCtx, namespace: &str) -> Result<bool> {
+        if !auth.has_scope(&common::Scope::Write)
+            || namespace.contains(crate::account_scope::SCOPE_SEPARATOR)
+        {
+            return Ok(false);
+        }
+        if self.can_write(auth, namespace).await? {
+            return Ok(true);
+        }
+        self.ensure_namespace(auth, namespace).await?;
+        self.can_write(auth, namespace).await
+    }
 }
 
 /// 对话认知提炼抽取器（由外部 LLM provider 或 Mock 实现）

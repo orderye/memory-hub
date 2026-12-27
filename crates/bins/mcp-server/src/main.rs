@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = std::env::var("HUB_SERVE_MODE").unwrap_or_else(|_| "http".to_string());
-    let is_stdio = mode == "stdio";
+    let is_stdio = mode == "stdio" || mode == "dual";
     // 强制脱敏日志（LOG_REDACTION=always，不可关闭；stdio 模式下输出定向至 stderr，防破坏 stdout 的 JSON-RPC 帧流）
     common::init_tracing_with_stdio(is_stdio);
 
@@ -433,11 +433,34 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     match mode.as_str() {
         "stdio" => {
             info!(bind = %cfg.mcp_bind, "以 stdio 模式运行（换行分隔 JSON-RPC）");
-            // stdio 模式：不带 Bearer 的本地桥接（仅限回环地址）
-            let local_auth = std::env::var("HUB_STDIO_LOCAL_AGENT")
-                .unwrap_or_else(|_| "local-agent".to_string());
-            let _ = local_auth;
             run_stdio(Arc::new(state)).await?;
+        }
+        "dual" => {
+            // 单进程同时服务 HTTP（外部 Agent）与 stdio（桌面本地桥）：
+            // 两者共享一份存储/检索/服务图，但会话键按 channel 隔离。
+            let state = Arc::new(state);
+            let app = mcp_router(state.clone());
+            let listener = tokio::net::TcpListener::bind(cfg.mcp_bind)
+                .await
+                .map_err(|e| anyhow!("绑定 {} 失败: {}", cfg.mcp_bind, e))?;
+            info!(bind = %cfg.mcp_bind, "MCP Server 以 dual 模式运行（HTTP + stdio）");
+            let http_server = std::future::IntoFuture::into_future(axum::serve(listener, app));
+            tokio::pin!(http_server);
+            tokio::select! {
+                res = &mut http_server => {
+                    res.map_err(|e| anyhow!("dual 模式 HTTP 服务退出: {}", e))?;
+                }
+                stdio_res = run_stdio(state) => {
+                    // stdin EOF 或 stdio 本地错误只结束本地循环，不连带停掉外部 HTTP。
+                    match stdio_res {
+                        Ok(()) => warn!("dual 模式 stdio 通道已结束（stdin EOF），HTTP 继续服务"),
+                        Err(e) => warn!(error = %e, "dual 模式 stdio 通道异常结束，HTTP 继续服务"),
+                    }
+                    http_server
+                        .await
+                        .map_err(|e| anyhow!("dual 模式 HTTP 服务退出: {}", e))?;
+                }
+            }
         }
         _ => {
             let app = mcp_router(Arc::new(state));

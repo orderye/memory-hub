@@ -16,10 +16,12 @@ import (
 // Session talks MCP to a child process over its standard input and
 // output, one JSON-RPC frame per line.
 type Session struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	lines   chan []byte
-	readErr error
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	lines     chan []byte
+	readErr   error
+	closeCh   chan struct{}
+	closeOnce sync.Once
 
 	mu         sync.Mutex
 	nextID     int
@@ -56,13 +58,8 @@ func StartSession(bin string, env []string, onLog func(string)) (*Session, error
 		return nil, err
 	}
 
-	s := &Session{
-		cmd:     cmd,
-		stdin:   stdin,
-		lines:   make(chan []byte, 16),
-		logSubs: map[int]chan string{},
-	}
-	go s.read(stdout)
+	s := newPipeSession(stdin, stdout)
+	s.cmd = cmd
 	go func() {
 		scanner := bufio.NewScanner(stderr)
 		scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
@@ -78,23 +75,56 @@ func StartSession(bin string, env []string, onLog func(string)) (*Session, error
 	return s, nil
 }
 
+// NewPipeSession creates a session over caller-owned pipes.
+//
+// The caller retains process ownership (for example a supervised Sidecar):
+// Close only closes the session's write side and local state, and never calls
+// cmd.Wait or signals the process. stderr stays with the process supervisor.
+func NewPipeSession(stdin io.WriteCloser, stdout io.Reader) *Session {
+	return newPipeSession(stdin, stdout)
+}
+
+func newPipeSession(stdin io.WriteCloser, stdout io.Reader) *Session {
+	s := &Session{
+		stdin:   stdin,
+		lines:   make(chan []byte, 16),
+		closeCh: make(chan struct{}),
+		logSubs: map[int]chan string{},
+	}
+	go s.read(stdout)
+	return s
+}
+
 func (s *Session) read(stdout io.Reader) {
+	defer close(s.lines)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64<<10), 16<<20)
 	for scanner.Scan() {
 		line := make([]byte, len(scanner.Bytes()))
 		copy(line, scanner.Bytes())
-		s.lines <- line
+		if s.closeCh != nil {
+			select {
+			case s.lines <- line:
+			case <-s.closeCh:
+				return
+			}
+		} else {
+			s.lines <- line
+		}
 	}
 	s.readErr = scanner.Err()
 	if s.readErr == nil {
 		s.readErr = errors.New("MCP 会话已结束")
 	}
-	close(s.lines)
 }
 
-// Close ends the session: the server stops when its input closes.
+// Close ends the session. For StartSession sessions it also stops and reaps the
+// child process; for NewPipeSession sessions it only closes the session's own
+// stdin pipe and unblocks in-flight callers without touching the process.
 func (s *Session) Close() {
+	if s.closeCh != nil {
+		s.closeOnce.Do(func() { close(s.closeCh) })
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -105,6 +135,9 @@ func (s *Session) Close() {
 	s.mu.Unlock()
 
 	_ = s.stdin.Close()
+	if s.cmd == nil {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		_ = s.cmd.Wait()
@@ -229,6 +262,8 @@ func (s *Session) call(ctx context.Context, method string, params any, out any) 
 				return nil
 			}
 			return json.Unmarshal(rpc.Result, out)
+		case <-s.closeCh:
+			return fmt.Errorf("%s: MCP 会话已关闭", method)
 		case <-ctx.Done():
 			return fmt.Errorf("%s: %w", method, ctx.Err())
 		}

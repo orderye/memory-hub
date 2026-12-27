@@ -17,7 +17,7 @@ use crate::domain::{
 };
 use crate::infra::{AccessChecker, MemoryHubStore};
 use chrono::Utc;
-use common::{AccountId, AuthCtx, HubError, Result, Scope};
+use common::{AccountId, AuthCtx, HubError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -71,18 +71,9 @@ impl WorkingMemoryService {
         crate::access::ensure_write(self.access.as_deref(), auth, namespace).await
     }
 
-    /// 首次写入新命名空间时自动注册 owner 并授予读写权限（与 `memory_put` 对齐），
-    /// 再做写权限校验。先校验写 scope，避免只读令牌或非法命名空间抢占未创建命名空间。
+    /// 首次写入新命名空间时自动注册 owner 并授予读写权限（与 `memory_put` 共用同一入口）。
     async fn ensure_namespace_write(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
-        if !auth.has_scope(&Scope::Write)
-            || namespace.contains(crate::account_scope::SCOPE_SEPARATOR)
-        {
-            return Err(HubError::InsufficientScope);
-        }
-        if let Some(access) = self.access.as_deref() {
-            access.ensure_namespace(auth, namespace).await?;
-        }
-        self.ensure_write(auth, namespace).await
+        crate::access::ensure_namespace_write(self.access.as_deref(), auth, namespace).await
     }
 
     /// 启动新任务并持久化初始任务事实

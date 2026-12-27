@@ -34,3 +34,7 @@ pg-integration = []
 [[example]]
 name = "p0_pg_benchmark"
 required-features = ["pg-integration"]
+
+[[example]]
+name = "p1_evidence_bench"
+required-features = ["pg-integration"]

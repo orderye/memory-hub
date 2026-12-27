@@ -200,7 +200,14 @@ pub(super) async fn handle_sse_message(
         return StatusCode::ACCEPTED.into_response();
     }
 
-    let resp = handle_jsonrpc_ext(&st.shared, auth.as_ref(), Some(&headers), req).await;
+    let resp = super::dispatch::handle_jsonrpc_ext_with_channel(
+        &st.shared,
+        auth.as_ref(),
+        Some(&headers),
+        req,
+        super::dispatch::CHANNEL_SSE,
+    )
+    .await;
     let payload = serde_json::to_string(&resp).unwrap_or_default();
 
     // 投递失败 = SSE 流已断开：移除僵尸会话并告知调用方

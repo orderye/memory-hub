@@ -181,3 +181,60 @@
 - **修复**：改为单个 psql 进程从 stdin 读取 ON_ERROR_STOP 脚本，DDL 由服务端 format(%I/%L) 生成并经 \gexec 执行，\connect 用 psql 变量切换库；sidecar 池预算增加角色默认值并尊重显式环境覆盖。
 - **防回归**：TestBootstrapSecretStdinAndQuoteRealPG（含单引号密码真实 TCP 登录、argv 无密码）与 pool_budget_test.go。
 - **兼容性**：角色权限（含 CREATEROLE）、数据库 owner 与 uuid-ossp/vector 扩展保持原语义。
+
+
+## BUG-015 写前置授权把跨账户 agent 兜底写死为 bootstrap 且只读令牌先产生副作用
+
+- **状态**：已修（ADR-022 / P1-N1，2026-12-27）
+- **影响谁**：直接调用服务层的非 bootstrap 账户与只读令牌，以及并发首写同名新命名空间的多 Agent。
+- **复现**（修复前）：
+  1. `DefaultMemoryService.put` 先 `access.ensure_namespace` 再 `require_write`；只带 `Scope::Read`
+     的令牌首次写入新命名空间时，命名空间与 owner 授权已落库后才报 `InsufficientScope`。
+  2. `PostgresHubStore::ensure_namespace` 每次先 `INSERT agents ... owner_account_id =
+     BOOTSTRAP_ACCOUNT_ID ON CONFLICT DO NOTHING`，非 bootstrap 账户传入的未知 agent 归属被写死为
+     引导账户；随后先 SELECT 后 INSERT `namespaces` 无事务，两个不同 Agent 并发首写同名新命名空间
+     可撞主键报数据库错误。
+- **根因**：写前置与首次注册顺序颠倒且各服务各自组合；PG 存储层把 `GrantStore::ensure_namespace`
+  缺少 `account_id` 参数缺陷用固定引导账户兜底，未在事务内处理并发首写。
+- **修复**：统一入口 `access::ensure_namespace_write` 先查 `Scope::Write` 与分隔符，再走单次只读
+  `can_write` 快路径；慢路径 `GrantStore::ensure_write_access` 显式接收 `auth.account_id`，PG 单事务
+  校验已存在 `agents.owner_account_id` 必须等于该账户（不同账户同名 agent_id Fail-Closed），单 CTE
+  原子创建新命名空间与 owner 授权；`ensure_namespace` 本身也改为 `ON CONFLICT DO NOTHING` + 回读真实行。通配 `*` ACL 本地桥因 `can_write` 短路，快路径改为单次 `get_namespace` 确认命名空间行已存在，避免新命名空间写 `memories` 撞外键。通配 `*` ACL 本地桥因 `can_write` 短路，快路径改为单次 `get_namespace` 确认命名空间行已存在，避免新命名空间写 `memories` 撞外键。
+- **防回归**：`pg_n1_readonly_zero_side_effect_and_immediate_revoke`、
+  `pg_n1_non_bootstrap_account_owner_and_cross_account_agent_fail_closed`、
+  `pg_n1_concurrent_first_write_two_agents_one_owner_no_sql_conflict` 及 mem-core 写前置单测。
+- **兼容性**：权限错误码仍为 `InsufficientScope`；命名空间键格式与工具契约不变。
+
+## BUG-016 证据清理名义 6h 间隔被 24h 租约截成约 24h 一次且逐命名空间 DELETE
+
+- **状态**：已修（ADR-022 / P1-N2，2026-12-27）
+- **影响谁**：开启共享租约的多副本周期调度（含 `HUB_EMBEDDED_WORKER=1` 与常驻 backup-worker）；
+  证据保留 TTL 清理实际执行频率。
+- **复现**（修复前）：`expiry_sweep_interval_h=6` 使调度循环每 6h 唤醒证据清理，但
+  `EvidenceRetentionJob` 挂的是 `job_lease_h`（默认 24h）窗口租约且租约键为 `job:evidence-purge`；
+  第一次成功后接下来三次 6h 唤醒均 `try_acquire` 返回 false，被当作 `Ok(0)` 推进 `last_evidence` 游标，
+  实际约 24h 才清理一次。同时 `IntegrationScanJob.expire_stale` 完全未使用租约，多副本同时执行
+  `archive_expired`。清理证据时按 N 个命名空间循环发 N 次单条 DELETE。
+- **根因**：把不同周期的清扫任务塞进同一个固定窗口租约，且调度循环把“租约被占返回的 0”与
+  “本轮清理了 0 行”混为一谈，租约跳过也推进游标。
+- **修复**：过期清扫与证据清理的周期租约收口到 `EmbeddedJobs`，租约窗口取 `expiry_interval`；
+  跳过时不推进游标并进入 `min(15min, window/2)` 冷却。`EvidenceRetentionJob` 新增
+  `run_once_report`（含 `skipped_leased`）与无租约纯清理 `run_purge`；证据删除走
+  `purge_expired_evidence_batch`（PG `namespace = any($1)` 每批 100 个命名空间）。
+- **防回归**：`n2_sweep_leases_use_expiry_interval_not_job_lease_window`、
+  `n2_periodic_due_keeps_due_state_through_cooldown`、
+  `n2_once_cycle_does_not_consume_periodic_expiry_or_evidence_leases`、
+  `run_once_report_distinguishes_lease_skip_from_zero_rows`、
+  `pg_n2_evidence_batch_purge_chunks_100_and_keeps_scope_and_null_expiry`。
+- **兼容性**：清理 TTL 语义（`expires_at IS NOT NULL AND expires_at <= now`）不变；实际执行频率
+  恢复为配置声明的 `expiry_sweep_interval_h`（默认 6h），比原先约 24h 更贴合隐私 TTL 承诺。
+
+## BUG-017 Sidecar 子进程在首次健康检查通过前退出时不重启（卡满 45s 后 Stop）
+
+- **状态**：已修（ADR-022 / P1-N4 测试发现，2026-12-27）
+- **影响谁**：所有由 `Sidecar` 托管的子进程（HTTP MCP、Auth，以及 dualMcp 统一 MCP），尤其是启动后立即崩溃或重启后极快被终止的场景。
+- **复现**（修复前）：子进程启动后在 Sidecar `waitHealthy` 首次 `probe()` 成功前被 `SIGKILL`（如统一 MCP stdio 管道几秒内完成握手引导，外部监督者随即杀死进程）。`waitHealthy` 循环只检查 `ctx.Err()` 和 HTTP 探测，从不检查进程退出 `done`；进程已死但 `/healthz` 无人应答，`waitHealthy` 一直空转到 45s `startTimeout`，随后调用 `s.fail` → `s.Stop()`，既不进入 `exited` 重启分支，又在旧代失败时无条件 `Stop()` 可能误停新一代进程。
+- **根因**：进程生命周期信号（`done`）与健康检查等待未合并为单一多路选择；`fail` 未核对 `s.cmd == cmd` 便停止进程。
+- **修复**：`waitHealthy` 在探测前与 200ms 等待间隔均 `select` 监听 `done` 与 `ctx.Done()`；`supervise` 捕获到 `done` 已关闭时改调 `s.exited(cmd, err)` 走正常重启预算逻辑；`fail` 仅在 `s.cmd == cmd` 时停止当前进程。
+- **防回归**：`sidecar.TestSidecarProcessExitBeforeHealthyRestartsImmediately`（无外部二进制依赖，3 秒内连续重启 ≥2 次并验证 Stop 干净）；`TestHubDualWithRealMcpBinaryAndPG`（真实 release `mcp-server` dual 连续 2 轮 SIGKILL 均重绑并写 PG）。
+- **兼容性**：正常启动首次探测即通过的 Sidecar 行为不变（探测间隔从固定 sleep 400ms 改为可提前被事件唤醒的 200ms 定时器，健康判定条件不变）。

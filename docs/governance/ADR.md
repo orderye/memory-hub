@@ -454,3 +454,52 @@
   desktop 的 pool_budget_test.go 与 TestBootstrapSecretStdinAndQuoteRealPG，以及 tool_schema_contract。
 - **基准**：使用隔离 PG + pg_stat_statements 与前后二进制交替 A/B 对比，实测数据记录在
   PROCESS_WORKFLOW_OPTIMIZATION_PLAN.md 的 P0 实施结果章节。
+
+
+## ADR-022 P1 结构收敛：统一写前置权限、清扫租约节奏一致化与桌面双通道灰度
+
+- **日期**：2026-12-27
+- **批次**：进程与工作流 P1 收敛（N1–N4）
+- **背景**：P0（ADR-021）消除纯重复 SQL 后，剩余四类结构性开销：已授权命名空间每次写入仍先
+  `INSERT agents` 再查命名空间并查 `can_write`（3 次 SQL 含 1 次写），且 `ensure_namespace` 把
+  非 bootstrap 账户的 agent 兜底归属写死为 `BOOTSTRAP_ACCOUNT_ID`、先 SELECT 后 INSERT 无事务、
+  缺 `Scope::Write` 的调用也会先产生命名空间副作用；过期清扫忽略租约而证据清理挂 24h 租约却按
+  6h 唤醒（实际约 24h 才执行一次），证据清理逐命名空间发 DELETE；桌面 Lite 同时运行 HTTP 与
+  stdio 两个完整 `mcp-server` 进程，各占一套服务图、连接池与内存。
+- **决策**：
+  1. N1：写前置收口到 `mem_core::access::ensure_namespace_write`，`DefaultMemoryService.put` 与
+     `WorkingMemoryService` 共用。先校验 `Scope::Write` 与内部键分隔符；`GrantChecker` 先走
+     单次只读快路径（非通配查 `can_write` 的 `SELECT EXISTS`；通配本地桥因不查授权表，改查一次
+     `get_namespace` 确认命名空间行已存在，避免首次写撞 `memories` 外键），命中即返回；未命中才走
+     `GrantStore::ensure_write_access` 慢路径。PG 慢路径在单事务中显式以 `auth.account_id` 建
+     `agents`（外键归属真实账户），回读校验 `owner_account_id == account_id` 不一致即回滚并
+     Fail-Closed（返回 `InsufficientScope`），再用单 CTE 原子建 `namespaces` 与 owner 授权，且
+     只在新建命名空间时授权（撤权立即生效，不做 allow 缓存）。
+  2. N2：过期清扫（`job:expiry-sweep`）与证据清理（`job:evidence-purge`）的周期租约由
+     `EmbeddedJobs` 持有，租约窗口与 `expiry_sweep_interval_h` 一致；租约跳过时不推进游标并进入
+     `min(15min, window/2)` 冷却；`run_once_cycle`（`--once`）只调纯工作方法不占这两项周期租约。
+     证据批删走 `EvidenceStore::purge_expired_evidence_batch`，PG 按每批 100 个命名空间
+     `namespace = any($1)` 删除，保留 `expires_at IS NULL` 与传入集合边界。
+  3. N3：`HUB_SERVE_MODE` 增加 `dual`，日志走 stderr（`init_tracing_with_stdio(true)`），stdout 只
+     写 JSON-RPC 帧。同一 `Arc<McpTransportState>` 并发驱动 HTTP 与 `run_stdio`；stdin EOF 或 stdio
+     本地错误只记 WARN 并继续 HTTP；HTTP 服务退出则进程退出交由监督器重启。会话键唯一构造函数
+     改为 `session_key_for_with_channel`，格式 `{account_id}:{channel}:{agent_id}:{suffix}`，
+     首段仍为 `account_id`（兼容 `temp_tools` 的 `split(':').next()`），suffix 超 128 字节或含控制
+     字符时取 SHA-256 定长摘要。`http`/`stdio`/`sse`/`internal` 各通道显式传 channel。
+  4. N4：桌面 `config.Config` 增加内部开关 `dualMcp`（默认 `false`；`SaveConfig` 保留该内部值）。
+     开启且 `lite` 档位时，桌面只启动一个 `mcp-server` 子进程（`HUB_SERVE_MODE=dual`、
+     `HUB_STDIO_LOCAL_AGENT=desktop`、池默认上限 8），由 `Sidecar` 开启 stdio 管道并以
+     `PipeEvent`（含单调递增 `Generation` 与进程退出 `Done`）通知 Hub。`mcpclient.NewPipeSession`
+     只做帧会话，Close 仅关自身 stdin 并唤醒在途调用，绝不 `cmd.Wait()` 或发信号；Sidecar 仍是
+     唯一进程所有者（含唯一 `cmd.Wait()`、退避可中止 `Stop()`、连续重启计数在稳定健康后清零而
+     `Status().Restarts` 保持累计展示值；`waitHealthy` 同时监听进程退出 `done`，未就绪即退出直接走 `exited` 重启而非卡满 45s `startTimeout`，`fail` 仅停当前代数进程）。Hub 收到新代数管道后重新 `Initialize` + `eva_bootstrap`
+     并原子替换 `h.local` 与 `bootstrapStop`，仅当 `h.local` 仍为该实例时才更新引导状态或清空。握手未成功且子进程仍在运行时在本代管道上退避重试（迟到响应按请求 id 跳过），绝不关闭共享 stdin 导致本代 stdio 永久 EOF。
+- **边界**：54 个静态 MCP 工具名/参数/scope 与黄金快照零 diff；零新迁移（迁移仍 28）；备份格式仍 v7；
+  OAuth scope、离线 JWT 验签、命名空间 ACL、撤权即时性、Eva 引导门（且跨通道隔离）、证据先脱敏落库、
+  `replace` 控制台人工确认全部不变。未启用 `dualMcp` 的桌面与 `http`/`stdio` 单通道进程行为不变。
+- **兼容/回滚**：`dualMcp=false` 后 `Hub.Restart()` 即回到原有 HTTP MCP + 独立 stdio MCP 两个子进程，
+  无需数据库迁移或清理。N1/N2 均为代码层入口收敛，回滚对应代码即可，无持久化格式变更。
+- **机器把关**：`store/tests/p1_pg_regressions.rs`（4 项隔离 PG 测试）、
+  `memory_service` 写前置零副作用/即时撤权测试、`worker` N2 单测与证据报告单测、
+  `mcp` 跨通道会话键与引导隔离测试、`mcp-server/tests/dual_serve.rs`、`mcpclient/session_pipe_test.go`、
+  `sidecar/sidecar_pipe_test.go`、`desktop/hub_dual_test.go`，以及 `tool_schema_contract`。

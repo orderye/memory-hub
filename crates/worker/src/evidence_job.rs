@@ -47,25 +47,45 @@ impl EvidenceRetentionJob {
         self
     }
 
-    /// 清理已过保留期限的证据，返回删除条数
+    /// 清理已过保留期限的证据，返回删除条数。
+    /// 未挂租约（或嵌入调度层统一持有周期租约）时直接执行纯清理。
     pub async fn run_once(&self, now: DateTime<Utc>) -> Result<usize> {
+        self.run_once_report(now).await.map(|r| r.purged)
+    }
+
+    /// 同 `run_once`，但显式区分“租约被占跳过”与“清理了 0 行”。
+    pub async fn run_once_report(&self, now: DateTime<Utc>) -> Result<EvidenceRetentionReport> {
         if let Some(lease) = &self.lease {
             if !lease
                 .try_acquire(&JobLease::global_key("evidence-purge"))
                 .await?
             {
                 warn!(worker = %self.worker_agent, "证据清理租约被其它副本占用，本轮跳过");
-                return Ok(0);
+                return Ok(EvidenceRetentionReport {
+                    purged: 0,
+                    skipped_leased: true,
+                });
             }
         }
-        let namespaces = mem_core::GrantStore::list_namespace_infos(self.store.as_ref()).await?;
-        let mut purged = 0usize;
-        for info in namespaces {
-            purged += self
-                .store
-                .purge_expired_evidence(&info.namespace, now)
-                .await?;
-        }
+        let purged = self.run_purge(now).await?;
+        Ok(EvidenceRetentionReport {
+            purged,
+            skipped_leased: false,
+        })
+    }
+
+    /// 纯证据清理（不获取租约），供持有周期租约的调度层调用。
+    pub async fn run_purge(&self, now: DateTime<Utc>) -> Result<usize> {
+        let namespaces: Vec<String> =
+            mem_core::GrantStore::list_namespace_infos(self.store.as_ref())
+                .await?
+                .into_iter()
+                .map(|info| info.namespace)
+                .collect();
+        let purged = self
+            .store
+            .purge_expired_evidence_batch(&namespaces, now)
+            .await?;
         if purged > 0 {
             info!(
                 worker = %self.worker_agent,
@@ -85,6 +105,13 @@ impl EvidenceRetentionJob {
         }
         Ok(purged)
     }
+}
+
+/// 证据清理报告：区分实际清理条数与租约跳过
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EvidenceRetentionReport {
+    pub purged: usize,
+    pub skipped_leased: bool,
 }
 
 #[cfg(test)]
@@ -142,6 +169,31 @@ mod tests {
 
         let left = store.all_evidence_in_namespace("ns").await.unwrap();
         assert_eq!(left.len(), 2, "未到期与永久保留的证据不应被删除");
+    }
+}
+
+#[cfg(test)]
+mod n2_report_tests {
+    use super::*;
+    use common::RateLimitStore;
+    use store::InMemoryHubStore;
+
+    #[tokio::test]
+    async fn run_once_report_distinguishes_lease_skip_from_zero_rows() {
+        let store = Arc::new(InMemoryHubStore::new());
+        let rate: Arc<dyn RateLimitStore> = Arc::new(common::InMemoryRateLimitStore::new());
+        let lease_a = crate::JobLease::from_hours(rate.clone(), 24).unwrap();
+        let lease_b = crate::JobLease::from_hours(rate.clone(), 24).unwrap();
+
+        let job_a = EvidenceRetentionJob::new(store.clone(), "a").with_lease(lease_a);
+        let job_b = EvidenceRetentionJob::new(store.clone(), "b").with_lease(lease_b);
+
+        let r1 = job_a.run_once_report(Utc::now()).await.unwrap();
+        assert!(!r1.skipped_leased && r1.purged == 0);
+        let r2 = job_b.run_once_report(Utc::now()).await.unwrap();
+        assert!(r2.skipped_leased, "租约被占时必须显式 skipped_leased=true");
+        // 无租约的 run_purge 不受占用影响
+        assert_eq!(job_b.run_purge(Utc::now()).await.unwrap(), 0);
     }
 }
 

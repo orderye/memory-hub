@@ -152,6 +152,26 @@ impl EvidenceStore for PostgresHubStore {
 
         Ok(res.rows_affected() as usize)
     }
+
+    async fn purge_expired_evidence_batch(
+        &self,
+        namespaces: &[String],
+        now: DateTime<Utc>,
+    ) -> Result<usize> {
+        let mut total = 0usize;
+        for chunk in namespaces.chunks(100) {
+            let res = sqlx::query(
+                "delete from memory_evidence where namespace = any($1::text[]) and expires_at is not null and expires_at <= $2",
+            )
+            .bind(chunk)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .pg()?;
+            total += res.rows_affected() as usize;
+        }
+        Ok(total)
+    }
 }
 
 #[async_trait]

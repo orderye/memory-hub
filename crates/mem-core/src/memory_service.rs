@@ -397,9 +397,9 @@ impl MemoryService for DefaultMemoryService {
         // BL-06/RD-06：原始写入同样要过凭证闸门（此前只有认知候选/经验/代码 diff 三条路径有）
         self.check_write_gate(&req.content, "memory_put.content")?;
         self.check_write_gate(&req.metadata.to_string(), "memory_put.metadata")?;
-        // 先注册命名空间（首次写入方成为 owner 并获得授权），再做写权限校验
-        self.access.ensure_namespace(auth, &req.namespace).await?;
-        self.require_write(auth, &req.namespace).await?;
+        // 写前置统一入口：先 Scope::Write + can_write 快路径，仅首次写入走原子慢路径
+        crate::access::ensure_namespace_write(Some(self.access.as_ref()), auth, &req.namespace)
+            .await?;
         let store = self.scoped(auth);
 
         let now = self.clock.now();
@@ -1623,5 +1623,75 @@ mod tests {
         // 编译期检查：测试库满足聚合 trait，防止 trait 扩充时测试库悄悄掉队
         fn assert_hub_store<T: MemoryHubStore>() {}
         assert_hub_store::<TestHubStore>();
+    }
+
+    #[tokio::test]
+    async fn write_prelude_readonly_token_creates_no_namespace_or_grant() {
+        let (svc, _mem, grants) = service().await;
+        let ro = auth("ro-agent", vec![Scope::Read]);
+        let err = svc
+            .put(&ro, put_req("ns-readonly-prelude", "should not persist"))
+            .await
+            .expect_err("只读令牌必须拒绝");
+        assert!(matches!(err, HubError::InsufficientScope));
+        assert!(
+            grants.list_namespace_infos().await.unwrap().is_empty(),
+            "缺少 Write scope 时不得产生命名空间副作用"
+        );
+        assert!(grants
+            .grants_for(&"ro-agent".to_string())
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_prelude_revocation_applies_on_next_put_without_cache() {
+        let (svc, _mem, grants) = service().await;
+        let a = auth("writer-agent", vec![Scope::Read, Scope::Write]);
+        svc.put(&a, put_req("ns-revoke", "first write creates owner grant"))
+            .await
+            .unwrap();
+        let scoped = scoped_ns("ns-revoke");
+        // 撤销授权行（owner 身份仍在 namespaces 表）
+        grants.revoke(&scoped, &a.agent_id).await.unwrap();
+        let err = svc
+            .put(&a, put_req("ns-revoke", "after revoke"))
+            .await
+            .expect_err("撤销写授权后下一次写必须立即拒绝");
+        assert!(matches!(err, HubError::InsufficientScope));
+
+        // 显式 can_write=false 行同样立即生效
+        grants
+            .grant(&crate::domain::NamespaceGrantRecord {
+                namespace: scoped.clone(),
+                agent_id: a.agent_id.clone(),
+                can_read: true,
+                can_write: false,
+                granted_by: a.agent_id.clone(),
+                created_at: chrono::Utc::now(),
+            })
+            .await
+            .unwrap();
+        assert!(svc
+            .put(&a, put_req("ns-revoke", "after deny grant"))
+            .await
+            .is_err());
+
+        // 恢复授权后立即恢复（不依赖缓存刷新）
+        grants
+            .grant(&crate::domain::NamespaceGrantRecord {
+                namespace: scoped,
+                agent_id: a.agent_id.clone(),
+                can_read: true,
+                can_write: true,
+                granted_by: a.agent_id.clone(),
+                created_at: chrono::Utc::now(),
+            })
+            .await
+            .unwrap();
+        svc.put(&a, put_req("ns-revoke", "after re-grant"))
+            .await
+            .unwrap();
     }
 }

@@ -86,6 +86,10 @@ type Hub struct {
 	// message is the last thing that went wrong while starting.
 	message string
 	tools   int
+	// dualStop stops the sidecar-pipe session binder when dualMcp is active.
+	dualStop chan struct{}
+	// saveConfigFn overrides config.Save in tests (nil = config.Save).
+	saveConfigFn func(config.Config) error
 }
 
 // bootstrapState is what the app knows about the session's Eva bootstrap.
@@ -100,6 +104,13 @@ type bootstrapState struct {
 // renews on: every third of it, which leaves room for a slow call and for
 // clock drift between the two processes.
 const bootstrapRenewMargin = 3
+
+// dualHandshakeTimeout / dualHandshakeRetryBackoff 控制 dual 模式下 stdio 握手的
+// 单次尝试超时与重试间隔（包级变量便于单测覆盖慢启动重试，生产默认 30s / 1s）。
+var (
+	dualHandshakeTimeout      = 30 * time.Second
+	dualHandshakeRetryBackoff = time.Second
+)
 
 // bootstrapTTL is the server's bootstrap TTL as the app asks for it. The
 // app sets it on the sidecar itself, so that the value it renews against
@@ -192,7 +203,19 @@ func (h *Hub) SaveConfig(cfg config.Config) error {
 	if cfg.Profile != "lite" && cfg.Profile != "production" {
 		return fmt.Errorf("部署档位 %q 只能是 lite 或 production", cfg.Profile)
 	}
-	if err := config.Save(cfg); err != nil {
+	// dualMcp 是内部灰度开关：前端表单可能不带该字段（反序列化默认 false），
+	// 必须在落盘前用当前内部值覆盖，避免磁盘 hub.json 被静默改回 false。
+	h.mu.Lock()
+	cfg.DualMCP = h.cfg.DualMCP
+	saveFn := h.saveConfigFn
+	h.mu.Unlock()
+	var err error
+	if saveFn != nil {
+		err = saveFn(cfg)
+	} else {
+		err = config.Save(cfg)
+	}
+	if err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -309,7 +332,13 @@ func (h *Hub) Start() error {
 
 	base := baseURL(cfg.MCPBind)
 	dsn := manager.DSN(password)
-	server := sidecar.New(bin, sidecarEnv(cfg, dsn, tokenSecret, embedKey), base+"/healthz")
+	dual := cfg.DualMCP && cfg.Profile == "lite"
+	var server *sidecar.Sidecar
+	if dual {
+		server = sidecar.New(bin, dualSidecarEnv(cfg, dsn, tokenSecret, embedKey), base+"/healthz").WithStdioPipes()
+	} else {
+		server = sidecar.New(bin, sidecarEnv(cfg, dsn, tokenSecret, embedKey), base+"/healthz")
+	}
 	go forwardLogs("mcp-server", server)
 
 	authBase := baseURL(cfg.AuthBind)
@@ -344,28 +373,42 @@ func (h *Hub) Start() error {
 	}
 	log.Printf("启动：授权服务就绪（%s）", authBase)
 
-	session, sessionErr := h.startSession(bin, cfg, dsn, tokenSecret, embedKey)
-	h.mu.Lock()
-	h.local, h.localErr = session, ""
-	if sessionErr != nil {
-		h.localErr = sessionErr.Error()
-	}
-	h.boot = bootstrapState{}
-	stop := make(chan struct{})
-	if session != nil {
-		h.bootstrapStop = stop
-	}
-	h.mu.Unlock()
-	if sessionErr != nil {
-		log.Printf("启动：本地会话不可用：%v", sessionErr)
-	}
-	if session != nil {
-		// The gate refuses writes until the session has bootstrapped, so
-		// bootstrap now rather than let the first write fail.
-		if err := h.bootstrap(); err != nil {
-			log.Printf("启动：%v", err)
+	if dual {
+		// dualMcp：stdio 会话绑定到同一个受 Sidecar 监督的子进程管道上。
+		// 不另起第二个 mcp-server 进程；子进程重启后由 runDualPipeBridge 重绑。
+		dualStop := make(chan struct{})
+		h.mu.Lock()
+		h.local = nil
+		h.localErr = "统一 MCP stdio 通道连接中"
+		h.boot = bootstrapState{}
+		h.bootstrapStop = nil
+		h.dualStop = dualStop
+		h.mu.Unlock()
+		go h.runDualPipeBridge(server, dualStop)
+	} else {
+		session, sessionErr := h.startSession(bin, cfg, dsn, tokenSecret, embedKey)
+		h.mu.Lock()
+		h.local, h.localErr = session, ""
+		if sessionErr != nil {
+			h.localErr = sessionErr.Error()
 		}
-		go h.renewBootstrap(stop)
+		h.boot = bootstrapState{}
+		stop := make(chan struct{})
+		if session != nil {
+			h.bootstrapStop = stop
+		}
+		h.mu.Unlock()
+		if sessionErr != nil {
+			log.Printf("启动：本地会话不可用：%v", sessionErr)
+		}
+		if session != nil {
+			// The gate refuses writes until the session has bootstrapped, so
+			// bootstrap now rather than let the first write fail.
+			if err := h.bootstrap(); err != nil {
+				log.Printf("启动：%v", err)
+			}
+			go h.renewBootstrap(stop)
+		}
 	}
 
 	go h.countTools(server)
@@ -394,6 +437,131 @@ func (h *Hub) startSession(bin string, cfg config.Config, dsn, tokenSecret, embe
 		return nil, err
 	}
 	return session, nil
+}
+
+// runDualPipeBridge binds h.local to each new generation of the supervised
+// mcp-server's stdio pipes. Sidecar owns the process (cmd.Wait and restart);
+// this loop only owns frame sessions over its pipes.
+func (h *Hub) runDualPipeBridge(server *sidecar.Sidecar, stop <-chan struct{}) {
+	events := server.PipeEvents()
+	for {
+		select {
+		case <-stop:
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			h.attachPipeSession(server, ev, stop)
+		}
+	}
+}
+
+func (h *Hub) attachPipeSession(server *sidecar.Sidecar, ev sidecar.PipeEvent, stop <-chan struct{}) {
+	select {
+	case <-stop:
+		return
+	default:
+	}
+	select {
+	case <-ev.Done:
+		// 进程在会话绑定前已退出，丢弃本代等待下一代。
+		return
+	default:
+	}
+
+	session := mcpclient.NewPipeSession(ev.Stdin, ev.Stdout)
+	// 握手超时/失败时绝不关闭共享子进程的 stdin（否则子进程后续就绪后 stdio 立即 EOF，
+	// 而 Sidecar 因进程健康不会重启，本代本地会话将永久失联）。在本代管道上退避重试，
+	// 迟到响应由 Session.call 按请求 id 跳过；进程退出（ev.Done）或 Stop 时立即退出。
+	for attempt := 0; ; attempt++ {
+		select {
+		case <-stop:
+			session.Close()
+			return
+		case <-ev.Done:
+			session.Close()
+			return
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), dualHandshakeTimeout)
+		err := session.Initialize(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		log.Printf("统一 MCP stdio 握手重试（gen=%d attempt=%d）：%v", ev.Generation, attempt+1, err)
+		h.mu.Lock()
+		if h.mcp == server {
+			h.localErr = err.Error()
+		}
+		h.mu.Unlock()
+		timer := time.NewTimer(dualHandshakeRetryBackoff)
+		select {
+		case <-stop:
+			timer.Stop()
+			session.Close()
+			return
+		case <-ev.Done:
+			timer.Stop()
+			session.Close()
+			return
+		case <-timer.C:
+		}
+	}
+
+	var old *mcpclient.Session
+	var oldStop chan struct{}
+	sessionStop := make(chan struct{})
+	h.mu.Lock()
+	select {
+	case <-stop:
+		h.mu.Unlock()
+		session.Close()
+		return
+	default:
+	}
+	if h.mcp != server {
+		h.mu.Unlock()
+		session.Close()
+		return
+	}
+	old, oldStop = h.local, h.bootstrapStop
+	h.local = session
+	h.localErr = ""
+	h.boot = bootstrapState{}
+	h.bootstrapStop = sessionStop
+	h.mu.Unlock()
+
+	if oldStop != nil {
+		close(oldStop)
+	}
+	if old != nil {
+		old.Close()
+	}
+	log.Printf("本地 stdio 会话已绑定统一 MCP（pid=%d gen=%d）", ev.PID, ev.Generation)
+
+	go func() {
+		select {
+		case <-ev.Done:
+			session.Close()
+			h.mu.Lock()
+			if h.local == session {
+				log.Printf("本地 MCP 子进程已退出，清理会话句柄（pid=%d gen=%d）", ev.PID, ev.Generation)
+				h.local = nil
+				h.localErr = "本地 MCP 子进程已退出，等待自动重连"
+				h.boot = bootstrapState{}
+			}
+			h.mu.Unlock()
+			h.publish()
+		case <-sessionStop:
+		}
+	}()
+
+	if err := h.bootstrap(); err != nil {
+		log.Printf("统一 MCP stdio 会话引导未完成：%v", err)
+	}
+	go h.renewBootstrap(sessionStop)
 }
 
 // bootstrap runs eva_bootstrap on the app's own session and records what
@@ -746,18 +914,22 @@ func (h *Hub) Stop() error {
 	server, manager, session := h.mcp, h.pg, h.local
 	authServer := h.auth
 	stop := h.bootstrapStop
+	dualStop := h.dualStop
 	h.mcp = nil
 	h.auth = nil
 	h.local = nil
 	h.localErr = ""
 	h.boot = bootstrapState{}
 	h.bootstrapStop = nil
+	h.dualStop = nil
 	h.tools = 0
-	h.mu.Unlock()
-
+	if dualStop != nil {
+		close(dualStop)
+	}
 	if stop != nil {
 		close(stop)
 	}
+	h.mu.Unlock()
 	if session != nil {
 		session.Close()
 	}
@@ -1049,6 +1221,19 @@ func authEnv(cfg config.Config, dsn, tokenSecret, consolePassword string) []stri
 		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
 		"HUB_BOOTSTRAP_PASSWORD", consolePassword,
 	), "4")
+}
+
+// dualSidecarEnv is the environment of the unified dual-mode mcp-server:
+// HTTP for external agents plus the stdio bridge for the lite desktop session
+// on one supervised child process. Stdout is reserved for JSON-RPC frames;
+// HUB_SERVE_MODE=dual routes logs to stderr.
+func dualSidecarEnv(cfg config.Config, dsn, tokenSecret, embedKey string) []string {
+	return withPoolBudget(withEnv(hubEnv(cfg, dsn, tokenSecret, embedKey),
+		"HUB_SERVE_MODE", "dual",
+		"HUB_STDIO_LOCAL_AGENT", "desktop",
+		"AUTH_ISSUER", baseURL(cfg.AuthBind),
+		"HUB_RESOURCE_URI", baseURL(cfg.MCPBind)+"/mcp",
+	), "8")
 }
 
 // sessionEnv is the environment of the app's own session with the

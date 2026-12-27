@@ -25,7 +25,7 @@ pub use cognitive_job::{ChatCognitiveJob, ChatCognitiveJobReport};
 pub use dream_job::{DreamJob, DreamJobReport};
 pub use embedded::{spawn_embedded, EmbeddedJobs};
 pub use eva_job::{EvaMaintenanceJob, EvaMaintenanceReport};
-pub use evidence_job::EvidenceRetentionJob;
+pub use evidence_job::{EvidenceRetentionJob, EvidenceRetentionReport};
 pub use experience_job::{ExperienceDistillJob, ExperienceDistillReport};
 pub use integration_job::{IntegrationScanJob, IntegrationScanReport};
 pub use lease::JobLease;

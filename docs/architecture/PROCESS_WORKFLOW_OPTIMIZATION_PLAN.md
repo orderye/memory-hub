@@ -1,6 +1,6 @@
 # Memory Hub 进程与工作流减负优化方案
 
-> **状态：P0 已实施 / P1 仍为方案 (Proposal)** —— O1–O6 已在工作区实施并通过测试（改动未提交）；P1（N1–N4）未实施。基于源码基线 `7938187862cb`（2026-12-26）。
+> **状态：P0 已提交（`3656107`）/ P1 已实施（未提交，`dualMcp` 桌面默认 false）** —— O1–O6 已作为独立提交落库并通过前后 A/B 实测；P1 N1–N4 已在工作区实施并通过测试门禁与前后 A/B 实测（见第 12 节）。原始源码基线 `7938187862cb`（2026-12-26）。
 > 配套可视化：[`process-topology-and-workflows.html`](./process-topology-and-workflows.html)「优化方案」页签（交互开关与本文模型一致）。
 
 ## 1. 结论与推荐路径
@@ -385,3 +385,83 @@ cd desktop && go test ./... && go vet ./...
 - **结论与边界**：8/4/4 在本负载下无获取连接超时或性能劣化，允许作为桌面子进程内部默认值并保留显式环境覆盖。该验证覆盖约 2.5 倍于池上限的瞬时客户端并发，属于集成压测验收而非极限容量标定；超大本地写入队列出现时可继续用环境变量调大。
 
 **口径说明**：遵循本机 AGENTS 规则（检出路径含空格），未在工作区追加 `--all-features`（避免 `tikv-jemalloc-sys`）；改为运行标准工作区测试/Clippy 加显式 `store` 的 `pg-integration` 测试与 Clippy。数据库迁移数仍为 **28**、备份格式仍为 **v7**、MCP 工具契约与 scope 快照未改。
+
+
+## 12. P1 实施结果与前后基准实测（2026-12-27）
+
+### 12.1 基线、环境与对比方法
+
+- **对比基线**：P0 提交 `3656107ccf2db0229c6e293080b5dce175784ac7`。基线二进制（release `mcp-server`、链接 P0 库的 debug `p0_pg_benchmark` example）在修改 P1 代码前固化；P1 二进制用最终代码重新编译，两端基准代码一致。
+- **数据库**：Homebrew PostgreSQL **15.20** + `pgvector` + `pg_stat_statements`，**独立临时实例**（独立 `/tmp` 数据目录与 Unix socket 目录、动态端口、`fsync=on`、`shared_preload_libraries=pg_stat_statements`），全程未读写或停止本机 5432 上的既有实例；基准结束后临时实例已停止并清理。
+- **交错 A/B**：N1 store 与 N3/N4 进程基准均做 **5 轮交错 A/B**（偶数轮先 P0 后 P1、奇数轮先 P1 后 P0），报告中位数；N1 每次运行使用全新数据库，N3/N4 在已预迁移库上测重复启动（隔离 P0 迁移/初始化改动，只测 N3/N4）。
+- **口径说明**：
+  - SQL 次数由 `pg_stat_statements` 实测统计（含每窗口极少量池初始化查询，故出现 5.015 之类非整数均值）。
+  - 物理内存使用 macOS `proc_pid_rusage(..., RUSAGE_INFO_V4)` 的 `ri_phys_footprint`，已与系统 `vmmap --summary` 的 `Physical footprint` 逐项核对一致（未用累加 RSS 代替）；RSS 合计仅作参考。
+  - `ready_ms` 为从拉起首个进程到 HTTP `/healthz` 200 且 stdio `initialize` + `eva_bootstrap` 完成的时间（统一 `perf_counter` 单调时钟）。
+  - N1 写前置实测中额外确认的一个边界：桌面 stdio 本地桥持有 `*` 通配 ACL，`can_write` 因通配直接返回 true；为避免全新命名空间未在 `namespaces` 建行导致 `memories` 外键失败，通配分支快路径改为查一次 `get_namespace`（仍为 1 次只读 SQL），非通配走 `can_write`（`SELECT EXISTS`，PG 外键保证命名空间行存在）。
+
+### 12.2 门禁结果
+
+- `cargo fmt --all -- --check`：通过。
+- `cargo clippy --workspace --all-targets -- -D warnings`：通过。
+- `cargo clippy -p store --features pg-integration --all-targets -- -D warnings`：通过。
+- `cargo test --workspace`：**705 通过、0 失败**（含新增 `mcp-server/tests/dual_serve.rs` 双通道真实子进程 E2E、N1 通配/非通配快路径单测、N2 租约与报告单测）。
+- `cargo test -p mcp --test tool_schema_contract`：4/4 通过，54 个静态工具黄金快照零 diff。
+- `cargo test -p common --test env_example_contract`：通过。
+- `cargo test -p retrieval --test eval_bench`、`cargo test -p consolidation --test consolidation_eval`：全部通过。
+- 隔离临时 PG 全新库按 CI 原命令串行执行（`DATABASE_URL=... cargo test -p store --features pg-integration -- --ignored --nocapture --test-threads=1`）：**26 通过、0 失败**（18 原有用例 + 3 P0 用例 + 5 新增 P1 用例）。
+- 桌面端 `go vet ./...` 与 `go test ./... -count=1`：全部通过（含管道会话不 `cmd.Wait()`、Sidecar 退避期可停止与连续 10 次重启、Hub 跨子进程重绑测试）。
+- 真实二进制集成测试（`TestHubDualWithRealMcpBinaryAndPG`，通过 env 显式启用）：Go `Hub`/`mcpclient` 通过 `Sidecar` 管道直连最终 release `mcp-server-p1`（连接隔离临时 PG），完成 `Initialize`/`eva_bootstrap`/真实 `memory_put`，随后 2 轮 `SIGKILL` 子进程均由 Sidecar 重启、Hub 自动重绑并重新引导写库成功。
+
+### 12.3 N1 写前置权限：SQL 与延迟前后对比
+
+| 指标 | P0（`3656107`） | P1 最终代码 | 变化 |
+|---|---|---|---|
+| 已授权写前置纯 ACL SQL（非通配） | 3 次（含 `INSERT agents` 写） | **1 次 `SELECT EXISTS` 只读** | 3 → 1（−66.67%） |
+| 本地桥（通配 ACL）已存在命名空间写前置 | 同上 3 次（含 1 次写） | **1 次 `get_namespace` 只读** | 3 → 1（−66.67%） |
+| 完整 `DefaultMemoryService.put` 无 key 新建 SQL/次 | 5.000 | **3.000** | SQL -40.00%（精确减少 2 次/次写入） |
+| 无 key 新建延迟 p50 / p95 | 0.349 / 0.606 ms | **0.250 / 0.487 ms** | p50 -28.40% · p95 -19.59% |
+| 完整 `put` 同 key upsert SQL/次 | 6.000 | **4.000** | 6.000 → 4.000（-33.33%） |
+| 同 key upsert 延迟 p50 / p95 | 0.472 / 0.736 ms | **0.377 / 0.639 ms** | p50 -20.10% · p95 -13.25% |
+| 对照：冷 `connect` SQL/次 · p50 | 6.000 次 · 7.669 ms | 6.000 次 · 7.130 ms | 同量级（非 N1 目标） |
+| 对照：`insert_initial` SQL/次 · p50 | 1.020 次 · 0.189 ms | 1.020 次 · 0.183 ms | 保持一致 |
+
+- **延迟解读**：N1 直接省掉 2 次数据库往返并消除每次写前的 `INSERT agents` 写操作，无 key 新建 p50 **-28.40%**、p95 **-19.59%**；同 key upsert p50 **-20.10%**、p95 **-13.25%**。两组 p50 降幅均达到方案第 9.2 节建议的 ≥20% 门槛（方案目标为建议值，此处为同机实测）。
+- **正确性与安全边界实测**：只读令牌直调服务层在 `namespaces`/`namespace_grants`/`memory_tasks` 均零新增行；撤权或改 `can_write=false` 后下一次写立即拒绝，重授权立即恢复；非 bootstrap 账户的 `agents.owner_account_id` 归属真实账户而非 bootstrap；跨账户同名 `agent_id` 写命名空间 Fail-Closed 返回 `InsufficientScope`；两个未注册 Agent 并发首写同名新命名空间恰好 1 个 owner 成功、另一方收到干净的 `InsufficientScope`（无 SQL 23505 冲突）；通配本地桥首次写全新命名空间正确创建 `namespaces` 行。
+
+### 12.4 N2 租约节奏与证据批量删除实测
+
+- **租约窗口对齐**：单测确认 `expiry_sweep_interval_h=6`、`job_lease_h=24` 时 `expiry_lease` 与 `evidence_lease` 的 `window_seconds` 均为 **21,600（6h）** 而不再共用 24h 窗口；`--once`（`run_once_cycle`）在 `job:expiry-sweep`/`job:evidence-purge` 周期桶被占时仍正常清理到期证据且不消耗这两项周期租约。
+- **批删 SQL 与耗时**（同一二进制内对同一批 500 个已注册命名空间、每轮 5,000 条到期证据 + 500 条 `expires_at IS NULL` 永久证据交替执行两种算法，5 轮交错）：
+
+| 算法 | 每轮 DELETE SQL 次数 | 单次执行 p50 |
+|---|---|---|
+| P0 逐命名空间单条 DELETE 循环 | **500** | 99.363 ms |
+| P1 `namespace = any($1)` 每批 100 个 | **5** | 50.082 ms |
+
+  - DELETE 次数 500 → 5（**-99.00%**，即 `ceil(500/100)`）；服务端/客户端实测总耗时 p50 **99.363 → 50.082 ms（-49.60%）**。
+  - 两种算法执行后均精确剩 500 条永久证据；PG 测试额外验证不在传入集合中的命名空间即使已到期也不删除，跨 3 个分片（205 个命名空间）删除计数准确。
+
+### 12.5 N3/N4 桌面双通道单进程：进程数、物理内存与并发延迟
+
+5 轮交错冷启动 A/B（预迁移的临时 PG 库、`embed=off`、P0 臂 = HTTP MCP 池 8 + 独立 stdio MCP 池 4，P1 臂 = 单 `mcp-server` `HUB_SERVE_MODE=dual` 池 8）：
+
+| 指标 | P0 两进程臂 | P1 dual 单进程臂 | 变化 |
+|---|---|---|---|
+| MCP 进程数（全部样本） | 2（样本 [2, 2, 2, 2, 2]） | **1（样本 [1, 1, 1, 1, 1]）** | 2 → 1 |
+| MCP 进程 `phys_footprint` 合计（5 次预热写后稳态） | 8.735 MiB（8945 KB） | **6.047 MiB（6192 KB）** | **-30.77%**（达到方案 ≥25% 建议目标） |
+| 刚就绪未预热写时 `phys_footprint` 合计 | 8.595 MiB | **6.032 MiB** | -29.82% |
+| MCP 进程 RSS 合计（参考，非物理占用主口径） | 23.609 MiB | 15.109 MiB | -36.00% |
+| 稳态本库 PG 客户端连接数（中位数） | 4 | **2** | 4 → 2 |
+| 已迁移库启动到 HTTP healthy + stdio 引导完成中位数 | 29.159 ms | 28.119 ms | 基本持平（-3.57%，两者同为 28–29ms 量级） |
+| stdio `memory_put` p50 / p95（并发 HTTP `/readyz` 4 线程压测同时） | 0.617 / 1.223 ms | 0.521 / 1.680 ms | p50 -15.48% · p95 +37.40% |
+
+- **并发与正确性**：两侧在 100 次 stdio `memory_put` 与 4 线程连续 HTTP `/readyz` 并发期间均为 **0 工具错误、0 HTTP 探活错误**（P0 侧 HTTP 共 2955 次，P1 侧共 3116 次）。dual 模式下 stdout 每行均为合法 JSON-RPC 帧（由 `dual_serve.rs` E2E 逐行解析断言）；stdin EOF 后 HTTP 继续 200 且进程不退出。
+- **跨通道隔离与重启**：单测/集成测试证明 HTTP 携带与 stdio 相同 `mcp-session-id` 或同 `agent_id` 时仍无法借用 stdio 的 Eva 引导戳；临时工具与引导状态键首段保持 `account_id`。Go 侧以 Python 模拟子进程连续 10 次 `SIGKILL`（Sidecar 代数递增）和真实 Rust 二进制 2 轮 `SIGKILL` 均重绑成功。
+- **回滚验证**：桌面 `config.Default().DualMCP == false`（默认仍走原有两 MCP 进程）；P1 二进制以非 dual 的 `http` + `stdio` 两进程回滚臂运行抽查为 2 个进程、0 工具错误、0 HTTP 探活错误。回滚操作：关闭 `dualMcp` 后 `Hub.Restart()`，无需数据库迁移。
+
+### 12.6 本轮范围与未做项
+
+- 严格限定在 N1–N4；P2（只读 batch 并发、批量写新工具、batch 预检 N+1 配额口径、整合 O(n²) 剪枝）与暂缓项（Auth 并入 MCP、在线 introspection 替代离线验签、授权 allow TTL 缓存）均未触碰。
+- 54 工具黄金契约、28 个迁移（零新迁移文件）、备份 v7、OAuth scope、命名空间 ACL、撤权即时性、离线 JWT 验签、Eva 引导门、证据脱敏落库与 `replace` 人工确认均保持不变。
+- 24h 浸泡未执行（本机单次会话窗口内完成短周期验证）；P1 改动当前保留在工作区未提交。

@@ -32,6 +32,9 @@ type Config struct {
 	EmbedModel    string `json:"embedModel"`
 	EmbedDim      int    `json:"embedDim"`
 	AutoStart     bool   `json:"autoStart"`
+	// DualMCP enables the single supervised mcp-server dual mode for lite.
+	// Default false: two separate MCP child processes keep running.
+	DualMCP bool `json:"dualMcp"`
 }
 
 // Default is the configuration of a fresh install: the lite profile, an

@@ -111,6 +111,29 @@ impl AccessChecker for GrantChecker {
             .unwrap_or(false))
     }
 
+    async fn ensure_write_access(&self, auth: &AuthCtx, namespace: &str) -> Result<bool> {
+        if !auth.has_scope(&Scope::Write)
+            || namespace.contains(crate::account_scope::SCOPE_SEPARATOR)
+        {
+            return Ok(false);
+        }
+        let scoped = scope_name(&auth.account_id, namespace);
+        // 通配 ACL（仅本地桥）绕过 store.can_write：不能据此认定 namespaces 行已存在，
+        // 否则全新命名空间写 memories 会撞外键。改为查一次 get_namespace 确认行在库中；
+        // 非通配走 store.can_write（SELECT EXISTS），命中时外键已保证命名空间行存在。
+        let fast_ok = if auth.acl.write_namespaces.contains("*") {
+            self.store.get_namespace(&scoped).await?.is_some()
+        } else {
+            self.store.can_write(&scoped, &auth.agent_id).await?
+        };
+        if fast_ok {
+            return Ok(true);
+        }
+        self.store
+            .ensure_write_access(&auth.account_id, &scoped, &auth.agent_id)
+            .await
+    }
+
     async fn ensure_namespace(&self, auth: &AuthCtx, namespace: &str) -> Result<()> {
         let scoped = scope_name(&auth.account_id, namespace);
         let (_info, created) = self.store.ensure_namespace(&scoped, &auth.agent_id).await?;
@@ -131,6 +154,26 @@ impl AccessChecker for GrantChecker {
             })
             .await
     }
+}
+
+/// 统一的首次写入授权前置：先校验 `Scope::Write` 与内部键分隔符，
+/// 再走 `can_write` 快路径（单次只读查询、不做放行缓存，撤权立即生效），
+/// 仅快路径未命中才进入首次创建慢路径。
+/// `DefaultMemoryService.put` 与 `WorkingMemoryService` 共用本入口。
+pub async fn ensure_namespace_write(
+    access: Option<&dyn AccessChecker>,
+    auth: &AuthCtx,
+    namespace: &str,
+) -> Result<()> {
+    if !auth.has_scope(&Scope::Write) || namespace.contains(crate::account_scope::SCOPE_SEPARATOR) {
+        return Err(HubError::InsufficientScope);
+    }
+    if let Some(access) = access {
+        if !access.ensure_write_access(auth, namespace).await? {
+            return Err(HubError::InsufficientScope);
+        }
+    }
+    Ok(())
 }
 
 /// 命名空间名校验：非空、≤128 字符、仅小写字母/数字/`-`/`_`/`.`（禁止通配符 `*`，`*` 仅限备份保留使用）
@@ -426,5 +469,133 @@ mod gate_tests {
         write_only.write_namespaces.insert("*".to_string());
         let writer = auth_with_acl(vec![Scope::Admin], write_only);
         assert!(!checker.is_owner(&writer, "ns").await.unwrap());
+    }
+
+    struct RecordingGrants {
+        namespace_exists: std::sync::Mutex<bool>,
+        can_write_row: bool,
+        slow_calls: std::sync::Mutex<usize>,
+        fast_write_checks: std::sync::Mutex<usize>,
+        get_ns_calls: std::sync::Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl GrantStore for RecordingGrants {
+        async fn ensure_namespace(
+            &self,
+            _namespace: &str,
+            _owner: &common::AgentId,
+        ) -> Result<(NamespaceInfo, bool)> {
+            *self.namespace_exists.lock().unwrap() = true;
+            Ok((
+                NamespaceInfo {
+                    namespace: "ns".into(),
+                    owner_agent: "agent-a".into(),
+                    created_at: chrono::Utc::now(),
+                },
+                true,
+            ))
+        }
+        async fn get_namespace(&self, _namespace: &str) -> Result<Option<NamespaceInfo>> {
+            *self.get_ns_calls.lock().unwrap() += 1;
+            let exists = *self.namespace_exists.lock().unwrap();
+            Ok(exists.then(|| NamespaceInfo {
+                namespace: "ns".into(),
+                owner_agent: "someone".into(),
+                created_at: chrono::Utc::now(),
+            }))
+        }
+        async fn list_namespace_infos(&self) -> Result<Vec<NamespaceInfo>> {
+            Ok(Vec::new())
+        }
+        async fn grant(&self, _record: &NamespaceGrantRecord) -> Result<()> {
+            Ok(())
+        }
+        async fn revoke(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<()> {
+            Ok(())
+        }
+        async fn grants_for(
+            &self,
+            _agent_id: &common::AgentId,
+        ) -> Result<Vec<NamespaceGrantRecord>> {
+            Ok(Vec::new())
+        }
+        async fn can_read(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<bool> {
+            Ok(true)
+        }
+        async fn can_write(&self, _namespace: &str, _agent_id: &common::AgentId) -> Result<bool> {
+            *self.fast_write_checks.lock().unwrap() += 1;
+            Ok(self.can_write_row)
+        }
+        async fn ensure_write_access(
+            &self,
+            _account_id: &common::AccountId,
+            namespace: &str,
+            agent_id: &common::AgentId,
+        ) -> Result<bool> {
+            *self.slow_calls.lock().unwrap() += 1;
+            self.ensure_namespace(namespace, agent_id).await?;
+            Ok(self.can_write_row || *self.namespace_exists.lock().unwrap())
+        }
+        async fn owned_namespaces(&self, _agent_id: &common::AgentId) -> Result<Vec<Namespace>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn fast_path_counts_and_wildcard_namespace_existence() {
+        // 非通配且 store.can_write=true：只调 can_write 一次，不触发慢路径或额外查询
+        let g = Arc::new(RecordingGrants {
+            namespace_exists: std::sync::Mutex::new(true),
+            can_write_row: true,
+            slow_calls: std::sync::Mutex::new(0),
+            fast_write_checks: std::sync::Mutex::new(0),
+            get_ns_calls: std::sync::Mutex::new(0),
+        });
+        let checker = GrantChecker::new(g.clone());
+        let rw = auth_with_acl(vec![Scope::Write], Acl::default());
+        assert!(ensure_namespace_write(Some(&checker), &rw, "ns")
+            .await
+            .is_ok());
+        assert_eq!(*g.fast_write_checks.lock().unwrap(), 1);
+        assert_eq!(*g.slow_calls.lock().unwrap(), 0);
+        assert_eq!(*g.get_ns_calls.lock().unwrap(), 0);
+
+        // 通配 ACL + 新命名空间（get_namespace 为 None）：即使 can_write 因通配为 true 也必须走慢路径建行
+        let g2 = Arc::new(RecordingGrants {
+            namespace_exists: std::sync::Mutex::new(false),
+            can_write_row: true,
+            slow_calls: std::sync::Mutex::new(0),
+            fast_write_checks: std::sync::Mutex::new(0),
+            get_ns_calls: std::sync::Mutex::new(0),
+        });
+        let checker2 = GrantChecker::new(g2.clone());
+        let mut wacl = Acl::default();
+        wacl.write_namespaces.insert("*".to_string());
+        let local = auth_with_acl(vec![Scope::Write], wacl);
+        assert!(ensure_namespace_write(Some(&checker2), &local, "brand-new")
+            .await
+            .is_ok());
+        assert_eq!(*g2.get_ns_calls.lock().unwrap(), 1);
+        assert_eq!(
+            *g2.slow_calls.lock().unwrap(),
+            1,
+            "通配 ACL 下命名空间行不存在时必须走慢路径建行"
+        );
+
+        // 通配 ACL + 已存在命名空间：只查一次 get_namespace，不走慢路径
+        let g3 = Arc::new(RecordingGrants {
+            namespace_exists: std::sync::Mutex::new(true),
+            can_write_row: true,
+            slow_calls: std::sync::Mutex::new(0),
+            fast_write_checks: std::sync::Mutex::new(0),
+            get_ns_calls: std::sync::Mutex::new(0),
+        });
+        let checker3 = GrantChecker::new(g3.clone());
+        assert!(ensure_namespace_write(Some(&checker3), &local, "existing")
+            .await
+            .is_ok());
+        assert_eq!(*g3.get_ns_calls.lock().unwrap(), 1);
+        assert_eq!(*g3.slow_calls.lock().unwrap(), 0);
     }
 }

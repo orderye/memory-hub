@@ -607,6 +607,17 @@ impl<S: GrantStore + ?Sized> GrantStore for AccountScopedStore<S> {
             .await
     }
 
+    async fn ensure_write_access(
+        &self,
+        account_id: &AccountId,
+        namespace: &str,
+        agent_id: &AgentId,
+    ) -> Result<bool> {
+        self.inner
+            .ensure_write_access(account_id, &self.scoped(namespace), agent_id)
+            .await
+    }
+
     async fn owned_namespaces(&self, agent_id: &AgentId) -> Result<Vec<Namespace>> {
         let all = self.inner.owned_namespaces(agent_id).await?;
         Ok(all
@@ -740,6 +751,15 @@ impl<S: EvidenceStore + ?Sized> EvidenceStore for AccountScopedStore<S> {
         self.inner
             .purge_expired_evidence(&self.scoped(namespace), now)
             .await
+    }
+
+    async fn purge_expired_evidence_batch(
+        &self,
+        namespaces: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        let scoped: Vec<String> = namespaces.iter().map(|ns| self.scoped(ns)).collect();
+        self.inner.purge_expired_evidence_batch(&scoped, now).await
     }
 }
 
