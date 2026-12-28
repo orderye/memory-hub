@@ -247,3 +247,33 @@
 - **根因**：测试把“部分索引谓词可被规划器匹配”偷换成了“规划器在成本竞争下一定选 HNSW”，同时误用事务外的 `SET LOCAL`。
 - **修复**：改为在显式事务内执行 `set local enable_seqscan = off` 与 `set local enable_bitmapscan = off`（只保留纯 Index Scan，HNSW 直接提供距离排序），结束后 `tx.rollback()` 不污染池连接；同批将 `domain.rs` 中部测试模块移至文件末尾以满足 Rust 1.101 `clippy::items_after_test_module`。
 - **防回归**：同一断言在本地模拟 CI `psql` 预迁移流程 + 10 组随机向量矩阵下 100% 命中 `idx_memories_embedding_hf`；完整 PG ignored 套件 26 项全部通过；Rust 1.101 `--all-features` Clippy（除本机空格路径限制下的 jemalloc feature）与 `cargo doc` 全通过。
+
+## BUG-019 嵌入服务超时时 O4 仍降级列表召回，返回与查询无关的条目
+
+- **状态**：已修（减负审核 F-3，2026-12-28）
+- **影响谁**：开启向量检索且嵌入服务超时或返回空向量的部署；用户检索无词法命中的查询词时会拿到看似命中、实则只是列表兜底的条目。
+- **复现**（修复前）：嵌入端点延迟超过 `HUB_EMBED_TIMEOUT_MS`（默认 500ms），`HybridRetriever` 的 `vector_branch` 返回空候选，合并结果为空即触发列表兜底；而审核测试只测了「FTS 本身超时」，漏掉了「FTS 正常完成但零命中 + 向量超时」。
+- **根因**：列表兜底条件写成「`merged` 为空即兜底」，没有区分「FTS 分支超时未完成」与「FTS 正常完成且无命中」。前者是可用性降级，后者应尊重检索结果为空。
+- **修复**：`vector_branch` 只产出向量结果与查询向量；仅当 `fts_res.is_err()`（FTS 分支超出软超时预算）且合并结果为空时才降级列表召回，并在降级原因中明确说明是 FTS 超时。
+- **防回归**：`retrieval::hybrid::tests::test_fts_timeout_without_completed_results_falls_back_to_list`、`retrieval/tests/p0_slow_embed.rs::slow_embedding_timeout_without_lexical_match_returns_empty`；端到端 `o4_probe.py` 确认嵌入 700ms 超时时无词法命中返回 0 条、有词法命中正常返回。
+- **兼容性**：FTS 正常执行时结果与阈值过滤行为不变；仅移除了嵌入超时场景下的误导性列表兜底。
+
+## BUG-020 同一 Agent 并发首次写同一命名空间时，后到事务被 N1 慢路径误拒
+
+- **状态**：已修（减负审核 F-4，2026-12-28）
+- **影响谁**：非通配、已注册 Agent 并发首次写入同一个尚不存在的命名空间（例如同一 Agent 的两个客户端会话同时写一个新项目命名空间）。
+- **复现**（修复前）：事务 A 持有未提交的 `namespace_grants` 插入行；同一 Agent 的事务 B 在 `ensure_write_access` 中执行 `INSERT … ON CONFLICT DO NOTHING` 并 `RETURNING` 返回 0 行，`SELECT` 在事务快照下看不到 A 未提交的授权而得到 `can_write = false`，B 据此返回 `InsufficientScope`，即使 A 随后已提交。
+- **根因**：PostgreSQL READ COMMITTED 下，多语句 CTE 中的后续 `SELECT` 子查询与语句整体共用同一语句快照，看不到 `ON CONFLICT` 等待期间其他事务新提交的行。
+- **修复**：`crates/store/src/postgres/access.rs` 的 `ensure_write_access` 在 CTE 返回 `false` 时，用独立新语句（新快照）复查一次 `namespace_grants` 的 `can_write`，已提交授权立即生效；真正无授权者依然返回 `false`（Fail-Closed）。
+- **防回归**：`store/tests/p1_pg_regressions.rs::pg_n1_same_agent_concurrent_first_write_is_not_denied`（用 `pg_locks` 确认事务 B 确实进入锁等待后再提交 A；该用例在修复前必现失败，修复后通过）。
+- **兼容性**：仅消除「已提交授权却误报无权限」的并发假阴性，撤权与无授权拒绝路径不变。
+
+## BUG-021 `all_versions_in_namespace` PG 实现输出平方级重复版本行
+
+- **状态**：已修（减负审核 F-8 / X-5，2026-12-28）
+- **影响谁**：全量备份载荷（`backup_service` 调用 `all_versions_in_namespace`）以及任何遍历命名空间版本历史的消费者。
+- **复现**（修复前）：PG 实现先 `select version, memory_id from memory_versions …` 得到按版本行重复的 `memory_id` 列表，再对列表中的每个元素调一次单条目版本查询 `versions(memory_id)`：一个条目有 v 个版本时，它的全部 v 个版本会被查询 v 次并输出 v² 行，且附带每命名空间 O(V²) 次 SQL 往返。
+- **根因**：把「版本主键列表」误当成「去重后的条目 id 列表」，同时 `versions` 与 `all_versions_in_namespace` 各自维护一份列清单与行映射（列漂移风险）。
+- **修复**：`all_versions_in_namespace` 改为单条 `memory_versions v join memories m on m.id = v.memory_id` 查询，直接复用 `VERSION_COLUMNS` 与 `version_from_row`；`AccountScopedStore` 直接委托内层（不再改为按主表 id 逐个查版本），`versions` 同步复用同一列常量。
+- **防回归**：`store/tests/round2_pg_regressions.rs::pg_versions_in_namespace_returns_each_version_once`（3 个版本断言恰好 3 行、字段与包装器输出逐字段一致）。
+- **兼容性**：每个版本恰好一行且顺序确定；不含版本行的 `(namespace, id)` 在 `memory_versions` 无记录时不产生版本行（与按版本行展开语义一致）。

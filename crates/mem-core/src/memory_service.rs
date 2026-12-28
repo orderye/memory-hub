@@ -17,7 +17,6 @@ use crate::infra::{AccessChecker, Clock, Embedder, MemoryStore, Retriever, Syste
 use chrono::{DateTime, Utc};
 use common::{AgentId, AuthCtx, HubError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -130,6 +129,35 @@ pub trait MemoryService: Send + Sync {
     ) -> Result<MemoryEntry>;
     async fn delete(&self, auth: &AuthCtx, namespace: &str, id: Uuid) -> Result<()>;
     async fn search(&self, auth: &AuthCtx, q: SearchQuery) -> Result<Vec<Scored<MemoryEntry>>>;
+    /// 集合扇出检索：对一组命名空间执行同一查询并合并。
+    /// 返回 `(skipped_namespaces, merged_results)`；权限不足且 `fan_out` 为真时跳过该命名空间。
+    ///
+    /// 默认实现逐命名空间串行调用 `search`；`DefaultMemoryService` 覆盖为「一次查询嵌入 +
+    /// 有界并发（4 路）检索」，保持按输入命名空间顺序收集后再按分排序，结果与串行一致。
+    async fn search_collection(
+        &self,
+        auth: &AuthCtx,
+        queries: &[SearchQuery],
+        fan_out: bool,
+    ) -> Result<(Vec<String>, Vec<Scored<MemoryEntry>>)> {
+        let mut skipped = Vec::new();
+        let mut merged = Vec::new();
+        for q in queries {
+            match self.search(auth, q.clone()).await {
+                Ok(rows) => merged.extend(rows),
+                Err(e) if fan_out && matches!(e, HubError::InsufficientScope) => {
+                    skipped.push(q.namespace.clone());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        merged.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        Ok((skipped, merged))
+    }
     async fn list(&self, auth: &AuthCtx, req: ListRequest) -> Result<Page<MemoryEntry>>;
     async fn stats(&self, auth: &AuthCtx, namespace: &str) -> Result<MemoryStats>;
     async fn history(
@@ -789,6 +817,99 @@ impl MemoryService for DefaultMemoryService {
         Ok(rows)
     }
 
+    async fn search_collection(
+        &self,
+        auth: &AuthCtx,
+        queries: &[SearchQuery],
+        fan_out: bool,
+    ) -> Result<(Vec<String>, Vec<Scored<MemoryEntry>>)> {
+        let prepared: Vec<(usize, String, SearchQuery)> = queries
+            .iter()
+            .enumerate()
+            .map(|(i, q)| (i, q.namespace.clone(), q.clone()))
+            .collect();
+        if prepared.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        // 集合扇出前先算一次查询向量（L2 归一化），各命名空间检索直接复用；
+        // 嵌入失败/超时只表示向量路本次不可用，传 None 让各检索器按自身逻辑降级。
+        let query_vec: Option<Vec<f32>> = if self.embedder.is_enabled() {
+            let text = prepared[0].2.query_text.clone();
+            if text.trim().is_empty() {
+                None
+            } else {
+                match tokio::time::timeout(
+                    std::time::Duration::from_millis(5_000),
+                    self.embedder.embed(std::slice::from_ref(&text)),
+                )
+                .await
+                {
+                    Ok(Ok(mut vecs)) => vecs.pop().map(|mut v| {
+                        crate::algorithm::l2_normalize(&mut v);
+                        v
+                    }),
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, "集合检索预计算查询嵌入失败，各命名空间自行降级");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!("集合检索预计算查询嵌入超时，各命名空间自行降级");
+                        None
+                    }
+                }
+            }
+        } else {
+            None
+        };
+
+        let futures: Vec<_> = prepared
+            .into_iter()
+            .map(|(orig_idx, ns, mut q)| {
+                let qv = query_vec.clone();
+                async move {
+                    q.query_embedding = qv;
+                    (orig_idx, ns, self.search(auth, q).await)
+                }
+            })
+            .collect();
+        // 有界并发 4 路：最多同时驻留 4 个检索 future（借用了 &self，无需 Arc/克隆服务）
+        let raw = run_bounded_ordered(futures, 4).await;
+
+        let mut by_idx: std::collections::BTreeMap<
+            usize,
+            (String, Result<Vec<Scored<MemoryEntry>>>),
+        > = std::collections::BTreeMap::new();
+        for (idx, ns, res) in raw {
+            by_idx.insert(idx, (ns, res));
+        }
+
+        let mut skipped = Vec::new();
+        let mut ordered: Vec<(usize, Scored<MemoryEntry>)> = Vec::new();
+        let mut seq = 0usize;
+        for (_, (ns, r)) in by_idx {
+            let rows = match r {
+                Ok(rows) => rows,
+                Err(e) if fan_out && matches!(e, HubError::InsufficientScope) => {
+                    skipped.push(ns);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            for s in rows {
+                seq += 1;
+                ordered.push((seq, s));
+            }
+        }
+        ordered.sort_by(|(seq_a, a), (seq_b, b)| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(seq_a.cmp(seq_b))
+        });
+        Ok((skipped, ordered.into_iter().map(|(_, s)| s).collect()))
+    }
+
     async fn list(&self, auth: &AuthCtx, req: ListRequest) -> Result<Page<MemoryEntry>> {
         self.require_read(auth, &req.namespace).await?;
         let limit = req.limit.clamp(1, 200);
@@ -829,66 +950,11 @@ impl MemoryService for DefaultMemoryService {
     async fn stats(&self, auth: &AuthCtx, namespace: &str) -> Result<MemoryStats> {
         self.require_read(auth, namespace).await?;
         let store = self.scoped(auth);
-        let now = self.clock.now();
-        let soon = now + chrono::Duration::hours(24);
-
-        // 用 count() 下推到 SQL，避免加载全量条目到内存
-        let total = store
-            .count(&MemoryFilter {
-                namespace: Some(namespace.to_string()),
-                ..Default::default()
-            })
-            .await?;
-        let active = store
-            .count(&MemoryFilter {
-                namespace: Some(namespace.to_string()),
-                statuses: Some(vec![MemoryStatus::Active]),
-                ..Default::default()
-            })
-            .await?;
-        let archived = store
-            .count(&MemoryFilter {
-                namespace: Some(namespace.to_string()),
-                statuses: Some(vec![MemoryStatus::Archived]),
-                ..Default::default()
-            })
-            .await?;
-        let merged = store
-            .count(&MemoryFilter {
-                namespace: Some(namespace.to_string()),
-                statuses: Some(vec![MemoryStatus::Merged]),
-                ..Default::default()
-            })
-            .await?;
-
-        // by_kind / by_agent / expiring_24h：加载瘦版条目（无 embedding，
-        // ~4KB/row 已省），单次扫描完成分布统计
-        let all = store.all_in_namespace(namespace, true).await?;
-        let mut by_kind: HashMap<String, usize> = HashMap::new();
-        let mut by_agent: HashMap<String, usize> = HashMap::new();
-        let mut expiring_24h = 0;
-        for e in &all {
-            *by_kind.entry(e.kind.as_str().to_string()).or_insert(0) += 1;
-            *by_agent.entry(e.source_agent.clone()).or_insert(0) += 1;
-            if e.status == MemoryStatus::Active {
-                if let Some(exp) = e.expires_at {
-                    if exp <= soon {
-                        expiring_24h += 1;
-                    }
-                }
-            }
-        }
-
-        Ok(MemoryStats {
-            namespace: namespace.to_string(),
-            total,
-            active,
-            archived,
-            merged,
-            by_kind,
-            by_agent,
-            expiring_24h,
-        })
+        let soon = self.clock.now() + chrono::Duration::hours(24);
+        // 聚合下推到存储层（PG 为单条语句）；返回结构中的命名空间是不带账户前缀的名称
+        let mut stats = store.namespace_stats(namespace, soon).await?;
+        stats.namespace = namespace.to_string();
+        Ok(stats)
     }
 
     async fn history(
@@ -929,6 +995,62 @@ pub fn decode_cursor(cursor: &str) -> Result<(chrono::DateTime<chrono::Utc>, Uui
     let id = Uuid::parse_str(id)
         .map_err(|_| HubError::InvalidArgument("cursor ID 部分不正确".to_string()))?;
     Ok((updated_at, id))
+}
+
+/// 有界并发执行一组 future，并按输入顺序返回结果（不依赖外部 futures crate，支持非 `'static` 借用）。
+async fn run_bounded_ordered<F>(futs: Vec<F>, limit: usize) -> Vec<F::Output>
+where
+    F: std::future::Future,
+{
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    let mut pending: VecDeque<Pin<Box<F>>> = futs.into_iter().map(Box::pin).collect();
+    let mut running: VecDeque<(usize, Pin<Box<F>>)> = VecDeque::new();
+    let mut next_idx = 0usize;
+    let mut slots: Vec<Option<F::Output>> = Vec::with_capacity(pending.len());
+    slots.resize_with(pending.len(), || None);
+
+    std::future::poll_fn(|cx: &mut Context<'_>| {
+        loop {
+            while running.len() < limit {
+                if let Some(f) = pending.pop_front() {
+                    let idx = next_idx;
+                    next_idx += 1;
+                    running.push_back((idx, f));
+                } else {
+                    break;
+                }
+            }
+            if running.is_empty() {
+                return Poll::Ready(());
+            }
+            let mut progressed = false;
+            let mut i = 0;
+            while i < running.len() {
+                let (idx, f) = running.get_mut(i).unwrap();
+                if let Poll::Ready(out) = f.as_mut().poll(cx) {
+                    slots[*idx] = Some(out);
+                    running.remove(i);
+                    progressed = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if pending.is_empty() && running.is_empty() {
+                return Poll::Ready(());
+            }
+            if !progressed {
+                // 所有在途 future 都 Pending 且已登记 waker：交还执行器调度
+                return Poll::Pending;
+            }
+            // 刚完成了一批，继续同轮内尽量推进剩余 future
+        }
+    })
+    .await;
+
+    slots.into_iter().map(Option::unwrap).collect()
 }
 
 #[cfg(test)]

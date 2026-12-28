@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--duration-s", type=int, default=900)
     ap.add_argument("--baseline-s", type=int, default=60)
     ap.add_argument("--kill-interval-s", type=int, default=60)
-    ap.add_argument("--out", default=str(ROOT / "target/p1-soak/soak_results.json"))
+    ap.add_argument("--out", default=str(ROOT / "target/p1-soak/dual_soak_results.json"))
     args = ap.parse_args()
 
     out_path = Path(args.out).resolve()
@@ -52,9 +52,21 @@ def main():
     git_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
     print("构建当前源码 release mcp-server / auth-server...", flush=True)
-    run_checked(["cargo", "build", "--release", "--bin", "mcp-server", "--bin", "auth-server"], cwd=ROOT)
-    mcp_bin = ROOT / "target/release/mcp-server"
-    auth_bin = ROOT / "target/release/auth-server"
+    r = run_checked(
+        ["cargo", "build", "--release", "--bin", "mcp-server", "--bin", "auth-server", "--message-format=json"],
+        cwd=ROOT,
+    )
+    # 从编译器自报的可执行文件路径取二进制位置，兼容不同 target-dir / Cargo fork 布局
+    bins = {}
+    for line in r.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if msg.get("executable"):
+            bins[msg["target"]["name"]] = Path(msg["executable"])
+    mcp_bin = bins["mcp-server"]
+    auth_bin = bins["auth-server"]
 
     base_dir = Path(tempfile.mkdtemp(prefix="mhp1soak-", dir="/tmp"))
     sock_dir = Path(tempfile.mkdtemp(prefix="mhp1ss-", dir="/tmp"))

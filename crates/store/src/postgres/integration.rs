@@ -92,6 +92,29 @@ impl mem_core::IntegrationStore for PostgresHubStore {
         rows.iter().map(Self::proposal_from_row).collect()
     }
 
+    async fn open_conflict_links(
+        &self,
+        namespace: &str,
+        memory_ids: &[uuid::Uuid],
+    ) -> Result<Vec<(uuid::Uuid, uuid::Uuid)>> {
+        // 只取命中条目关联的未决冲突提案的两列，不再把命名空间的全部未决提案整行拉回
+        sqlx::query_as(
+            r#"
+            select p.id, m.memory_id
+            from integration_proposals p
+            cross join lateral unnest(p.member_ids) as m(memory_id)
+            where p.namespace = $1 and p.status = 'open' and p.kind = 'conflict'
+              and m.memory_id = any($2::uuid[])
+            order by p.created_at desc
+            "#,
+        )
+        .bind(namespace)
+        .bind(memory_ids.to_vec())
+        .fetch_all(&self.pool)
+        .await
+        .pg()
+    }
+
     /// 原子创建 open 提案：部分唯一索引 + `on conflict do nothing`。
     ///
     /// 同一 `(namespace, kind, member_ids)` 的 open 提案只允许一条；并发插入时

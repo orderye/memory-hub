@@ -122,33 +122,18 @@ impl ToolDispatcher {
     /// 引导时附带 L0 热核（最多 10 条，正文脱敏并截断）
     async fn bootstrap_hot_core(&self, account_id: &str) -> common::Result<Vec<Value>> {
         let prefix = format!("{account_id}/");
-        let namespaces = self.store.list_namespace_infos().await?;
-        let mut out = Vec::new();
-        for info in namespaces
-            .iter()
-            .filter(|i| i.namespace.starts_with(&prefix))
-            .take(5)
-        {
-            for e in self.store.all_in_namespace(&info.namespace, true).await? {
-                if out.len() >= 10 {
-                    return Ok(out);
-                }
-                if e.retention_tier != mem_core::RetentionTier::L0
-                    || e.status != mem_core::MemoryStatus::Active
-                {
-                    continue;
-                }
-                let excerpt = mem_core::redact(&e.content).text;
-                out.push(json!({
-                    "namespace": info.namespace.strip_prefix(&prefix).unwrap_or(&info.namespace),
-                    "id": e.id,
-                    "kind": e.kind.as_str(),
-                    "key": e.key,
-                    "content_excerpt": excerpt.chars().take(200).collect::<String>(),
-                }));
-            }
-        }
-        Ok(out)
+        let namespaces: Vec<String> = self
+            .store
+            .list_namespace_infos()
+            .await?
+            .into_iter()
+            .map(|i| i.namespace)
+            .filter(|n| n.starts_with(&prefix))
+            .collect();
+        let mut namespaces = namespaces;
+        namespaces.sort();
+        namespaces.truncate(5);
+        bootstrap_hot_core_from(self.store.as_ref(), &namespaces, &prefix).await
     }
 
     pub(super) async fn eva_charter_get(&self, auth: &AuthCtx, args: Value) -> ToolCallResult {
@@ -229,41 +214,7 @@ impl ToolDispatcher {
         session_key: &str,
     ) -> common::Result<Vec<Value>> {
         let store = self.eva_service().store().clone();
-        let mut out = Vec::new();
-        for t in store.list_dynamic_tools(account_id).await? {
-            if t.status != mem_core::StandingToolStatus::Active {
-                continue;
-            }
-            let Some(ver) = store
-                .get_tool_version(account_id, &t.name, &t.active_version)
-                .await?
-            else {
-                tracing::warn!(tool = %t.name, version = %t.active_version, "常态工具缺少版本快照，清单跳过");
-                continue;
-            };
-            let read_only = serde_json::from_value::<PipelineDef>(ver.pipeline_def.clone())
-                .map(|def| {
-                    def.steps.iter().all(|s| match s {
-                        PipelineStep::Call { call, .. } => {
-                            crate::transport::tool_class(call)
-                                == crate::transport::ToolClass::ReadOnly
-                        }
-                        PipelineStep::Transform { .. } => true,
-                    })
-                })
-                .unwrap_or(false);
-            out.push(json!({
-                "name": t.name,
-                "description": ver.description,
-                "inputSchema": ver.input_schema,
-                "annotations": {
-                    "readOnlyHint": read_only,
-                    "destructiveHint": false,
-                    "idempotentHint": false,
-                    "openWorldHint": false,
-                }
-            }));
-        }
+        let mut out = dynamic_tool_definitions_from(store.as_ref(), account_id).await?;
         for entry in self.temp_tools.list(session_key) {
             out.push(json!({
                 "name": entry.def.name,
@@ -968,5 +919,364 @@ impl ToolDispatcher {
             })
             .await;
         res
+    }
+}
+
+/// 热核读取（`eva_bootstrap` 用）：命名空间信息已排好序并截断到前 5 个，L0 active 条目一次查询取回。
+pub(super) async fn bootstrap_hot_core_from(
+    store: &(dyn mem_core::MemoryStore + Send + Sync),
+    namespaces: &[String],
+    prefix: &str,
+) -> common::Result<Vec<Value>> {
+    if namespaces.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries = store.l0_active_in_namespaces(namespaces, 10).await?;
+    Ok(entries
+        .into_iter()
+        .map(|e| {
+            let excerpt = mem_core::redact(&e.content).text;
+            json!({
+                "namespace": e.namespace.strip_prefix(prefix).unwrap_or(&e.namespace),
+                "id": e.id,
+                "kind": e.kind.as_str(),
+                "key": e.key,
+                "content_excerpt": excerpt.chars().take(200).collect::<String>(),
+            })
+        })
+        .collect())
+}
+
+/// 账户下 active 常态工具的 MCP 定义：工具版本快照一次批量读取，不再逐个工具查询。
+async fn dynamic_tool_definitions_from(
+    store: &dyn mem_core::EvaStore,
+    account_id: &str,
+) -> common::Result<Vec<Value>> {
+    let active_tools: Vec<_> = store
+        .list_dynamic_tools(account_id)
+        .await?
+        .into_iter()
+        .filter(|t| t.status == mem_core::StandingToolStatus::Active)
+        .collect();
+    let refs: Vec<(String, String)> = active_tools
+        .iter()
+        .map(|t| (t.name.clone(), t.active_version.clone()))
+        .collect();
+    let versions: std::collections::HashMap<(String, String), _> = store
+        .get_tool_versions(account_id, &refs)
+        .await?
+        .into_iter()
+        .map(|v| ((v.name.clone(), v.version.clone()), v))
+        .collect();
+    let mut out = Vec::new();
+    for t in active_tools {
+        let Some(ver) = versions.get(&(t.name.clone(), t.active_version.clone())) else {
+            tracing::warn!(tool = %t.name, version = %t.active_version, "常态工具缺少版本快照，清单跳过");
+            continue;
+        };
+        let read_only = serde_json::from_value::<PipelineDef>(ver.pipeline_def.clone())
+            .map(|def| {
+                def.steps.iter().all(|s| match s {
+                    PipelineStep::Call { call, .. } => {
+                        crate::transport::tool_class(call) == crate::transport::ToolClass::ReadOnly
+                    }
+                    PipelineStep::Transform { .. } => true,
+                })
+            })
+            .unwrap_or(false);
+        out.push(json!({
+            "name": t.name,
+            "description": ver.description,
+            "inputSchema": ver.input_schema,
+            "annotations": {
+                "readOnlyHint": read_only,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false,
+            }
+        }));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mem_core::domain::{MemoryKind, RetentionTier, StandingToolStatus};
+    use mem_core::{EvaStore, MemoryStore};
+    use std::sync::atomic::Ordering;
+    use uuid::Uuid;
+
+    fn mem_entry(
+        ns: &str,
+        content: &str,
+        tier: RetentionTier,
+        status: mem_core::MemoryStatus,
+        age_secs: i64,
+    ) -> mem_core::MemoryEntry {
+        let now = chrono::Utc::now() - chrono::Duration::seconds(age_secs);
+        mem_core::MemoryEntry {
+            id: Uuid::new_v4(),
+            namespace: ns.into(),
+            key: None,
+            kind: MemoryKind::Fact,
+            content: content.into(),
+            tags: vec![],
+            metadata: json!({}),
+            embedding: None,
+            embedding_model: None,
+            source_agent: "a".into(),
+            confidence: 1.0,
+            status,
+            version: 1,
+            expires_at: None,
+            merged_into: None,
+            created_at: now,
+            updated_at: now,
+            scene: None,
+            layer: None,
+            valid_from: None,
+            valid_until: None,
+            occurred_at: None,
+            provenance: Default::default(),
+            pinned: false,
+            last_accessed_at: None,
+            spaced_access_count: 0,
+            retention_tier: tier,
+        }
+    }
+
+    /// X-2：bootstrap 在首次（冷启动，写 3 个种子版本）与后续（热启动）都各只读一次治理记录、
+    /// 一次章程版本集合；不再有任何逐目标 `get_active_charter_version` 查询。
+    #[tokio::test]
+    async fn bootstrap_reads_governance_once_and_charters_in_one_batch() {
+        let store = Arc::new(mem_core::TestHubStore::default());
+        let svc = mem_core::EvaService::new(
+            store.clone(),
+            mem_core::EvaGovernanceMode::StrictApproval,
+            false,
+        );
+
+        let cold = svc.bootstrap("acct-x2", "agent-a", None).await.unwrap();
+        assert_eq!(cold.charter_summaries.len(), 5);
+        assert_eq!(store.eva_governance_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(store.eva_charter_batch_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(store.eva_charter_single_reads.load(Ordering::SeqCst), 0);
+
+        let warm = svc.bootstrap("acct-x2", "agent-a", None).await.unwrap();
+        assert_eq!(warm.charter_summaries.len(), 5);
+        assert_eq!(store.eva_governance_reads.load(Ordering::SeqCst), 2);
+        assert_eq!(store.eva_charter_batch_reads.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.eva_charter_single_reads.load(Ordering::SeqCst),
+            0,
+            "章程读取只允许一次批量查询，不得逐目标回退"
+        );
+        assert_eq!(
+            warm.charter_summaries[2].version, cold.charter_summaries[2].version,
+            "热启动读到已有版本而非重新播种"
+        );
+    }
+
+    /// X-2：热核跨前 5 个命名空间一次取回至多 10 条 L0 active，过滤非 L0 与非 active，
+    /// 输出命名空间为去掉账户前缀的短名；命名空间列表为空时不查 memories。
+    #[tokio::test]
+    async fn hot_core_reads_at_most_ten_l0_active_entries_across_five_namespaces() {
+        let store = mem_core::TestHubStore::default();
+        let prefix = "acct-hot/";
+        let mut namespaces = Vec::new();
+        for n in 0..7 {
+            let ns = format!("{prefix}ns{n}");
+            namespaces.push(ns.clone());
+            for i in 0..4 {
+                store
+                    .insert(&mem_entry(
+                        &ns,
+                        &format!("l0-{n}-{i}"),
+                        RetentionTier::L0,
+                        mem_core::MemoryStatus::Active,
+                        100 - i,
+                    ))
+                    .await
+                    .unwrap();
+            }
+            store
+                .insert(&mem_entry(
+                    &ns,
+                    "l1",
+                    RetentionTier::L1,
+                    mem_core::MemoryStatus::Active,
+                    10,
+                ))
+                .await
+                .unwrap();
+            store
+                .insert(&mem_entry(
+                    &ns,
+                    "arch",
+                    RetentionTier::L0,
+                    mem_core::MemoryStatus::Archived,
+                    10,
+                ))
+                .await
+                .unwrap();
+        }
+        namespaces.sort();
+        let first_five: Vec<String> = namespaces.into_iter().take(5).collect();
+
+        let hot = bootstrap_hot_core_from(&store, &first_five, prefix)
+            .await
+            .unwrap();
+        assert_eq!(hot.len(), 10, "最多 10 条");
+        for item in &hot {
+            let ns = item["namespace"].as_str().unwrap();
+            assert!(
+                matches!(ns, "ns0" | "ns1" | "ns2" | "ns3" | "ns4"),
+                "ns={ns}"
+            );
+            assert!(item["content_excerpt"].as_str().unwrap().starts_with("l0-"));
+        }
+
+        assert!(bootstrap_hot_core_from(&store, &[], prefix)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    /// X-2：tools/list 的动态工具定义与逐个查版本一致，缺失快照与非 active 的工具跳过，
+    /// 且一次调用不发任何 `get_tool_version` 单条查询。
+    #[tokio::test]
+    async fn tools_list_reads_tool_versions_in_one_batch() {
+        let store = mem_core::TestHubStore::default();
+        let acct = "acct-tools";
+        for (name, status, ver, present, call_target) in [
+            (
+                "tool_a",
+                StandingToolStatus::Active,
+                "1.0.0",
+                true,
+                "memory_get",
+            ),
+            (
+                "tool_b",
+                StandingToolStatus::Active,
+                "2.0.0",
+                true,
+                "memory_put",
+            ),
+            (
+                "tool_missing",
+                StandingToolStatus::Active,
+                "1.0.0",
+                false,
+                "memory_get",
+            ),
+            (
+                "tool_retired",
+                StandingToolStatus::Retired,
+                "1.0.0",
+                true,
+                "memory_get",
+            ),
+        ] {
+            store
+                .upsert_dynamic_tool(&mem_core::EvaDynamicTool {
+                    id: Uuid::new_v4(),
+                    account_id: acct.into(),
+                    name: name.into(),
+                    active_version: ver.into(),
+                    previous_version: None,
+                    origin: "test".into(),
+                    status,
+                    call_count: 0,
+                    fail_count: 0,
+                    last_called_at: None,
+                    created_by: "a".into(),
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                })
+                .await
+                .unwrap();
+            if present {
+                store
+                    .insert_tool_version(&mem_core::EvaToolVersion {
+                        id: Uuid::new_v4(),
+                        tool_id: Uuid::new_v4(),
+                        account_id: acct.into(),
+                        name: name.into(),
+                        version: ver.into(),
+                        description: format!("desc {name}"),
+                        input_schema: json!({"type": "object"}),
+                        pipeline_def: json!({
+                            "name": name, "description": "", "version": ver,
+                            "input_schema": {"type": "object"},
+                            "steps": [{"id": "s1", "call": call_target, "args": {}}],
+                            "output": null
+                        }),
+                        test_cases: json!([]),
+                        status: "active".into(),
+                        created_by: "a".into(),
+                        created_at: chrono::Utc::now(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // 参照：强制走 trait 默认实现（逐个 get_tool_version），验证两条路径结果完全一致
+        let default_store = mem_core::TestHubStore {
+            force_default_tool_versions: std::sync::atomic::AtomicBool::new(true),
+            ..Default::default()
+        };
+        let tool_versions: Vec<_> = store
+            .eva_tool_versions
+            .read()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
+        for v in &tool_versions {
+            default_store.insert_tool_version(v).await.unwrap();
+        }
+        let dynamic_tools: Vec<_> = store
+            .eva_dynamic_tools
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for t in &dynamic_tools {
+            default_store.upsert_dynamic_tool(t).await.unwrap();
+        }
+        let reference = dynamic_tool_definitions_from(&default_store, acct)
+            .await
+            .unwrap();
+
+        let defs = dynamic_tool_definitions_from(&store, acct).await.unwrap();
+        assert_eq!(
+            serde_json::to_value(&defs).unwrap(),
+            serde_json::to_value(&reference).unwrap(),
+            "批量路径与逐个查询默认实现的结果必须一致"
+        );
+        assert_eq!(
+            store.eva_tool_version_single_reads.load(Ordering::SeqCst),
+            0,
+            "不得逐工具查询 get_tool_version"
+        );
+        assert_eq!(store.eva_tool_version_batch_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            default_store
+                .eva_tool_version_batch_reads
+                .load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(defs.len(), 2, "缺失快照与 retired 的工具都不出现");
+        assert_eq!(defs[0]["name"], "tool_a");
+        assert_eq!(defs[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(defs[1]["name"], "tool_b");
+        assert_eq!(
+            defs[1]["annotations"]["readOnlyHint"], false,
+            "memory_put 是写工具，readOnlyHint 为 false"
+        );
     }
 }

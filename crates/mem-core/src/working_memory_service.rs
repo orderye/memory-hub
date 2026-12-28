@@ -578,28 +578,15 @@ impl WorkingMemoryService {
         Ok(saved)
     }
 
-    /// 经验检索单页大小与单次扫描上限
-    const EXPERIENCE_PAGE: usize = 200;
+    /// 经验检索单次扫描上限（按 updated_at 降序取最近的 2000 条）
     const EXPERIENCE_SCAN_CAP: usize = 2_000;
 
-    /// 分页扫描命名空间内的经验（替代"只取最近 100 条"的硬上限）
+    /// 一次取回扫描上限内的全部候选（替代"只取最近 100 条"的硬上限）。
+    /// 上限内一次往返完成；超过上限的条目不参与检索，与分页扫描截断处一致。
     async fn scan_experiences(&self, namespace: &str) -> Result<Vec<MemoryExperience>> {
-        let mut pool: Vec<MemoryExperience> = Vec::new();
-        let mut offset = 0usize;
-        loop {
-            let page = self
-                .store
-                .list_experiences(namespace, None, Self::EXPERIENCE_PAGE, offset)
-                .await?;
-            let fetched = page.len();
-            pool.extend(page);
-            if fetched < Self::EXPERIENCE_PAGE || pool.len() >= Self::EXPERIENCE_SCAN_CAP {
-                break;
-            }
-            offset += fetched;
-        }
-        pool.truncate(Self::EXPERIENCE_SCAN_CAP);
-        Ok(pool)
+        self.store
+            .list_experiences(namespace, None, Self::EXPERIENCE_SCAN_CAP, 0)
+            .await
     }
 
     /// 经验的可检索文本：任务模式 + 方案 + 检索别名 + 已知失败模式
@@ -832,6 +819,7 @@ mod tests {
     use crate::domain::{ExperienceCandidate, ExperienceStatus, MemoryScene, TaskStatus};
     use crate::testing::TestHubStore;
     use common::Scope;
+    use std::sync::atomic::Ordering;
 
     fn make_auth(agent: &str) -> AuthCtx {
         AuthCtx {
@@ -1301,32 +1289,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_experience_search_scans_all_pages_not_only_recent() {
-        // 回归：检索曾硬编码 list_experiences(..., 100)，只看最近 100 条
+    async fn test_experience_search_scans_up_to_cap_in_one_round_trip() {
+        // 回归：检索曾硬编码 list_experiences(..., 100)，只看最近 100 条；
+        // 随后按 200 条一页 OFFSET 分页，池越大往返越多
         use crate::infra::ExperienceStore as _;
         let store = Arc::new(TestHubStore::default());
         let service = WorkingMemoryService::new(store.clone());
         let auth = make_auth("exp-page-agent");
 
+        let save = |namespace: &str, i: usize| NewMemoryExperience {
+            id: None,
+            namespace: namespace.to_string(),
+            task: format!("历史经验 {}", i),
+            search_keys: vec![format!("key-{}", i)],
+            solution: format!("解决方案 {}", i),
+            preconditions: serde_json::json!({}),
+            boundary_envs: vec![],
+            failure_modes: vec![],
+            validation: serde_json::json!({}),
+            confidence: 1.0,
+            status: ExperienceStatus::Active,
+            feedback_score: 1.0,
+        };
         for i in 0..205 {
-            let exp = NewMemoryExperience {
-                id: None,
-                namespace: "page-ns".to_string(),
-                task: format!("历史经验 {}", i),
-                search_keys: vec![format!("key-{}", i)],
-                solution: format!("解决方案 {}", i),
-                preconditions: serde_json::json!({}),
-                boundary_envs: vec![],
-                failure_modes: vec![],
-                validation: serde_json::json!({}),
-                confidence: 1.0,
-                status: ExperienceStatus::Active,
-                feedback_score: 1.0,
-            };
-            store.save_experience(&exp).await.unwrap();
+            store.save_experience(&save("page-ns", i)).await.unwrap();
+        }
+        for i in 0..(WorkingMemoryService::EXPERIENCE_SCAN_CAP + 5) {
+            store.save_experience(&save("cap-ns", i)).await.unwrap();
         }
 
-        // 空查询 → 列表召回；分页扫描必须覆盖第一页之外的条目
+        // 空查询 → 列表召回；扫描必须覆盖单页之外的条目
         let all = service
             .search_experiences(&auth, "page-ns", "", None, 1_000)
             .await
@@ -1334,7 +1326,21 @@ mod tests {
         assert_eq!(
             all.len(),
             205,
-            "检索必须分页扫描全量经验，而不是只看最近 100 条"
+            "检索必须扫描全量经验，而不是只看最近 100 条"
+        );
+        let capped = service
+            .search_experiences(&auth, "cap-ns", "", None, 10_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            capped.len(),
+            WorkingMemoryService::EXPERIENCE_SCAN_CAP,
+            "超过扫描上限的条目不参与检索"
+        );
+        assert_eq!(
+            store.list_experiences_calls.load(Ordering::SeqCst),
+            2,
+            "每次检索只发一次 list_experiences，不随经验数量分页"
         );
     }
 

@@ -17,6 +17,12 @@ struct TestStore {
     list_filters: std::sync::Mutex<Vec<Option<String>>>,
     /// 记录每次 list 调用的分层范围（`FC-08` 下推的证据）
     tier_filters: std::sync::Mutex<Vec<Option<TierScope>>>,
+    /// 记录每次 embeddings_by_ids 请求的 id 数（验证预取与补查）
+    embed_ids_calls: std::sync::Mutex<Vec<usize>>,
+    /// 模拟 embeddings_by_ids 的延迟；与 spawn_blocking 打分并发执行时应重叠
+    embed_delay: Option<Duration>,
+    /// 注入预取失败（第一次调用失败、后续成功），验证回退路径结果一致
+    fail_first_embed_call: std::sync::atomic::AtomicBool,
 }
 
 impl TestStore {
@@ -162,6 +168,18 @@ impl MemoryStore for TestStore {
         namespace: &str,
         ids: &[Uuid],
     ) -> Result<Vec<(Uuid, Vec<f32>)>> {
+        self.embed_ids_calls.lock().unwrap().push(ids.len());
+        if let Some(delay) = self.embed_delay {
+            tokio::time::sleep(delay).await;
+        }
+        if self
+            .fail_first_embed_call
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(HubError::Internal(anyhow::anyhow!(
+                "injected prefetch failure"
+            )));
+        }
         Ok(self
             .items
             .read()
@@ -1381,5 +1399,105 @@ async fn test_soft_timeout_keeps_completed_path_results() {
         !filters.is_empty() && filters.iter().all(|f| f.is_some()),
         "有已完成结果时不应退回无查询条件的列表召回：{:#?}",
         filters
+    );
+}
+
+#[tokio::test]
+async fn test_fts_timeout_without_completed_results_falls_back_to_list() {
+    // 与上一条互补：FTS 分支自身超时且向量路也没有结果时，列表兜底必须仍然生效
+    let slow_store = Arc::new(TestStore {
+        list_delay: Some(Duration::from_millis(200)),
+        ..TestStore::default()
+    });
+    slow_store.add(entry("ns", "东京部署方案"), None);
+    slow_store.add(entry("ns", "完全无关的另一条内容"), None);
+
+    let r = HybridRetriever::new(
+        slow_store.clone(),
+        Arc::new(TestEmbedder::default()),
+        20,
+        20,
+        [0.5, 0.2, 0.1, 0.1, 0.1],
+        0.7,
+        30, // 30ms 软超时 < 200ms 的 FTS 耗时
+    );
+    let mut q = query("ns", "东京");
+    q.min_score = Some(0.0);
+    let res = r.search(&auth(), &q).await.unwrap();
+
+    assert_eq!(
+        res.len(),
+        2,
+        "FTS 超时且无已完成结果时应退回列表兜底：{:#?}",
+        res
+    );
+    let filters = slow_store.list_filter_log();
+    assert!(
+        filters.iter().any(|f| f.is_none()),
+        "应出现一次无查询条件的列表召回：{:#?}",
+        filters
+    );
+}
+
+/// X-10：向量取回与打分并发执行，最终排序与 MMR 结果和强制串行补齐路径完全一致；
+/// 预取命中时只发 1 次向量查询（无需二次补查）。
+#[tokio::test]
+async fn x10_prefetch_overlaps_scoring_and_preserves_ranking() {
+    let store = Arc::new(TestStore {
+        embed_delay: Some(Duration::from_millis(60)),
+        ..Default::default()
+    });
+    for i in 0..30 {
+        let mut e = entry("ns", &format!("主题研究总结 相关内容 样本 vecdoc{i}"));
+        e.confidence = 0.6 + (i as f32 % 10.0) * 0.03;
+        e.embedding_model = Some("semantic-test-embedder".into());
+        let dim = SemanticTestEmbedder::new().dim();
+        store.add(e, Some(vec![0.01 * (i as f32 + 1.0); dim]));
+    }
+
+    let r1 = semantic_retriever(store.clone());
+    let q = SearchQuery {
+        namespace: "ns".into(),
+        query_text: "主题研究总结".into(),
+        top_k: 10,
+        ..Default::default()
+    };
+    let concurrent = r1.search(&auth(), &q).await.unwrap();
+
+    // 强制预取失败 → 走打分后串行补齐路径，结果必须与并发预取完全一致
+    let store2 = Arc::new(TestStore {
+        embed_delay: Some(Duration::from_millis(60)),
+        fail_first_embed_call: std::sync::atomic::AtomicBool::new(true),
+        ..Default::default()
+    });
+    for e in store.items.read().unwrap().values() {
+        store2.add(e.clone(), e.embedding.clone());
+    }
+    let r2 = semantic_retriever(store2);
+    let serial_fallback = r2.search(&auth(), &q).await.unwrap();
+
+    assert_eq!(concurrent.len(), 10);
+    assert_eq!(
+        serde_json::to_value(&concurrent).unwrap(),
+        serde_json::to_value(&serial_fallback).unwrap(),
+        "并发预取与串行补齐产出的排序和分数必须完全一致"
+    );
+
+    // 预取命中时只发起一次向量查询（不需要补齐）
+    let store3 = Arc::new(TestStore {
+        embed_delay: Some(Duration::from_millis(60)),
+        ..Default::default()
+    });
+    for e in store.items.read().unwrap().values() {
+        store3.add(e.clone(), e.embedding.clone());
+    }
+    let _ = semantic_retriever(store3.clone())
+        .search(&auth(), &q)
+        .await
+        .unwrap();
+    assert_eq!(
+        store3.embed_ids_calls.lock().unwrap().len(),
+        1,
+        "预取命中时只调用一次 embeddings_by_ids"
     );
 }

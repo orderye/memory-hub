@@ -83,21 +83,42 @@ impl MemoryPageStore for PostgresHubStore {
             .execute(&mut *tx)
             .await
             .pg()?;
-        for link in links {
+        // 单条 INSERT ... SELECT unnest 写入整页链接，替代逐条往返（每页 L 次 → 至多 1 次）。
+        // 先在内存按 (memory_id, section_key) 去重（后写覆盖先写），避免同一 INSERT 内
+        // ON CONFLICT 撞重复键报 "cannot affect row a second time"。
+        if !links.is_empty() {
+            let mut deduped: Vec<&MemoryPageLink> = Vec::new();
+            for l in links {
+                if let Some(slot) = deduped
+                    .iter_mut()
+                    .find(|d| d.memory_id == l.memory_id && d.section_key == l.section_key)
+                {
+                    *slot = l;
+                } else {
+                    deduped.push(l);
+                }
+            }
+            let memory_ids: Vec<Uuid> = deduped.iter().map(|l| l.memory_id).collect();
+            let section_keys: Vec<&str> = deduped.iter().map(|l| l.section_key.as_str()).collect();
+            let weights: Vec<f32> = deduped.iter().map(|l| l.weight).collect();
+            let added_at: Vec<chrono::DateTime<chrono::Utc>> =
+                deduped.iter().map(|l| l.added_at).collect();
             sqlx::query(
                 r#"
                 insert into memory_page_links
                     (page_id, memory_id, section_key, weight, added_at)
-                values ($1, $2, $3, $4, $5)
+                select $1, t.memory_id, t.section_key, t.weight, t.added_at
+                from unnest($2::uuid[], $3::text[], $4::real[], $5::timestamptz[])
+                    as t(memory_id, section_key, weight, added_at)
                 on conflict (page_id, memory_id, section_key) do update set
                     weight = excluded.weight
                 "#,
             )
             .bind(saved.id)
-            .bind(link.memory_id)
-            .bind(&link.section_key)
-            .bind(link.weight)
-            .bind(link.added_at)
+            .bind(&memory_ids)
+            .bind(&section_keys)
+            .bind(&weights)
+            .bind(&added_at)
             .execute(&mut *tx)
             .await
             .pg()?;
@@ -222,6 +243,23 @@ impl MemoryPageStore for PostgresHubStore {
             "#,
         )
         .bind(page_id)
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        rows.iter().map(Self::page_link_from_row).collect()
+    }
+
+    async fn list_page_links_batch(&self, page_ids: &[Uuid]) -> Result<Vec<MemoryPageLink>> {
+        // 走主键前缀 (page_id, ...)：任意子集都是一次索引范围扫描
+        let rows = sqlx::query(
+            r#"
+            select page_id, memory_id, section_key, weight, added_at
+            from memory_page_links
+            where page_id = any($1::uuid[])
+            order by array_position($1::uuid[], page_id), section_key asc, memory_id asc
+            "#,
+        )
+        .bind(page_ids.to_vec())
         .fetch_all(&self.pool)
         .await
         .pg()?;

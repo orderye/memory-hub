@@ -47,21 +47,67 @@ fn lease_skip_cooldown_duration(window: Duration) -> Duration {
     Duration::from_secs((window.as_secs() / 2).clamp(1, 15 * 60))
 }
 
-fn lease_cooldown_active(
-    until: Option<chrono::DateTime<chrono::Utc>>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    until.is_some_and(|t| t > now)
+/// 一次到点执行的结果，决定游标如何推进
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobOutcome {
+    /// 作业完成：推进「上次完成时间」并清除冷却
+    Completed,
+    /// 租约由其它副本持有：业务到点状态不变，进入冷却
+    SkippedLeased,
+    /// 执行失败：游标不动，下个 tick 重试
+    Failed,
 }
 
-fn periodic_due(
-    now: chrono::DateTime<chrono::Utc>,
+/// 单个周期作业的调度游标。到点判定与结果推进集中在这里，生产循环与测试
+/// 驱动的是同一套决策。
+struct JobCursor {
     last_run: chrono::DateTime<chrono::Utc>,
-    interval: Duration,
     retry_not_before: Option<chrono::DateTime<chrono::Utc>>,
-) -> bool {
-    let interval_dur = chrono::Duration::from_std(interval).unwrap_or(chrono::Duration::hours(6));
-    (now - last_run) >= interval_dur && !lease_cooldown_active(retry_not_before, now)
+    cooldown: chrono::Duration,
+}
+
+impl JobCursor {
+    /// `cooldown` 由调用方按租约窗口算好（见 [`lease_skip_cooldown_duration`]）
+    fn new(cooldown: Duration) -> Self {
+        Self {
+            // 初值取一年前：进程启动后首个 tick 即视为到点
+            last_run: chrono::Utc::now() - chrono::Duration::days(365),
+            retry_not_before: None,
+            cooldown: chrono::Duration::seconds(cooldown.as_secs().max(1) as i64),
+        }
+    }
+
+    /// cron 型作业：下一计划时刻已到，且不在租约冷却期内
+    fn cron_due(
+        &self,
+        next: Option<chrono::DateTime<chrono::Utc>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        next.is_some_and(|n| n <= now) && !self.in_cooldown(now)
+    }
+
+    /// 间隔型作业：距上次完成已满间隔，且不在租约冷却期内
+    fn interval_due(&self, interval: Duration, now: chrono::DateTime<chrono::Utc>) -> bool {
+        let interval = chrono::Duration::from_std(interval).unwrap_or(chrono::Duration::hours(6));
+        (now - self.last_run) >= interval && !self.in_cooldown(now)
+    }
+
+    fn in_cooldown(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.retry_not_before.is_some_and(|t| t > now)
+    }
+
+    fn record(&mut self, outcome: JobOutcome, now: chrono::DateTime<chrono::Utc>) {
+        match outcome {
+            JobOutcome::Completed => {
+                self.last_run = now;
+                self.retry_not_before = None;
+            }
+            // 保持业务到点状态，但冷却一段时间再查租约，避免在令牌桶的
+            // 整个补充期内每个 tick 都打一次租约 SQL。
+            JobOutcome::SkippedLeased => self.retry_not_before = Some(now + self.cooldown),
+            JobOutcome::Failed => {}
+        }
+    }
 }
 
 /// 后台作业编排：持有装配好的作业与调度计划
@@ -311,9 +357,6 @@ impl EmbeddedJobs {
             expiry_skip_cooldown,
             ..
         } = self;
-        let skip_cooldown = chrono::Duration::seconds(lease_skip_cooldown.as_secs() as i64);
-        let expiry_cooldown =
-            chrono::Duration::seconds(expiry_skip_cooldown.as_secs().max(1) as i64);
 
         info!(
             cron = %schedule_debug(&schedule),
@@ -321,15 +364,11 @@ impl EmbeddedJobs {
             "作业计划已就绪"
         );
 
-        let mut last_backup = chrono::Utc::now() - chrono::Duration::days(365);
-        let mut last_expiry = chrono::Utc::now() - chrono::Duration::days(365);
+        let mut backup = JobCursor::new(lease_skip_cooldown);
+        let mut dream = JobCursor::new(lease_skip_cooldown);
+        let mut expiry = JobCursor::new(expiry_skip_cooldown);
+        let mut evidence = JobCursor::new(expiry_skip_cooldown);
         let mut last_scan = chrono::Utc::now() - chrono::Duration::days(365);
-        let mut last_evidence = chrono::Utc::now() - chrono::Duration::days(365);
-        let mut last_dream = chrono::Utc::now() - chrono::Duration::days(365);
-        let mut backup_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
-        let mut dream_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
-        let mut expiry_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
-        let mut evidence_retry_not_before: Option<chrono::DateTime<chrono::Utc>> = None;
 
         let mut ticker = tokio::time::interval(Duration::from_secs(TICK_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -339,81 +378,88 @@ impl EmbeddedJobs {
             let now = chrono::Utc::now();
 
             // 1. 定时备份
-            if let Some(next) = schedule.next_after(last_backup) {
-                if next <= now && !lease_cooldown_active(backup_retry_not_before, now) {
-                    match backup_job.run_once(now).await {
-                        Ok(report) => {
-                            if report.skipped_leased {
-                                // 租约仍由其它副本持有：保持业务到点状态，但冷却一段时间再查租约，
-                                // 避免 24h 令牌桶补充期内每 30s 打一次租约 SQL。
-                                backup_retry_not_before = Some(now + skip_cooldown);
-                                info!(
-                                    cooldown_secs = lease_skip_cooldown.as_secs(),
-                                    "定时备份租约由其它副本持有，冷却后重试"
-                                );
-                            } else {
-                                info!(
-                                    snapshots = report.created.len(),
-                                    pruned = report.pruned.len(),
-                                    "定时备份完成"
-                                );
-                                last_backup = now;
-                                backup_retry_not_before = None;
-                            }
-                        }
-                        Err(e) => error!(error = %e, "定时备份失败（下个 tick 重试）"),
+            if backup.cron_due(schedule.next_after(backup.last_run), now) {
+                match backup_job.run_once(now).await {
+                    Ok(report) if report.skipped_leased => {
+                        backup.record(JobOutcome::SkippedLeased, now);
+                        info!(
+                            cooldown_secs = lease_skip_cooldown.as_secs(),
+                            "定时备份租约由其它副本持有，冷却后重试"
+                        );
+                    }
+                    Ok(report) => {
+                        info!(
+                            snapshots = report.created.len(),
+                            pruned = report.pruned.len(),
+                            "定时备份完成"
+                        );
+                        backup.record(JobOutcome::Completed, now);
+                    }
+                    Err(e) => {
+                        backup.record(JobOutcome::Failed, now);
+                        error!(error = %e, "定时备份失败（下个 tick 重试）")
                     }
                 }
             }
 
             // 2. 过期清理（租约窗口与间隔一致；跳过不推进游标并进入冷却）
             if let Some(interval) = expiry_interval {
-                if periodic_due(now, last_expiry, interval, expiry_retry_not_before) {
+                if expiry.interval_due(interval, now) {
                     match acquire_periodic_lease(expiry_lease.as_ref(), "expiry-sweep").await {
                         Ok(true) => match integration_job.expire_stale(now).await {
                             Ok(archived) => {
                                 if archived > 0 {
                                     info!(archived, "过期记忆归档完成");
                                 }
-                                last_expiry = now;
-                                expiry_retry_not_before = None;
+                                expiry.record(JobOutcome::Completed, now);
                             }
-                            Err(e) => error!(error = %e, "过期清理失败（下个 tick 重试）"),
+                            Err(e) => {
+                                expiry.record(JobOutcome::Failed, now);
+                                error!(error = %e, "过期清理失败（下个 tick 重试）")
+                            }
                         },
                         Ok(false) => {
-                            expiry_retry_not_before = Some(now + expiry_cooldown);
+                            expiry.record(JobOutcome::SkippedLeased, now);
                             info!(
                                 cooldown_secs = expiry_skip_cooldown.as_secs(),
                                 "过期清理租约由其它副本持有，冷却后重试"
                             );
                         }
-                        Err(e) => error!(error = %e, "过期清理租约获取失败（下个 tick 重试）"),
+                        Err(e) => {
+                            expiry.record(JobOutcome::Failed, now);
+                            error!(error = %e, "过期清理租约获取失败（下个 tick 重试）")
+                        }
                     }
                 }
             }
 
             // 3. 证据保留期限清理（跟随过期清理节奏与租约窗口）
             if let Some(interval) = expiry_interval {
-                if periodic_due(now, last_evidence, interval, evidence_retry_not_before) {
+                if evidence.interval_due(interval, now) {
                     match acquire_periodic_lease(evidence_lease.as_ref(), "evidence-purge").await {
                         Ok(true) => match evidence_job.run_purge(now).await {
                             Ok(purged) => {
                                 if purged > 0 {
                                     info!(purged, "过期证据清理完成");
                                 }
-                                last_evidence = now;
-                                evidence_retry_not_before = None;
+                                evidence.record(JobOutcome::Completed, now);
                             }
-                            Err(e) => error!(error = %e, "过期证据清理失败（下个 tick 重试）"),
+                            Err(e) => {
+                                evidence.record(JobOutcome::Failed, now);
+                                error!(error = %e, "过期证据清理失败（下个 tick 重试）")
+                            }
                         },
                         Ok(false) => {
-                            evidence_retry_not_before = Some(now + expiry_cooldown);
+                            evidence.record(JobOutcome::SkippedLeased, now);
                             info!(
                                 cooldown_secs = expiry_skip_cooldown.as_secs(),
                                 "证据清理租约由其它副本持有，冷却后重试"
                             );
                         }
-                        Err(e) => error!(error = %e, "证据清理租约获取失败（下个 tick 重试）"),
+                        Err(e) => {
+                            evidence.record(JobOutcome::Failed, now);
+                            error!(error = %e, "证据清理租约获取失败（下个 tick 重试）")
+                        }
                     }
                 }
             }
@@ -456,25 +502,24 @@ impl EmbeddedJobs {
 
             // 5. Dreaming 回放（独立 cron；失败只记录，不推进游标）
             if let (Some(job), Some(schedule)) = (&dream_job, &dream_schedule) {
-                if let Some(next) = schedule.next_after(last_dream) {
-                    if next <= now && !lease_cooldown_active(dream_retry_not_before, now) {
-                        match job.run_once(now).await {
-                            Ok(report) => {
-                                if report.skipped_leased {
-                                    dream_retry_not_before = Some(now + skip_cooldown);
-                                    info!(
-                                        cooldown_secs = lease_skip_cooldown.as_secs(),
-                                        "Dreaming 租约由其它副本持有，冷却后重试"
-                                    );
-                                } else {
-                                    let proposals: usize =
-                                        report.runs.iter().map(|r| r.proposals_created).sum();
-                                    info!(runs = report.runs.len(), proposals, "Dreaming 完成");
-                                    last_dream = now;
-                                    dream_retry_not_before = None;
-                                }
-                            }
-                            Err(e) => error!(error = %e, "Dreaming 失败（下个 tick 重试）"),
+                if dream.cron_due(schedule.next_after(dream.last_run), now) {
+                    match job.run_once(now).await {
+                        Ok(report) if report.skipped_leased => {
+                            dream.record(JobOutcome::SkippedLeased, now);
+                            info!(
+                                cooldown_secs = lease_skip_cooldown.as_secs(),
+                                "Dreaming 租约由其它副本持有，冷却后重试"
+                            );
+                        }
+                        Ok(report) => {
+                            let proposals: usize =
+                                report.runs.iter().map(|r| r.proposals_created).sum();
+                            info!(runs = report.runs.len(), proposals, "Dreaming 完成");
+                            dream.record(JobOutcome::Completed, now);
+                        }
+                        Err(e) => {
+                            dream.record(JobOutcome::Failed, now);
+                            error!(error = %e, "Dreaming 失败（下个 tick 重试）")
                         }
                     }
                 }
@@ -556,48 +601,59 @@ mod p0_lease_cooldown_tests {
     }
 
     #[tokio::test]
-    async fn losing_replica_skips_ticks_during_cooldown_then_retries() {
+    async fn losing_replica_polls_lease_at_most_once_per_cooldown() {
+        // 复本 A 持有 24h 租约；复本 B 的游标在每个 30s tick 上做与生产循环相同的决策。
         let store = Arc::new(CountingRateStore {
             inner: common::InMemoryRateLimitStore::new(),
             calls: AtomicUsize::new(0),
         });
         let lease_a = JobLease::from_hours(store.clone(), 24).unwrap();
         let lease_b = JobLease::from_hours(store.clone(), 24).unwrap();
-        assert!(lease_a
-            .try_acquire(&JobLease::global_key("backup"))
-            .await
-            .unwrap());
-        assert!(!lease_b
-            .try_acquire(&JobLease::global_key("backup"))
-            .await
-            .unwrap());
-
-        let cooldown = Duration::from_secs(lease_skip_cooldown_secs(24));
-        let t0 = chrono::Utc::now();
-        let mut retry_until = Some(t0 + chrono::Duration::seconds(cooldown.as_secs() as i64));
         let job_key = JobLease::global_key("backup");
-        let before_ticks = store.calls.load(Ordering::SeqCst);
-        // 模拟冷却期内的 29 个 30 秒 tick：触发到点检查但不应执行租约查询。
-        for tick in 1..30 {
+        assert!(lease_a.try_acquire(&job_key).await.unwrap());
+
+        let t0 = chrono::Utc::now();
+        let mut cursor = JobCursor::new(Duration::from_secs(lease_skip_cooldown_secs(24)));
+        // cron 已到点（下一计划时刻在过去），整个窗口内保持到点
+        let next_due = Some(t0 - chrono::Duration::seconds(1));
+        let before = store.calls.load(Ordering::SeqCst);
+
+        // 模拟 24h 内的 2,880 个 tick：每个到点 tick 查一次租约
+        for tick in 0..2880i64 {
             let now = t0 + chrono::Duration::seconds(tick * 30);
-            if !lease_cooldown_active(retry_until, now) {
-                let _ = lease_b.try_acquire(&job_key).await.unwrap();
+            if cursor.cron_due(next_due, now) {
+                let outcome = match lease_b.try_acquire(&job_key).await {
+                    Ok(true) => JobOutcome::Completed,
+                    Ok(false) => JobOutcome::SkippedLeased,
+                    Err(_) => JobOutcome::Failed,
+                };
+                cursor.record(outcome, now);
             }
         }
+
         assert_eq!(
-            store.calls.load(Ordering::SeqCst) - before_ticks,
-            0,
-            "冷却未到期不得重复打租约 SQL"
+            store.calls.load(Ordering::SeqCst) - before,
+            96,
+            "15 分钟冷却下，落选副本一天最多查 96 次租约"
         );
-        assert!(!lease_cooldown_active(
-            retry_until,
-            t0 + chrono::Duration::seconds(901)
-        ));
-        retry_until = None;
-        assert!(!lease_cooldown_active(
-            retry_until,
-            t0 + chrono::Duration::seconds(901)
-        ));
+        assert!(cursor.last_run < t0, "租约未拿到时业务游标不得推进");
+        assert!(cursor.retry_not_before.is_some());
+
+        // 租约窗口过去后（用全新限流桶模拟）：下一个到点 tick 即补跑，并清除冷却
+        let released = JobLease::from_hours(
+            Arc::new(CountingRateStore {
+                inner: common::InMemoryRateLimitStore::new(),
+                calls: AtomicUsize::new(0),
+            }),
+            24,
+        )
+        .unwrap();
+        let now_after = t0 + chrono::Duration::hours(24);
+        assert!(cursor.cron_due(next_due, now_after));
+        assert!(released.try_acquire(&job_key).await.unwrap());
+        cursor.record(JobOutcome::Completed, now_after);
+        assert_eq!(cursor.last_run, now_after);
+        assert!(cursor.retry_not_before.is_none());
     }
 }
 
@@ -690,33 +746,34 @@ mod tests {
     }
 
     #[test]
-    fn n2_periodic_due_keeps_due_state_through_cooldown() {
+    fn n2_interval_due_keeps_due_state_through_cooldown() {
         let t0 = chrono::Utc::now();
         let interval = Duration::from_secs(6 * 3600);
-        let cooldown = Duration::from_secs(lease_skip_cooldown_duration(interval).as_secs());
-        assert_eq!(cooldown.as_secs(), 900);
+        let mut cursor = JobCursor::new(lease_skip_cooldown_duration(interval));
+        assert_eq!(cursor.cooldown.num_seconds(), 900);
+        cursor.last_run = t0 - chrono::Duration::hours(7);
+        assert!(cursor.interval_due(interval, t0));
+
         // 租约跳过：游标不推进，只记 retry_not_before。
-        let last_run = t0 - chrono::Duration::hours(7);
-        let mut retry_until = Some(t0 + chrono::Duration::seconds(cooldown.as_secs() as i64));
-        assert!(!periodic_due(
-            t0 + chrono::Duration::minutes(5),
-            last_run,
-            interval,
-            retry_until
-        ));
+        cursor.record(JobOutcome::SkippedLeased, t0);
+        assert!(!cursor.interval_due(interval, t0 + chrono::Duration::minutes(5)));
         // 冷却结束：无需再推进游标，立即恢复“到点”状态，补跑不被推迟到 6h 之后。
-        assert!(periodic_due(
-            t0 + chrono::Duration::seconds(901),
-            last_run,
+        assert!(cursor.interval_due(interval, t0 + chrono::Duration::seconds(901)));
+
+        // 完成后推进游标：满一个间隔才再次到点
+        cursor.record(JobOutcome::Completed, t0 + chrono::Duration::seconds(901));
+        let done = t0 + chrono::Duration::seconds(901);
+        assert!(!cursor.interval_due(
             interval,
-            retry_until
+            done + chrono::Duration::hours(6) - chrono::Duration::seconds(1)
         ));
-        retry_until = None;
-        assert!(periodic_due(
-            t0 + chrono::Duration::seconds(901),
-            last_run,
+        assert!(cursor.interval_due(interval, done + chrono::Duration::hours(6)));
+
+        // 失败不动游标：下个 tick 重试
+        cursor.record(JobOutcome::Failed, done + chrono::Duration::hours(6));
+        assert!(cursor.interval_due(
             interval,
-            retry_until
+            done + chrono::Duration::hours(6) + chrono::Duration::seconds(30)
         ));
     }
 

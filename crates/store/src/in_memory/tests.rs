@@ -976,6 +976,13 @@ async fn test_memory_pages_upsert_list_links_and_stale() {
         1
     );
     assert_eq!(store.list_page_links(page.id).await.unwrap().len(), 1);
+    // 批量读取走 trait 默认实现：只含给定页面的链接，未知页面不产生行
+    let batch = store
+        .list_page_links_batch(&[page.id, Uuid::new_v4()])
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].memory_id, memory_id);
     assert_eq!(
         store
             .mark_pages_stale_for_memory(ns, memory_id)
@@ -1000,9 +1007,41 @@ async fn test_memory_pages_upsert_list_links_and_stale() {
     assert_eq!(saved2.id, page.id);
     assert_eq!(saved2.version, 2);
     assert!(store.list_page_links(page.id).await.unwrap().is_empty());
+    assert!(store
+        .list_page_links_batch(&[page.id])
+        .await
+        .unwrap()
+        .is_empty());
 
     store.delete_page(ns, page.id).await.unwrap();
     assert!(store.get_page(ns, "writing-style").await.unwrap().is_none());
+}
+
+/// `get_many` 默认实现：不存在的 id 缺席且不报错，其它命名空间的 id 不返回。
+#[tokio::test]
+async fn test_get_many_skips_missing_and_other_namespaces() {
+    let store = InMemoryHubStore::new();
+    let a = store.insert(&entry("acct/a", "a", None)).await.unwrap();
+    let b = store.insert(&entry("acct/a", "b", None)).await.unwrap();
+    let foreign = store.insert(&entry("acct/b", "c", None)).await.unwrap();
+
+    let mut got: Vec<Uuid> = store
+        .get_many("acct/a", &[a.id, Uuid::new_v4(), b.id, foreign.id])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    got.sort();
+    let mut expected = vec![a.id, b.id];
+    expected.sort();
+    assert_eq!(got, expected);
+    assert!(store.get_many("acct/a", &[]).await.unwrap().is_empty());
+    assert!(store
+        .get_many("acct/none", &[a.id])
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

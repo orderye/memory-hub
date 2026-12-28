@@ -499,7 +499,73 @@
   `replace` 控制台人工确认全部不变。未启用 `dualMcp` 的桌面与 `http`/`stdio` 单通道进程行为不变。
 - **兼容/回滚**：`dualMcp=false` 后 `Hub.Restart()` 即回到原有 HTTP MCP + 独立 stdio MCP 两个子进程，
   无需数据库迁移或清理。N1/N2 均为代码层入口收敛，回滚对应代码即可，无持久化格式变更。
-- **机器把关**：`store/tests/p1_pg_regressions.rs`（4 项隔离 PG 测试）、
+- **机器把关**：`store/tests/p1_pg_regressions.rs`（5 项隔离 PG 测试）、
   `memory_service` 写前置零副作用/即时撤权测试、`worker` N2 单测与证据报告单测、
   `mcp` 跨通道会话键与引导隔离测试、`mcp-server/tests/dual_serve.rs`、`mcpclient/session_pipe_test.go`、
   `sidecar/sidecar_pipe_test.go`、`desktop/hub_dual_test.go`，以及 `tool_schema_contract`。
+
+## ADR-023 P0/P1 审核整改与第二批运行期减耗：门禁补全、口径修正与批量读取下推
+
+- **日期**：2026-12-28
+- **批次**：减负轮次审核（`docs/upgrade/PROCESS_OPTIMIZATION_REVIEW_2026-12-27.md`）第 8 节第 1–3 步
+- **背景**：对 P0（`3656107`）/ P1（`a5be709`）的独立审核确认整体方向成立，同时发现门禁缺口
+  （桌面 Go 测试不进 CI、`Bootstrap` SQL 走 stdin 的安全修复默认不跑）、口径缺陷（O4 嵌入超时时仍降级
+  列表召回、N1 同一 Agent 并发首写被误拒、O6 冷却测试未驱动生产循环、三项验收未落地、备份版本历史
+  PG 查询重复输出 v² 行）以及第一批高回报低风险的运行期减耗候选（X-1…X-8）。
+- **决策**：
+  1. 门禁：CI（GitHub Actions 与 CNB `.quality_gate`）统一经 `scripts/ci/quality-gate.sh` 跑 `go` 阶段
+     （`go vet ./...` + `go test ./... -count=1`）；CNB 在环境准备阶段按 `desktop/go.mod` 安装 Go 并配置
+     `GOPROXY=https://mirrors.aliyun.com/goproxy/,direct`（rsproxy.cn 只服务 Rust 生态）。新增无 PG 依赖的
+     `desktop/internal/pg/bootstrap_script_test.go`，用记录假 psql 锁定 SQL 只经 stdin、口令单引号加倍、
+     psql 非零退出不吞错。浸泡结果口径改为同会话与未引导会话分项统计且 `verdict_pass` 同时检查 `!t.Failed()`。
+  2. 口径修复：O4 列表兜底只由 FTS 分支自身超时触发，嵌入超时但 FTS 无命中时返回空结果；N1 PG 慢路径在
+     CTE 返回 false 后用新语句复核 `namespace_grants`（READ COMMITTED 新快照可见刚提交的并发首写）；
+     O6 调度决策收口为 `JobCursor` 纯状态机（`cron_due` / `interval_due` / `record`），单测直接驱动游标；
+     O1 缺账本回退与连接级 HNSW 参数、O2 CTE 与逐语句列一致性、O3 过期条目后台清理与单飞名额补齐测试。
+  3. 存储下推与批量读取（不改 MCP 工具契约与 schema）：
+     - `GrantStore::list_readable_namespaces`：令牌路径可读命名空间一次 JOIN，包装器过滤账户前缀；
+     - `MemoryStore::namespace_stats`：单条 CTE 聚合替代 4 次 count + 全量加载；
+     - `IntegrationStore::open_conflict_links`：检索冲突标注只查命中条目的未决 conflict 关联；
+     - `MemoryStore::all_versions_in_namespace`：PG 改为单条 `memory_versions ⋈ memories` JOIN（修 F-8 重复行），
+       `AccountScopedStore` 直接委托内层；
+     - `MemoryStore::get_many` 与 `MemoryPageStore::list_page_links_batch`：上下文重建链接与条目各一次批量
+       读取，至多收录 8 页即停，读取时新鲜度复核与预算裁剪规则不变；
+     - `MemoryStore::l0_active_in_namespaces`、`EvaStore::get_active_charter_versions`、
+       `EvaStore::get_tool_versions`：`eva_bootstrap` 治理记录一次读取、章程版本一次批量读取（只为缺失目标
+       写种子）、热核单条 SQL（按入参命名空间顺序 `array_position` 排序，每页内部沿用 `created_at, id` 序），
+       `tools/list` 常态工具版本一次批量查询；
+     - 经验检索扫描由 200 条一页 OFFSET 改为单条 `limit 2000`。词元缓存键经实测命中路径 2,000 条仅 2.43 ms，
+       保留 `(namespace, id)` + 正文指纹，不改键；
+     - `deployment_profile=lite` 时 `mcp-server` 限流器用 `InMemoryRateLimitStore`（配额不跨进程共享），
+       production 保持 PG 共享桶；`EmbeddedJobs` 的数据库租约仍用 PG 共享存储。
+  4. 所有新接口都带 trait 默认实现 + PG 覆盖 + `AccountScopedStore` 转发，等价性测试的参照必须手写逐项逻辑
+     （对具体类型调用 `Trait::method(&concrete, …)` 会派发到覆盖实现而非默认实现，不能作为对照基准）。
+- **第二批减耗（表 6-2 X-9…X-14，2026-12-28 追加）**：
+  - X-9 集合扇出：`MemoryService::search_collection` 先在 `DefaultMemoryService` 内预计算一次查询向量
+    （L2 归一化），写入 `SearchQuery` 的内部字段 `query_embedding`（`#[serde(skip)]`，不进 MCP 契约与黄金快照），
+    用有界并发（4 路，`poll_fn` 执行器、不新增依赖）并行检索各命名空间，再按输入命名空间顺序与分数稳定排序；
+    `fan_out` 权限拒绝跳过的语义与原串行实现逐项一致。
+  - X-10 向量取回并发：`HybridRetriever` 在打分的同时并发预取向量路 top `k*MMR_POOL_FACTOR` 的向量，打分后
+    对尚未覆盖的向量路候选再补齐一次，保证 MMR 消费到的向量集合与原串行实现完全相同（排序零漂移）。
+  - X-11 页面链接批量写：`upsert_page` 链接改为单条 `INSERT … SELECT FROM unnest(...)`，内存先按
+    `(memory_id, section_key)` 去重（后写覆盖先写），避免同一 INSERT 内 `ON CONFLICT` 二次命中报错。
+  - X-12 分层刷新瘦列扫描：`MemoryStore::retention_entries_in_namespace` 只查 11 个 `evaluate_retention`
+    所需元数据列，不再回传正文/metadata/tags。
+  - X-13 桌面并行启动：`desktop/hub.go` 抽 `runStartupConcurrent`，MCP 与 auth 并发拉起与等待健康，
+    非 `dual` 时本地 stdio 会话也在后台并行建立（迁移并发由 PostgreSQL 事务级咨询锁串行化兜底）。
+  - X-14 迁移慢路径减负：`run_migrations` 慢路径在同一连接上持有会话级 `pg_advisory_lock`，锁内一次读
+    账本全集，只对缺失版本在同一连接开事务执行 DDL + 记账；正常或异常退出都显式 `pg_advisory_unlock`
+    （解锁失败则关闭物理连接，绝不把带锁连接退回池），并恢复原 `statement_timeout`。保留「每版本独立提交」
+    的断点恢复语义。
+- **边界**：54 个静态 MCP 工具名/参数/scope 与黄金快照零 diff；零新迁移；备份载荷格式不变（版本行去重是
+  缺陷修复，备份读取的是同一批版本的每个一行）。ACL 语义不变（只写不可读授权不出现在可读命名空间）；
+  `eva_bootstrap` 热核输出条数与字段不变（至多 10 条，命名空间为短名）。lite 限流从跨进程共享变为单进程
+  配额，已在 `.env.example` 显式声明。
+- **兼容/回滚**：全部改动为代码层收敛，回滚对应提交即可；桌面 `dualMcp` 保持默认 `false` 不变（开启默认
+  值须依据 F-5 对照数据与 24h 浸泡另行决定）。
+- **机器把关**：`scripts/ci/quality-gate.sh go`（GitHub Actions setup-go + CNB Go 阶段）、
+  `desktop/internal/pg/bootstrap_script_test.go`、`retrieval` F-3 单测与 `tests/p0_slow_embed.rs`、
+  `store/tests/p1_pg_regressions.rs`（含同 Agent 并发首写复核）共 6 项、`worker` `JobCursor` 测试、
+  `context_service` 单飞与 `PageIndexSource` 调用计数测试、`round2_pg_regressions.rs` 7 项 PG 等价性回归、
+  `tools/eva.rs` 批量与往返计数测试、`mcp-server` lite 限流装配测试、
+  `store/src/postgres/pages.rs` 链接排序与 `test_search_marks_only_open_conflicts_of_hit_memories`。

@@ -2677,3 +2677,305 @@ async fn test_revoke_allows_foreign_namespace_for_wildcard_admin() {
         .await;
     assert!(list.is_error, "撤销后应不可读");
 }
+
+/// 检索结果只标注与命中条目关联的未决冲突提案：
+/// 已裁决的冲突、重复类提案不标注，其它条目的冲突不串标。
+#[tokio::test]
+async fn test_search_marks_only_open_conflicts_of_hit_memories() {
+    let (d, auth) = harness_with_min_score(Some(0.0));
+    for (key, content) in [("a", "东京部署方案"), ("b", "大阪部署方案")] {
+        let put = d
+            .dispatch(
+                &auth,
+                "memory_put",
+                arg(json!({
+                    "namespace": "conflict-ns",
+                    "key": key,
+                    "kind": "fact",
+                    "content": content,
+                })),
+            )
+            .await;
+        assert!(!put.is_error);
+    }
+    let internal = mem_core::scope_name(&auth.account_id, "conflict-ns");
+    let id_a = mem_core::MemoryStore::get_by_key(d.store.as_ref(), &internal, "a")
+        .await
+        .unwrap()
+        .expect("a 已写入")
+        .id;
+    let id_b = mem_core::MemoryStore::get_by_key(d.store.as_ref(), &internal, "b")
+        .await
+        .unwrap()
+        .expect("b 已写入")
+        .id;
+
+    let proposal = |kind, member_ids, status| mem_core::IntegrationProposal {
+        id: Uuid::new_v4(),
+        namespace: internal.clone(),
+        kind,
+        member_ids,
+        similarity: 0.9,
+        suggested_survivor: None,
+        status,
+        resolution_note: None,
+        created_at: chrono::Utc::now(),
+        resolved_at: None,
+        metadata: serde_json::json!({}),
+    };
+    let open = proposal(
+        mem_core::IntegrationKind::Conflict,
+        vec![id_a, Uuid::new_v4()],
+        mem_core::ProposalStatus::Open,
+    );
+    mem_core::IntegrationStore::save_proposal(d.store.as_ref(), &open)
+        .await
+        .unwrap();
+    let dismissed = proposal(
+        mem_core::IntegrationKind::Conflict,
+        vec![id_b, Uuid::new_v4()],
+        mem_core::ProposalStatus::Dismissed,
+    );
+    mem_core::IntegrationStore::save_proposal(d.store.as_ref(), &dismissed)
+        .await
+        .unwrap();
+    let duplicate = proposal(
+        mem_core::IntegrationKind::Duplicate,
+        vec![id_b, Uuid::new_v4()],
+        mem_core::ProposalStatus::Open,
+    );
+    mem_core::IntegrationStore::save_proposal(d.store.as_ref(), &duplicate)
+        .await
+        .unwrap();
+
+    let res = d
+        .dispatch(
+            &auth,
+            "memory_search",
+            arg(json!({
+                "namespace": "conflict-ns",
+                "query_text": "部署方案",
+                "min_score": 0.0,
+                "top_k": 10,
+            })),
+        )
+        .await;
+    assert!(!res.is_error, "检索不应报错：{:?}", res.content);
+    let body = res.structured_content.unwrap();
+    let results = body["results"].as_array().expect("results 为数组");
+    let row_of = |id: Uuid| {
+        results
+            .iter()
+            .find(|r| r["memory"]["id"] == json!(id))
+            .unwrap_or_else(|| panic!("{id} 应命中：{body}"))
+    };
+    let row_a = row_of(id_a);
+    assert_eq!(row_a["has_open_conflict"], json!(true));
+    assert_eq!(row_a["conflict_proposal_ids"], json!([open.id]));
+    let row_b = row_of(id_b);
+    assert!(
+        row_b.get("has_open_conflict").is_none(),
+        "已裁决的冲突与重复类提案不得标注：{row_b}"
+    );
+}
+
+/// X-9：集合扇出对 K 个命名空间只计算一次查询嵌入（而非 K 次），
+/// 且合并后的排序与逐个命名空间检索的结果一致。
+#[tokio::test]
+async fn test_collection_fanout_embeds_query_once_and_matches_serial() {
+    use mem_core::Embedder;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingEmbedder(AtomicUsize, std::sync::Mutex<Vec<Vec<String>>>);
+    #[async_trait::async_trait]
+    impl Embedder for CountingEmbedder {
+        fn model_id(&self) -> &str {
+            "counting-embedder"
+        }
+        fn dim(&self) -> usize {
+            1024
+        }
+        fn is_enabled(&self) -> bool {
+            true
+        }
+        async fn embed(&self, texts: &[String]) -> common::Result<Vec<Vec<f32>>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            self.1.lock().unwrap().push(texts.to_vec());
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let mut v = vec![0.0f32; 1024];
+                    for (i, b) in t.bytes().enumerate() {
+                        v[i % 1024] += (b as f32) * 0.01;
+                    }
+                    v
+                })
+                .collect())
+        }
+    }
+
+    let store = Arc::new(InMemoryHubStore::new());
+    let access = Arc::new(GrantChecker::new(store.clone()));
+    let embedder = Arc::new(CountingEmbedder(
+        AtomicUsize::new(0),
+        std::sync::Mutex::new(Vec::new()),
+    ));
+    let retriever = Arc::new(retrieval::HybridRetriever::new(
+        store.clone() as Arc<dyn mem_core::MemoryStore>,
+        embedder.clone(),
+        100,
+        100,
+        [0.5, 0.2, 0.1, 0.1, 0.1],
+        0.7,
+        500,
+    ));
+    let memory_svc = Arc::new(
+        mem_core::DefaultMemoryService::new(store.clone(), embedder.clone(), access.clone())
+            .with_retriever(retriever),
+    );
+    let d = ToolDispatcher::new(
+        memory_svc.clone(),
+        Arc::new(DefaultBackupService::new(store.clone(), access.clone())),
+        Arc::new(DefaultIntegrationService::new(
+            store.clone(),
+            access,
+            0.99,
+            100,
+        )),
+        store.clone(),
+    );
+    let auth = AuthCtx {
+        agent_id: "agent-a".to_string(),
+        account_id: common::BOOTSTRAP_ACCOUNT_ID,
+        scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        acl: Default::default(),
+    };
+
+    let nss = ["x9-ns-a", "x9-ns-b", "x9-ns-c", "x9-ns-d"];
+    for (idx, ns) in nss.iter().enumerate() {
+        for j in 0..3 {
+            let put = d
+                .dispatch(
+                    &auth,
+                    "memory_put",
+                    arg(json!({
+                        "namespace": ns, "kind": "fact",
+                        "content": format!("postgres pool tuning note {j} in {ns}"),
+                        "confidence": 0.5 + (j as f32) * 0.1 + (idx as f32) * 0.01
+                    })),
+                )
+                .await;
+            assert!(!put.is_error, "{put:?}");
+        }
+    }
+
+    // 用集合把四个命名空间绑在一起
+    let col = d
+        .dispatch(
+            &auth,
+            "memory_collection_upsert",
+            arg(json!({"name": "x9-col", "filter": {"namespaces": nss}})),
+        )
+        .await;
+    assert!(!col.is_error, "{col:?}");
+    mem_core::AgentStore::register_agent(
+        store.as_ref(),
+        &mem_core::AgentRegistration {
+            agent_id: auth.agent_id.clone(),
+            name: "agent-a".into(),
+            kind: "assistant".into(),
+            owner_account_id: common::BOOTSTRAP_ACCOUNT_ID,
+            client_secret: None,
+            redirect_uris: vec![],
+            max_scopes: vec![Scope::Read, Scope::Write, Scope::Admin],
+        },
+    )
+    .await
+    .unwrap();
+    let col_id = col.structured_content.as_ref().unwrap()["collection"]["id"].clone();
+    let bind = d
+        .dispatch(
+            &auth,
+            "memory_collection_bind",
+            arg(json!({"collection_id": col_id, "agent_id": "agent-a"})),
+        )
+        .await;
+    assert!(!bind.is_error, "col={col:?} bind={bind:?}");
+
+    embedder.0.store(0, Ordering::SeqCst);
+    let batch_res = memory_svc
+        .search_collection(
+            &auth,
+            &nss.iter()
+                .map(|ns| mem_core::SearchQuery {
+                    namespace: ns.to_string(),
+                    query_text: "postgres pool tuning".into(),
+                    top_k: 10,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        embedder.0.load(Ordering::SeqCst),
+        1,
+        "4 个命名空间的集合扇出只允许 1 次查询嵌入"
+    );
+    assert!(batch_res.0.is_empty());
+
+    embedder.0.store(0, Ordering::SeqCst);
+    let fanout = d
+        .dispatch(
+            &auth,
+            "memory_search",
+            arg(json!({"collection": "x9-col", "query_text": "postgres pool tuning", "top_k": 10})),
+        )
+        .await;
+    assert!(!fanout.is_error, "{fanout:?}");
+    // 注：hybrid 内部在传入 query_embedding 时不再调用 embed，整个 MCP 集合检索 embed 次数也为 1
+    assert_eq!(
+        embedder.0.load(Ordering::SeqCst),
+        1,
+        "MCP collection 检索全程 embed 调用次数为 1: calls={:?}",
+        embedder
+            .1
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+    );
+
+    // 串行逐个检索对照：排序后的 (id, score) 必须一致
+    let mut serial: Vec<(uuid::Uuid, f32)> = Vec::new();
+    for ns in &nss {
+        let rows = memory_svc
+            .search(
+                &auth,
+                mem_core::SearchQuery {
+                    namespace: ns.to_string(),
+                    query_text: "postgres pool tuning".into(),
+                    top_k: 10,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        for s in rows {
+            serial.push((s.item.id, s.score));
+        }
+    }
+    serial.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let batch_ids_scores: Vec<(uuid::Uuid, f32)> =
+        batch_res.1.iter().map(|s| (s.item.id, s.score)).collect();
+    assert_eq!(batch_ids_scores.len(), serial.len());
+    assert_eq!(
+        &batch_ids_scores[..10],
+        &serial[..10],
+        "截断到 top_k=10 的子集与顺序必须一致"
+    );
+    assert_eq!(batch_ids_scores, serial, "完整排序也必须一致");
+}

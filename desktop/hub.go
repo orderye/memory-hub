@@ -353,29 +353,15 @@ func (h *Hub) Start() error {
 	h.message = ""
 	h.mu.Unlock()
 
-	if err := server.Start(); err != nil {
+	localRes, err := runStartupConcurrent(server, authServer, func() (*mcpclient.Session, error) {
+		return h.startSession(bin, cfg, dsn, tokenSecret, embedKey)
+	}, dual, mcpHealthyURLLog(base), authHealthyURLLog(authBase))
+	if err != nil {
 		return h.fail(err)
 	}
-	log.Printf("启动：sidecar 已拉起，等待 %s", base+"/healthz")
-
-	// Both servers run the migrations when they connect, and two of them
-	// doing it at once conflict. The authorization server therefore
-	// starts only once the first one has finished its own.
-	if err := server.WaitHealthy(60 * time.Second); err != nil {
-		return h.fail(fmt.Errorf("MCP 服务未就绪: %w", err))
-	}
-	if err := authServer.Start(); err != nil {
-		return h.fail(fmt.Errorf("授权服务启动失败: %w", err))
-	}
-	log.Printf("启动：授权服务已拉起，等待 %s", authBase+"/healthz")
-	if err := authServer.WaitHealthy(60 * time.Second); err != nil {
-		return h.fail(fmt.Errorf("授权服务未就绪: %w", err))
-	}
-	log.Printf("启动：授权服务就绪（%s）", authBase)
+	log.Printf("启动：MCP 与授权服务均已就绪（%s）", authBase)
 
 	if dual {
-		// dualMcp：stdio 会话绑定到同一个受 Sidecar 监督的子进程管道上。
-		// 不另起第二个 mcp-server 进程；子进程重启后由 runDualPipeBridge 重绑。
 		dualStop := make(chan struct{})
 		h.mu.Lock()
 		h.local = nil
@@ -386,7 +372,7 @@ func (h *Hub) Start() error {
 		h.mu.Unlock()
 		go h.runDualPipeBridge(server, dualStop)
 	} else {
-		session, sessionErr := h.startSession(bin, cfg, dsn, tokenSecret, embedKey)
+		session, sessionErr := localRes.session, localRes.err
 		h.mu.Lock()
 		h.local, h.localErr = session, ""
 		if sessionErr != nil {
@@ -402,8 +388,6 @@ func (h *Hub) Start() error {
 			log.Printf("启动：本地会话不可用：%v", sessionErr)
 		}
 		if session != nil {
-			// The gate refuses writes until the session has bootstrapped, so
-			// bootstrap now rather than let the first write fail.
 			if err := h.bootstrap(); err != nil {
 				log.Printf("启动：%v", err)
 			}
@@ -1320,4 +1304,65 @@ func baseURL(bind string) string {
 		host = "127.0.0.1"
 	}
 	return "http://" + net.JoinHostPort(host, port)
+}
+
+// supervisedProcess 抽象 Hub 启动阶段对子进程监督器的需求，便于在测试中用替身验证并发时序。
+type supervisedProcess interface {
+	Start() error
+	WaitHealthy(timeout time.Duration) error
+}
+
+type localSessionStartResult struct {
+	session *mcpclient.Session
+	err     error
+}
+
+func mcpHealthyURLLog(base string) string {
+	return "启动：MCP sidecar 已并行拉起，等待 " + base + "/healthz"
+}
+func authHealthyURLLog(base string) string {
+	return "启动：授权服务已并行拉起，等待 " + base
+}
+
+// runStartupConcurrent 并行拉起 MCP 与 auth 并监督其就绪；非 dual 模式下本地 stdio 会话
+// 也在后台同时建立。任一步失败立即返回错误（调用方走 h.fail 清理子进程）。
+func runStartupConcurrent(
+	mcp supervisedProcess,
+	auth supervisedProcess,
+	startLocal func() (*mcpclient.Session, error),
+	dual bool,
+	mcpLog string,
+	authLog string,
+) (localSessionStartResult, error) {
+	log.Printf("%s", mcpLog)
+	if err := mcp.Start(); err != nil {
+		return localSessionStartResult{}, err
+	}
+	log.Printf("%s", authLog)
+	if err := auth.Start(); err != nil {
+		return localSessionStartResult{}, fmt.Errorf("授权服务启动失败: %w", err)
+	}
+
+	mcpHealthy := make(chan error, 1)
+	authHealthy := make(chan error, 1)
+	localCh := make(chan localSessionStartResult, 1)
+
+	go func() { mcpHealthy <- mcp.WaitHealthy(60 * time.Second) }()
+	go func() { authHealthy <- auth.WaitHealthy(60 * time.Second) }()
+	go func() {
+		if dual {
+			localCh <- localSessionStartResult{}
+			return
+		}
+		sess, sessErr := startLocal()
+		localCh <- localSessionStartResult{session: sess, err: sessErr}
+	}()
+
+	if err := <-mcpHealthy; err != nil {
+		return localSessionStartResult{}, fmt.Errorf("MCP 服务未就绪: %w", err)
+	}
+	if err := <-authHealthy; err != nil {
+		return localSessionStartResult{}, fmt.Errorf("授权服务未就绪: %w", err)
+	}
+	return <-localCh, nil
 }

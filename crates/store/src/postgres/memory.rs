@@ -73,6 +73,20 @@ impl mem_core::MemoryStore for PostgresHubStore {
         Self::entry_from_row_slim(&row)
     }
 
+    async fn get_many(&self, namespace: &str, ids: &[Uuid]) -> Result<Vec<MemoryEntry>> {
+        let sql = format!(
+            "select {} from memories where namespace = $1 and id = any($2::uuid[])",
+            Self::ENTRY_COLUMNS_NO_EMBEDDING
+        );
+        let rows = sqlx::query(&sql)
+            .bind(namespace)
+            .bind(ids.to_vec())
+            .fetch_all(&self.pool)
+            .await
+            .pg()?;
+        rows.iter().map(Self::entry_from_row_slim).collect()
+    }
+
     async fn get_by_key(&self, namespace: &str, key: &str) -> Result<Option<MemoryEntry>> {
         let sql = format!(
             r#"
@@ -395,6 +409,84 @@ impl mem_core::MemoryStore for PostgresHubStore {
         rows.iter().map(Self::entry_from_row_slim).collect()
     }
 
+    async fn l0_active_in_namespaces(
+        &self,
+        namespaces: &[String],
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>> {
+        if namespaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "select {} from memories where namespace = any($1::text[]) \
+             and retention_tier = 'L0' and status = 'active' \
+             order by array_position($1::text[], namespace), created_at, id limit $2",
+            Self::ENTRY_COLUMNS_NO_EMBEDDING
+        );
+        let rows = sqlx::query(&sql)
+            .bind(namespaces)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .pg()?;
+        rows.iter().map(Self::entry_from_row_slim).collect()
+    }
+
+    async fn retention_entries_in_namespace(&self, namespace: &str) -> Result<Vec<MemoryEntry>> {
+        // 分层策略只消费元数据；不回传 content / metadata / tags
+        let rows = sqlx::query(
+            "select id, namespace, kind, status, layer, pinned, valid_until, \
+                    updated_at, last_accessed_at, spaced_access_count, retention_tier \
+             from memories where namespace = $1 order by created_at, id",
+        )
+        .bind(namespace)
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        rows.iter()
+            .map(|r| {
+                let kind: String = r.try_get("kind").pg()?;
+                let status: String = r.try_get("status").pg()?;
+                let layer_str: Option<String> = r.try_get("layer").pg()?;
+                let layer = match layer_str.as_deref() {
+                    Some(s) => Some(mapping::parse_layer(s)?),
+                    None => None,
+                };
+                let updated_at: DateTime<Utc> = r.try_get("updated_at").pg()?;
+                let tier_str: String = r.try_get("retention_tier").pg()?;
+                Ok(MemoryEntry {
+                    id: r.try_get("id").pg()?,
+                    namespace: r.try_get("namespace").pg()?,
+                    key: None,
+                    kind: mapping::parse_kind(&kind)?,
+                    content: String::new(),
+                    tags: Vec::new(),
+                    metadata: serde_json::Value::Null,
+                    embedding: None,
+                    embedding_model: None,
+                    source_agent: String::new(),
+                    confidence: 0.0,
+                    status: mapping::parse_status(&status)?,
+                    version: 0,
+                    expires_at: None,
+                    merged_into: None,
+                    created_at: updated_at,
+                    updated_at,
+                    scene: None,
+                    layer,
+                    valid_from: None,
+                    valid_until: r.try_get("valid_until").pg()?,
+                    occurred_at: None,
+                    provenance: mem_core::Provenance::UserStated,
+                    pinned: r.try_get("pinned").pg()?,
+                    last_accessed_at: r.try_get("last_accessed_at").pg()?,
+                    spaced_access_count: r.try_get::<i32, _>("spaced_access_count").pg()? as u32,
+                    retention_tier: mem_core::RetentionTier::parse(&tier_str).unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
     /// 有上限的命名空间条目扫描：SQL 层 `ORDER BY updated_at DESC LIMIT`，
     /// 避免传输超大结果集；最近更新优先（认知查重的比对语义，见 trait 文档）
     async fn all_in_namespace_limited(
@@ -436,67 +528,83 @@ impl mem_core::MemoryStore for PostgresHubStore {
     }
 
     async fn versions(&self, id: Uuid) -> Result<Vec<MemoryVersion>> {
-        let rows = sqlx::query(
-            r#"
-            select memory_id, version, content, tags, metadata, confidence, changed_by, change_type, changed_at,
-                   scene, layer, valid_from, valid_until, occurred_at
-            from memory_versions where memory_id = $1 order by version
-            "#,
-        )
+        let rows = sqlx::query(&format!(
+            "select {} from memory_versions where memory_id = $1 order by version",
+            Self::VERSION_COLUMNS
+        ))
         .bind(id)
         .fetch_all(&self.pool)
         .await
         .pg()?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        for r in &rows {
-            let change: String = r.try_get("change_type").pg()?;
-            let scene_str: Option<String> = r.try_get("scene").pg()?;
-            let layer_str: Option<String> = r.try_get("layer").pg()?;
-            let scene = match scene_str.as_deref() {
-                Some(s) => Some(mapping::parse_scene(s)?),
-                None => None,
-            };
-            let layer = match layer_str.as_deref() {
-                Some(s) => Some(mapping::parse_layer(s)?),
-                None => None,
-            };
-            let valid_from: Option<DateTime<Utc>> = r.try_get("valid_from").pg()?;
-            let valid_until: Option<DateTime<Utc>> = r.try_get("valid_until").pg()?;
-            let occurred_at: Option<DateTime<Utc>> = r.try_get("occurred_at").pg()?;
-            out.push(MemoryVersion {
-                memory_id: r.try_get("memory_id").pg()?,
-                version: r.try_get("version").pg()?,
-                content: r.try_get("content").pg()?,
-                tags: r.try_get("tags").pg()?,
-                metadata: r.try_get("metadata").pg()?,
-                confidence: r.try_get("confidence").pg()?,
-                changed_by: r.try_get("changed_by").pg()?,
-                change_type: mapping::parse_version_change(&change)?,
-                changed_at: r.try_get("changed_at").pg()?,
-                scene,
-                layer,
-                valid_from,
-                valid_until,
-                occurred_at,
-            });
-        }
-        Ok(out)
+        rows.iter().map(Self::version_from_row).collect()
     }
 
     async fn all_versions_in_namespace(&self, namespace: &str) -> Result<Vec<MemoryVersion>> {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "select memory_id from memory_versions where memory_id in (select id from memories where namespace = $1) order by memory_id, version",
-        )
+        // 单条 JOIN。此前先取 memory_id 列表再逐条查询：既多出与条目数相同的往返，
+        // 列表又按版本行重复返回同一个 id，条目有 v 个版本时输出 v² 行并进入备份载荷。
+        // 两张表都有 version 列，选列必须带表别名。
+        let columns = Self::VERSION_COLUMNS
+            .split(", ")
+            .map(|c| format!("v.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows = sqlx::query(&format!(
+            "select {columns} from memory_versions v join memories m on m.id = v.memory_id
+             where m.namespace = $1 order by v.memory_id, v.version"
+        ))
         .bind(namespace)
         .fetch_all(&self.pool)
         .await
         .pg()?;
-        let mut versions = Vec::new();
-        for id in ids {
-            versions.extend(self.versions(id).await?);
-        }
-        Ok(versions)
+        rows.iter().map(Self::version_from_row).collect()
+    }
+
+    async fn namespace_stats(
+        &self,
+        namespace: &str,
+        expiring_before: DateTime<Utc>,
+    ) -> Result<MemoryStats> {
+        // 单条聚合。此前 4 次计数加一次全量加载：整命名空间物化只为算分布与 24h 内到期数。
+        // CTE 被引用三次，PostgreSQL 只物化一次，基表只扫一遍。
+        let row = sqlx::query(
+            r#"
+            with s as (
+                select status, kind, source_agent, expires_at from memories where namespace = $1
+            )
+            select
+              count(*) as total,
+              count(*) filter (where status = 'active') as active,
+              count(*) filter (where status = 'archived') as archived,
+              count(*) filter (where status = 'merged') as merged,
+              count(*) filter (
+                  where status = 'active' and expires_at is not null and expires_at <= $2
+              ) as expiring_24h,
+              (select coalesce(jsonb_object_agg(kind::text, n), '{}'::jsonb)
+                 from (select kind, count(*) as n from s group by kind) k) as by_kind,
+              (select coalesce(jsonb_object_agg(source_agent, n), '{}'::jsonb)
+                 from (select source_agent, count(*) as n from s group by source_agent) a) as by_agent
+            from s
+            "#,
+        )
+        .bind(namespace)
+        .bind(expiring_before)
+        .fetch_one(&self.pool)
+        .await
+        .pg()?;
+        let by_kind: serde_json::Value = row.get("by_kind");
+        let by_agent: serde_json::Value = row.get("by_agent");
+        Ok(MemoryStats {
+            namespace: namespace.to_string(),
+            total: row.get::<i64, _>("total") as usize,
+            active: row.get::<i64, _>("active") as usize,
+            archived: row.get::<i64, _>("archived") as usize,
+            merged: row.get::<i64, _>("merged") as usize,
+            by_kind: serde_json::from_value(by_kind)
+                .map_err(|e| HubError::Internal(anyhow::anyhow!("统计分布反序列化失败: {e}")))?,
+            by_agent: serde_json::from_value(by_agent)
+                .map_err(|e| HubError::Internal(anyhow::anyhow!("统计分布反序列化失败: {e}")))?,
+            expiring_24h: row.get::<i64, _>("expiring_24h") as usize,
+        })
     }
 
     async fn archive_expired(&self, now: DateTime<Utc>) -> Result<usize> {

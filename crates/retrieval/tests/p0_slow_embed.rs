@@ -106,11 +106,66 @@ async fn slow_embedding_timeout_does_not_discard_completed_fts() {
         min_provenance: None,
         include_superseded: false,
         tier_scope: None,
+        ..Default::default()
     };
     let hits = retriever.search(&auth, &q).await.unwrap();
     assert!(
         hits.iter().any(|h| h.item.id == target.id),
         "expected FTS target hit, got {:?}",
+        hits.iter().map(|h| &h.item.content).collect::<Vec<_>>()
+    );
+}
+
+/// 嵌入超时且 FTS 无词法命中：必须返回空结果。
+/// 回归：此前向量分支超时即触发列表兜底，`min_score` 低于 0.5 的调用会拿到
+/// 得分为 0.5 的无关条目，且应答未标注为不可靠。
+#[tokio::test]
+async fn slow_embedding_timeout_without_lexical_match_returns_empty() {
+    let store = Arc::new(InMemoryHubStore::new());
+    for i in 0..5 {
+        store
+            .insert_initial(&item("ns", &format!("garden tomato salad {i}"), 0))
+            .await
+            .unwrap();
+    }
+    let retriever = HybridRetriever::new(
+        store,
+        Arc::new(DelayedEmbedder {
+            delay: Duration::from_millis(200),
+        }),
+        100,
+        100,
+        [0.50, 0.20, 0.10, 0.10, 0.10],
+        0.7,
+        50,
+    );
+    let auth = AuthCtx::new(
+        "agent-a".to_string(),
+        common::BOOTSTRAP_ACCOUNT_ID,
+        Default::default(),
+        Default::default(),
+    );
+    let q = SearchQuery {
+        namespace: "ns".to_string(),
+        query_text: "kestrel".to_string(),
+        kinds: None,
+        tags: None,
+        top_k: 5,
+        include_archived: false,
+        // 零阈值是暴露面所在：默认阈值会把兜底条目按分数滤掉，掩盖兜底行为
+        min_score: Some(0.0),
+        scene: None,
+        layer: None,
+        valid_at: None,
+        min_provenance: None,
+        include_superseded: false,
+        tier_scope: None,
+        ..Default::default()
+    };
+    let hits = retriever.search(&auth, &q).await.unwrap();
+    assert!(
+        hits.is_empty(),
+        "嵌入超时且无词法命中时不得返回列表兜底，got {:?}",
         hits.iter().map(|h| &h.item.content).collect::<Vec<_>>()
     );
 }
@@ -166,6 +221,7 @@ async fn pg_slow_embedding_timeout_does_not_discard_completed_fts() {
         min_provenance: None,
         include_superseded: false,
         tier_scope: None,
+        ..Default::default()
     };
     let hits = retriever.search(&auth, &q).await.unwrap();
     assert!(

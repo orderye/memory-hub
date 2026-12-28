@@ -192,6 +192,16 @@ impl EvaService {
         {
             return Ok(active);
         }
+        self.seed_charter_version(account_id, target, actor).await
+    }
+
+    /// 已知某目标没有 active 版本时直接写入 v1 种子，不再复查存储。
+    async fn seed_charter_version(
+        &self,
+        account_id: &str,
+        target: CharterTarget,
+        actor: &str,
+    ) -> Result<EvaCharterVersion> {
         let content = seed_content(target).to_string();
         let sha256 = sha256_hex(&content);
         let policy_yaml = match target {
@@ -230,14 +240,15 @@ impl EvaService {
             verify_read_only_integrity(SEED_BASELINE_MD, SEED_ANTI_CORRUPTION_MD)
                 .map_err(|e| HubError::Internal(anyhow::anyhow!(e)))?;
 
-        let (governance_mode, governance_initialized) =
-            self.effective_governance_mode(account_id).await?;
+        // 治理记录一次读取同时供模式判定与宪法确认状态使用
+        let gov_record = self.store.get_governance_mode(account_id).await?;
+        let (governance_mode, governance_initialized) = match &gov_record {
+            Some(rec) => (rec.mode, true),
+            None => (self.default_mode, false),
+        };
         // `BL-13`：账户确认过的宪法必须与当前二进制一致；变更后要求重新确认
         let constitution_sha256 = constitution_fingerprint();
-        let requires_reacknowledge = self
-            .store
-            .get_governance_mode(account_id)
-            .await?
+        let requires_reacknowledge = gov_record
             .and_then(|r| r.constitution_sha256)
             .is_some_and(|confirmed| confirmed != constitution_sha256);
 
@@ -259,9 +270,22 @@ impl EvaService {
             },
         ];
 
+        // 先一次取回全部已存在的 active 版本；只为尚未初始化的目标执行种子写入
+        let mut active: Vec<EvaCharterVersion> =
+            self.store.get_active_charter_versions(account_id).await?;
         let mut agent_charter = String::new();
         for target in CharterTarget::mutable_targets() {
-            let ver = self.ensure_seeded(account_id, *target, agent_id).await?;
+            let found = active
+                .iter()
+                .position(|v| v.target == *target)
+                .map(|i| active.swap_remove(i));
+            let ver = match found {
+                Some(v) => v,
+                None => {
+                    self.seed_charter_version(account_id, *target, agent_id)
+                        .await?
+                }
+            };
             if *target == CharterTarget::Agent {
                 agent_charter = crate::redaction::redact(&ver.content).text;
             }

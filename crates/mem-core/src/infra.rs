@@ -7,13 +7,13 @@ use crate::domain::{
     BackupRecord, ChatCognitiveInput, CodingRevision, CodingThread, CognitiveCandidate,
     CognitiveProposalRecord, CognitiveProposalStatus, CollectionBinding, ContextCacheEntry,
     ContextFeedback, ContextFeedbackStats, DreamRun, DreamSessionSummary, DreamTranscript,
-    EvidenceSourceKind, ExperienceStatus, ExperienceVersion, IntegrationProposal, LlmUsageEvent,
-    LlmUsageStats, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter,
-    MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryTask,
-    MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord, NamespaceInfo,
-    NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence, NewExperienceVersion,
-    NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus, ProposalStatus, Scored,
-    TaskStatus,
+    EvidenceSourceKind, ExperienceStatus, ExperienceVersion, IntegrationKind, IntegrationProposal,
+    LlmUsageEvent, LlmUsageStats, MemoryCollection, MemoryEntry, MemoryEvidence, MemoryExperience,
+    MemoryFilter, MemoryPage, MemoryPageLink, MemoryRelation, MemoryRelationKind, MemoryStats,
+    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
+    NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
+    ProposalStatus, Scored, TaskStatus,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -54,6 +54,20 @@ pub trait MemoryStore: Send + Sync {
 
     /// 按 ID 读取（含任意状态）
     async fn get(&self, namespace: &str, id: uuid::Uuid) -> Result<MemoryEntry>;
+
+    /// 按 ID 批量读取（含任意状态）；不存在的 ID 在结果中缺席，不视为错误。
+    /// 默认实现逐个 `get`，覆盖实现应一次往返取回。
+    async fn get_many(&self, namespace: &str, ids: &[uuid::Uuid]) -> Result<Vec<MemoryEntry>> {
+        let mut out = Vec::new();
+        for id in ids {
+            match self.get(namespace, *id).await {
+                Ok(entry) => out.push(entry),
+                Err(common::HubError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
+    }
 
     /// 按业务键读取
     async fn get_by_key(&self, namespace: &str, key: &str) -> Result<Option<MemoryEntry>>;
@@ -191,12 +205,95 @@ pub trait MemoryStore: Send + Sync {
         ids: &[uuid::Uuid],
     ) -> Result<Vec<(uuid::Uuid, Vec<f32>)>>;
 
+    /// 分层刷新用的瘦扫描：只返回计算 `evaluate_retention` 所需的元数据字段
+    /// （id、kind、status、layer、pinned、valid_until、updated_at、last_accessed_at、
+    /// spaced_access_count、retention_tier 与 namespace），不携带 `content` / `tags` /
+    /// `metadata` 等大字段（这些字段在返回值中为空默认值，调用方不得使用）。
+    async fn retention_entries_in_namespace(&self, namespace: &str) -> Result<Vec<MemoryEntry>> {
+        // 默认实现走全量加载，覆盖实现应只 SELECT 所需列
+        self.all_in_namespace(namespace, true).await
+    }
+
     /// 命名空间下全部条目（备份与整合扫描用；merged 可排除）
     async fn all_in_namespace(
         &self,
         namespace: &str,
         include_merged: bool,
     ) -> Result<Vec<MemoryEntry>>;
+
+    /// 按给定命名空间顺序取 L0 且 active 的条目，至多 `limit` 条（`eva_bootstrap` 热核用）。
+    /// 命名空间内沿用 `all_in_namespace(ns, true)` 的顺序；默认实现逐个命名空间全量加载，
+    /// 覆盖实现应以单条查询返回相同顺序。
+    async fn l0_active_in_namespaces(
+        &self,
+        namespaces: &[String],
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>> {
+        let mut out = Vec::new();
+        for namespace in namespaces {
+            for e in self.all_in_namespace(namespace, true).await? {
+                if out.len() >= limit {
+                    return Ok(out);
+                }
+                if e.retention_tier != crate::domain::RetentionTier::L0
+                    || e.status != crate::domain::MemoryStatus::Active
+                {
+                    continue;
+                }
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 命名空间统计（`memory_stats` 用）：总数、各状态数、按类型与来源 Agent 的分布，
+    /// 以及 `expires_at` 不晚于 `expiring_before` 的 active 条数。
+    /// 默认实现用 4 次计数加一次全量加载；覆盖实现应以单条聚合返回相同结构。
+    async fn namespace_stats(
+        &self,
+        namespace: &str,
+        expiring_before: DateTime<Utc>,
+    ) -> Result<MemoryStats> {
+        let count_with = |statuses: Option<Vec<crate::domain::MemoryStatus>>| MemoryFilter {
+            namespace: Some(namespace.to_string()),
+            statuses,
+            ..Default::default()
+        };
+        let total = self.count(&count_with(None)).await?;
+        let active = self
+            .count(&count_with(Some(vec![crate::domain::MemoryStatus::Active])))
+            .await?;
+        let archived = self
+            .count(&count_with(Some(vec![
+                crate::domain::MemoryStatus::Archived,
+            ])))
+            .await?;
+        let merged = self
+            .count(&count_with(Some(vec![crate::domain::MemoryStatus::Merged])))
+            .await?;
+        let mut by_kind = std::collections::HashMap::new();
+        let mut by_agent = std::collections::HashMap::new();
+        let mut expiring_24h = 0;
+        for e in self.all_in_namespace(namespace, true).await? {
+            *by_kind.entry(e.kind.as_str().to_string()).or_insert(0) += 1;
+            *by_agent.entry(e.source_agent.clone()).or_insert(0) += 1;
+            if e.status == crate::domain::MemoryStatus::Active
+                && e.expires_at.is_some_and(|exp| exp <= expiring_before)
+            {
+                expiring_24h += 1;
+            }
+        }
+        Ok(MemoryStats {
+            namespace: namespace.to_string(),
+            total,
+            active,
+            archived,
+            merged,
+            by_kind,
+            by_agent,
+            expiring_24h,
+        })
+    }
 
     /// 有上限的命名空间条目扫描（认知查重用）：最多返回 `limit` 条**最近更新**的
     /// 条目，避免命名空间条目爆炸时全量加载。
@@ -428,6 +525,31 @@ pub trait IntegrationStore: Send + Sync {
         self.save_proposal(proposal).await?;
         Ok(CreateProposalOutcome::Created)
     }
+
+    /// 与给定条目关联的未决冲突提案，返回 `(proposal_id, memory_id)`，按提案创建时间降序。
+    /// 检索结果标注 `has_open_conflict` 用。默认实现读取全部未决提案后在内存过滤；
+    /// 覆盖实现应在 SQL 侧按条目 id 过滤并只取这两列。
+    async fn open_conflict_links(
+        &self,
+        namespace: &str,
+        memory_ids: &[uuid::Uuid],
+    ) -> Result<Vec<(uuid::Uuid, uuid::Uuid)>> {
+        let mut links = Vec::new();
+        for p in self
+            .list_proposals(namespace, Some(ProposalStatus::Open))
+            .await?
+        {
+            if p.kind != IntegrationKind::Conflict {
+                continue;
+            }
+            for mid in &p.member_ids {
+                if memory_ids.contains(mid) {
+                    links.push((p.id, *mid));
+                }
+            }
+        }
+        Ok(links)
+    }
 }
 
 /// 创建 open 提案的结果
@@ -546,6 +668,16 @@ pub trait MemoryPageStore: Send + Sync {
 
     async fn list_page_links(&self, page_id: uuid::Uuid) -> Result<Vec<MemoryPageLink>>;
 
+    /// 多个页面的链接（上下文重建用）。默认实现逐页调用 `list_page_links`，
+    /// 覆盖实现应一次往返取回。
+    async fn list_page_links_batch(&self, page_ids: &[uuid::Uuid]) -> Result<Vec<MemoryPageLink>> {
+        let mut out = Vec::new();
+        for page_id in page_ids {
+            out.extend(self.list_page_links(*page_id).await?);
+        }
+        Ok(out)
+    }
+
     async fn delete_page(&self, namespace: &str, id: uuid::Uuid) -> Result<()>;
 
     /// 把引用了该记忆的页面标记为 stale，返回受影响页数。
@@ -652,6 +784,18 @@ pub trait GrantStore: Send + Sync {
     async fn get_namespace(&self, namespace: &str) -> Result<Option<NamespaceInfo>>;
     /// 全部命名空间注册信息
     async fn list_namespace_infos(&self) -> Result<Vec<NamespaceInfo>>;
+    /// 某 Agent 可读的命名空间，按名称升序。令牌路径的可见性枚举走这里，
+    /// 避免先读全库命名空间再逐个查授权。默认实现组合现有两次调用以保持非 PG 存储兼容；
+    /// 覆盖实现必须与默认实现返回相同集合与顺序（授权行精确匹配）。
+    async fn list_readable_namespaces(&self, agent_id: &AgentId) -> Result<Vec<NamespaceInfo>> {
+        let mut visible = Vec::new();
+        for info in self.list_namespace_infos().await? {
+            if self.can_read(&info.namespace, agent_id).await? {
+                visible.push(info);
+            }
+        }
+        Ok(visible)
+    }
     /// 授予/更新授权（幂等 upsert）
     async fn grant(&self, record: &NamespaceGrantRecord) -> Result<()>;
     async fn revoke(&self, namespace: &str, agent_id: &AgentId) -> Result<()>;
@@ -1205,6 +1349,22 @@ pub trait EvaStore: Send + Sync {
         target: crate::domain::CharterTarget,
     ) -> Result<Option<crate::domain::EvaCharterVersion>>;
 
+    /// 账户下各目标的 active 规程版本，每个目标至多一条（最高版本）。
+    /// 默认实现逐个目标调用 `get_active_charter_version`；覆盖实现应一次取回。
+    async fn get_active_charter_versions(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaCharterVersion>> {
+        let mut out = Vec::new();
+        for target in crate::domain::CharterTarget::all() {
+            let target = *target;
+            if let Some(v) = self.get_active_charter_version(account_id, target).await? {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+
     async fn list_charter_versions(
         &self,
         account_id: &str,
@@ -1286,6 +1446,22 @@ pub trait EvaStore: Send + Sync {
         name: &str,
         version: &str,
     ) -> Result<Option<crate::domain::EvaToolVersion>>;
+
+    /// 按 `(name, version)` 批量读取工具版本快照；缺席的引用不出现在结果里。
+    /// 默认实现逐对调用 `get_tool_version`；覆盖实现应一次取回。
+    async fn get_tool_versions(
+        &self,
+        account_id: &str,
+        refs: &[(String, String)],
+    ) -> Result<Vec<crate::domain::EvaToolVersion>> {
+        let mut out = Vec::new();
+        for (name, version) in refs {
+            if let Some(v) = self.get_tool_version(account_id, name, version).await? {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
 
     async fn activate_tool_version(
         &self,

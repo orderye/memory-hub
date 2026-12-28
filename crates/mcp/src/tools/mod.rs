@@ -185,21 +185,19 @@ impl ToolDispatcher {
         if !auth.has_scope(&Scope::Read) {
             return ToolCallResult::error(&HubError::InsufficientScope);
         }
-        let mut infos = match self.store.list_namespace_infos().await {
-            Ok(infos) => infos,
-            Err(err) => return ToolCallResult::error(&err),
-        };
-        if !auth.acl.read_namespaces.contains("*") {
-            let mut visible = Vec::with_capacity(infos.len());
-            for info in infos {
-                match self.store.can_read(&info.namespace, &auth.agent_id).await {
-                    Ok(true) => visible.push(info),
-                    Ok(false) => {}
-                    Err(err) => return ToolCallResult::error(&err),
-                }
+        // 通配 ACL（仅本地代理）看全部；令牌路径由存储层一次查出可读集合，
+        // 不再先读全库命名空间再逐个查授权（往返数随全库命名空间数线性增长）。
+        let mut infos = if auth.acl.read_namespaces.contains("*") {
+            match self.store.list_namespace_infos().await {
+                Ok(infos) => infos,
+                Err(err) => return ToolCallResult::error(&err),
             }
-            infos = visible;
-        }
+        } else {
+            match self.store.list_readable_namespaces(&auth.agent_id).await {
+                Ok(infos) => infos,
+                Err(err) => return ToolCallResult::error(&err),
+            }
+        };
         infos.sort_by(|left, right| left.namespace.cmp(&right.namespace));
         ToolCallResult::success(json!(infos))
     }

@@ -109,6 +109,23 @@ impl mem_core::GrantStore for PostgresHubStore {
         .fetch_one(&mut *tx)
         .await
         .pg()?;
+        // READ COMMITTED 下整条语句共用开始时的快照：同一 Agent 并发首写时，后到事务的
+        // `ins` 因冲突返回 0 行，且看不到先到事务在锁等待期间提交的授权行。返回 false 前
+        // 用新语句复核一次，快路径已命中的调用不会走到这里。
+        let can_write = can_write
+            || sqlx::query_scalar::<_, bool>(
+                r#"
+                select exists(
+                    select 1 from namespace_grants
+                    where namespace = $1 and agent_id = $2 and can_write
+                )
+                "#,
+            )
+            .bind(namespace)
+            .bind(agent_id)
+            .fetch_one(&mut *tx)
+            .await
+            .pg()?;
         tx.commit().await.pg()?;
         Ok(can_write)
     }
@@ -132,6 +149,32 @@ impl mem_core::GrantStore for PostgresHubStore {
         let rows = sqlx::query(
             "select namespace, owner_agent, created_at from namespaces order by namespace",
         )
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        Ok(rows
+            .iter()
+            .map(|r| NamespaceInfo {
+                namespace: r.get("namespace"),
+                owner_agent: r.get("owner_agent"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    async fn list_readable_namespaces(&self, agent_id: &AgentId) -> Result<Vec<NamespaceInfo>> {
+        let rows = sqlx::query(
+            r#"
+            select n.namespace, n.owner_agent, n.created_at
+            from namespaces n
+            where exists (
+                select 1 from namespace_grants g
+                where g.namespace = n.namespace and g.agent_id = $1 and g.can_read
+            )
+            order by n.namespace
+            "#,
+        )
+        .bind(agent_id)
         .fetch_all(&self.pool)
         .await
         .pg()?;

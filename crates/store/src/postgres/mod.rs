@@ -23,8 +23,8 @@ use mem_core::{
     ExperienceChangeKind, ExperienceStatus, ExperienceStore, ExperienceVersion, IntegrationKind,
     IntegrationProposal, LlmUsageEvent, LlmUsageStats, LlmUsageStore, MemoryCollection,
     MemoryEntry, MemoryEvidence, MemoryExperience, MemoryFilter, MemoryKind, MemoryPage,
-    MemoryPageLink, MemoryPageStore, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStatus,
-    MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
+    MemoryPageLink, MemoryPageStore, MemoryRelation, MemoryRelationKind, MemoryScene, MemoryStats,
+    MemoryStatus, MemoryTask, MemoryTaskExperience, MemoryVersion, Namespace, NamespaceGrantRecord,
     NamespaceInfo, NewCodingRevision, NewCodingThread, NewDreamTranscript, NewEvidence,
     NewExperienceVersion, NewMemoryExperience, NewMemoryRelation, NewMemoryTask, PageStatus,
     ProposalStatus, RelationStore, Scored, SessionRecord, TaskStatus, TaskStore, VersionChange,
@@ -516,13 +516,15 @@ impl PostgresHubStore {
 
     /// 应用未执行过的迁移（版本化账本）。
     ///
-    /// 每个迁移在独立事务内：先取 `pg_advisory_xact_lock(MIGRATION_ADVISORY_LOCK_KEY)`，
-    /// 再查账本——查账与 DDL/记账同处锁保护下，消除 check-then-act 竞态。
-    /// 并发进程在锁上排队，拿到锁后看到账本已记录即提交空事务跳过；
-    /// 锁随事务结束自动释放，无需手动 unlock。
+    /// 稳态快路径：一次 count 确认全部目标版本已记账后直接返回，不取咨询锁。
+    /// 慢路径（账本缺表或缺版本）：在**同一条专用连接**上全程持有会话级
+    /// `pg_advisory_lock`，锁内一次读回账本全集，只对缺失版本逐个开事务执行
+    /// DDL 与记账并提交。相比此前每个版本一个事务、每个事务重新 `set local` +
+    /// 取锁 + 单版本查账本，升级后首个进程的 SQL 往返从约 3×M 降到约 10+M。
+    ///
+    /// 锁随连接存活（`pg_advisory_lock` 是会话级锁）：正常路径显式解锁，报错或
+    /// 进程异常退出时由连接断开释放，绝不因错误把带锁连接退回连接池。
     async fn run_migrations(&self) -> Result<()> {
-        // 稳态快路径：所有目标版本均已在账本中（账本行与 DDL 同事务提交），
-        // 无需开启 28 个事务、获取咨询锁再逐个重查。缺表或缺版本时落到下方原锁内慢路径。
         let expected_versions: Vec<String> =
             MIGRATIONS.iter().map(|(v, _)| (*v).to_string()).collect();
         let applied_result: std::result::Result<i64, sqlx::Error> = sqlx::query_scalar(
@@ -547,19 +549,51 @@ impl PostgresHubStore {
             }
         }
 
-        // 账本建表与首个迁移同处一把锁下：并发进程同时 create table
-        // 虽有 if not exists，但 PG 的 create table 并非完全无竞态
-        // （并行建表/建索引可能撞 pg_type 唯一键 23505），一并串行化。
-        let mut tx = self.pool.begin().await.pg()?;
-        sqlx::query("set local statement_timeout = 0")
-            .execute(&mut *tx)
+        // 固定一条专用池连接跑完整个慢路径：会话级咨询锁在连接生命周期内有效，
+        // 避免 `pool.begin()` 跨事务漂移连接导致锁保护失效。
+        let mut conn = self.pool.acquire().await.pg()?;
+        let prev_timeout: String = sqlx::query_scalar("show statement_timeout")
+            .fetch_one(&mut *conn)
             .await
             .pg()?;
-        sqlx::query("select pg_advisory_xact_lock($1)")
+        sqlx::query("select set_config('statement_timeout', '0', false)")
+            .execute(&mut *conn)
+            .await
+            .pg()?;
+        sqlx::query("select pg_advisory_lock($1)")
             .bind(MIGRATION_ADVISORY_LOCK_KEY)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await
             .pg()?;
+
+        let mut conn = Some(conn);
+        let slow_result = self
+            .run_migrations_locked(conn.as_mut().expect("conn present"))
+            .await;
+        // 无论成功失败都先显式释放会话级锁；若解锁本身失败则关闭物理连接，绝不带锁入池。
+        let unlocked = sqlx::query("select pg_advisory_unlock($1)")
+            .bind(MIGRATION_ADVISORY_LOCK_KEY)
+            .execute(&mut **conn.as_mut().expect("conn present"))
+            .await
+            .is_ok();
+        if !unlocked {
+            if let Some(c) = conn.take() {
+                c.close().await.ok();
+            }
+        }
+        // 恢复原会话 statement_timeout，避免把 '0' 留在池连接会话里
+        sqlx::query("select set_config('statement_timeout', $1, false)")
+            .bind(&prev_timeout)
+            .execute(&mut **conn.as_mut().expect("conn present"))
+            .await
+            .ok();
+        slow_result
+    }
+
+    async fn run_migrations_locked(
+        &self,
+        conn: &mut sqlx::pool::PoolConnection<sqlx::Postgres>,
+    ) -> Result<()> {
         sqlx::query(
             r#"
             create table if not exists _hub_migrations (
@@ -568,39 +602,26 @@ impl PostgresHubStore {
             )
             "#,
         )
-        .execute(&mut *tx)
+        .execute(&mut **conn)
         .await
         .pg()?;
-        tx.commit().await.pg()?;
+
+        // 锁内一次读取全部已记账版本；锁持有期间不会有其它进程写入新账本行
+        let applied_rows: Vec<String> = sqlx::query_scalar("select version from _hub_migrations")
+            .fetch_all(&mut **conn)
+            .await
+            .pg()?;
+        let applied: std::collections::HashSet<String> = applied_rows.into_iter().collect();
 
         for (version, sql) in MIGRATIONS {
-            let mut tx = self.pool.begin().await.pg()?;
-            // 迁移可能包含索引构建，远超常规语句超时；本事务内关闭超时限制
-            sqlx::query("set local statement_timeout = 0")
-                .execute(&mut *tx)
-                .await
-                .pg()?;
-            // 事务级咨询锁：串行化并发进程的迁移执行。
-            // set local 必须先于锁获取，避免锁等待本身被超时打断。
-            sqlx::query("select pg_advisory_xact_lock($1)")
-                .bind(MIGRATION_ADVISORY_LOCK_KEY)
-                .execute(&mut *tx)
-                .await
-                .pg()?;
-            // 账本检查在锁内重读：拿到锁时若前一个进程已记账，此处即命中
-            let applied: Option<String> =
-                sqlx::query_scalar("select version from _hub_migrations where version = $1")
-                    .bind(version)
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .pg()?;
-            if applied.is_some() {
-                // 已应用：提交空事务（同时释放 xact 锁）并跳过
-                tx.commit().await.pg()?;
+            if applied.contains(*version) {
                 continue;
             }
-
-            // 迁移脚本按语句顺序整体执行；DDL 幂等（if not exists）
+            // 在持有会话级锁的同一条连接上开事务：既保证 DDL/账本写入受锁保护，
+            // 又不会因为池上限为 1（锁连接已占住唯一池槽）而死等连接。
+            let mut tx = sqlx::Connection::begin(&mut **conn).await.pg()?;
+            // DDL 与账本行同处一个事务：崩溃时该版本整体回滚，下次启动重新执行；
+            // 已完成提交的版本留在账本中，下次只执行剩余缺失版本（断点恢复语义不变）。
             for stmt in split_sql_statements(sql) {
                 let trimmed = stmt.trim();
                 if trimmed.is_empty() {
@@ -1208,6 +1229,42 @@ impl PostgresHubStore {
         .await
         .pg()?;
         Ok(())
+    }
+
+    /// `memory_versions` 的列清单（单条与按命名空间批量读取共用）
+    const VERSION_COLUMNS: &'static str = "memory_id, version, content, tags, metadata, confidence, changed_by, change_type, changed_at, scene, layer, valid_from, valid_until, occurred_at";
+
+    fn version_from_row(r: &PgRow) -> Result<MemoryVersion> {
+        let change: String = r.try_get("change_type").pg()?;
+        let scene_str: Option<String> = r.try_get("scene").pg()?;
+        let layer_str: Option<String> = r.try_get("layer").pg()?;
+        let scene = match scene_str.as_deref() {
+            Some(s) => Some(mapping::parse_scene(s)?),
+            None => None,
+        };
+        let layer = match layer_str.as_deref() {
+            Some(s) => Some(mapping::parse_layer(s)?),
+            None => None,
+        };
+        let valid_from: Option<DateTime<Utc>> = r.try_get("valid_from").pg()?;
+        let valid_until: Option<DateTime<Utc>> = r.try_get("valid_until").pg()?;
+        let occurred_at: Option<DateTime<Utc>> = r.try_get("occurred_at").pg()?;
+        Ok(MemoryVersion {
+            memory_id: r.try_get("memory_id").pg()?,
+            version: r.try_get("version").pg()?,
+            content: r.try_get("content").pg()?,
+            tags: r.try_get("tags").pg()?,
+            metadata: r.try_get("metadata").pg()?,
+            confidence: r.try_get("confidence").pg()?,
+            changed_by: r.try_get("changed_by").pg()?,
+            change_type: mapping::parse_version_change(&change)?,
+            changed_at: r.try_get("changed_at").pg()?,
+            scene,
+            layer,
+            valid_from,
+            valid_until,
+            occurred_at,
+        })
     }
 
     /// 在给定连接上插入新条目（INSERT 列清单与参数顺序的唯一来源）

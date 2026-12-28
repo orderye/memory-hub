@@ -158,7 +158,7 @@ impl EvaMaintenanceJob {
             };
 
             for ns in namespaces {
-                let entries = self.store.all_in_namespace(ns, true).await?;
+                let entries = self.store.retention_entries_in_namespace(ns).await?;
                 let mut updates: Vec<(Uuid, RetentionTier)> = Vec::new();
                 for entry in entries {
                     report.memories_scanned += 1;

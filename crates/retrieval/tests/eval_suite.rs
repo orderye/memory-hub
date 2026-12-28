@@ -447,6 +447,7 @@ async fn test_full_retrieval_eval_suite() {
             include_superseded: sample.include_superseded,
             tier_scope: None,
             min_provenance: None,
+            ..Default::default()
         };
 
         let res = retriever_prod.search(&auth_prod, &q).await.unwrap();
@@ -506,6 +507,7 @@ async fn test_full_retrieval_eval_suite() {
         include_superseded: true,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let prod_cross_res = retriever_prod
         .search(&auth_prod, &cross_check_query)
@@ -532,6 +534,7 @@ async fn test_full_retrieval_eval_suite() {
         include_superseded: true,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let b_cross_res = retriever_b
         .search(&auth_tenant_b, &cross_check_b_query)
@@ -558,6 +561,7 @@ async fn test_full_retrieval_eval_suite() {
         include_superseded: false,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let b_self_res = retriever_b
         .search(&auth_tenant_b, &b_self_query)
@@ -601,6 +605,7 @@ async fn test_full_retrieval_eval_suite() {
         include_superseded: false,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let degrade_res = failing_retriever
         .search(&auth_prod, &fts_degrade_query)
@@ -640,6 +645,7 @@ async fn test_full_retrieval_eval_suite() {
         include_superseded: false,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let timeout_res = timeout_retriever.search(&auth_prod, &timeout_query).await;
     assert!(
@@ -768,6 +774,7 @@ async fn test_postgres_retrieval_eval_suite() {
         include_superseded: false,
         tier_scope: None,
         min_provenance: None,
+        ..Default::default()
     };
     let start = std::time::Instant::now();
     let hits = retriever.search(&auth, &query).await.unwrap();

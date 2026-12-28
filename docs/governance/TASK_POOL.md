@@ -76,3 +76,15 @@
 | 21 | 原始 `memory_put` 是否也拒绝凭证 | 需产品确认（见 §四） | ⏸ 待定 |
 | 22 | 本机门禁与 CI 口径不一致：本地不跑 `--all-features` 也不跑 `cargo deny`，而 CI 两者都跑 | 2026-12-08 发现 CI 已连续 4 次红（`288c115` / `9943064` / `3333b7a` / `ab14c3d`）而本地全绿：`pg_integration` 的 E0063 只在 `--all-features` 下暴露（已由 BUG-010 修掉）；`url` / `serde_json` 漏洞与 `pin-project-lite` 被撤回只在 `cargo deny` 下暴露（已升级）。处置：把 `cargo check -p store --all-features --all-targets` 与 `cargo deny check` 补进本机校验清单，或提供一个与 CI 同口径的脚本 | 🔴 待办 |
 | 23 | `chrono` 与 `unsafe-libyaml` 停维护（均无 CVE，已在 `deny.toml` 带理由豁免） | `chrono` 是直接依赖，340 处引用遍布数据模型、时间有效性区间与迁移；`unsafe-libyaml` 经已 deprecated 的 `serde_yaml` 传入，只用于解析 Eva 核心文件的 YAML 参数块（`mem-core/src/eva/policy.rs` 两处）。替换前者是跨 crate 重构，后者会改动受控规程的解析路径——都需单独分支与完整回归 | ⏸ 待评估 |
+
+## 七、减负第二批后续候选（2026-12-28 登记，来源：审核报告表 6-2 / 6-3）
+
+| # | 项 | 处置 | 状态 |
+|---|---|---|---|
+| 24 | X-9 集合扇出串行检索 + 重复查询嵌入 | `SearchQuery` 内部字段 `query_embedding` 复用预计算向量、`search_collection` 有界并发 4 路（提案关联查询已按命中 id 定向查询） | ✅ 代码与测试完成（未提交） |
+| 25 | X-10 `embeddings_by_ids` 与 MMR 打分串行 | 向量取回与打分并发预取，缺失 id 再补齐（MMR 向量集合与串行完全一致） | ✅ 代码与测试完成，`eval_bench` 通过（未提交） |
+| 26 | X-11 `upsert_page` 逐条 INSERT 链接 | 改为单条 `INSERT … SELECT FROM unnest(...)`（内存先去重） | ✅ 代码与 PG 测试完成（未提交） |
+| 27 | X-12 `eva_job` 分层刷新全量加载正文 | `retention_entries_in_namespace` 只选 11 个元数据列 | ✅ 代码与 PG 测试完成（未提交） |
+| 28 | X-13 桌面 auth-server 等 MCP 健康后才启动 | `runStartupConcurrent` 并发拉起 MCP/auth/本地会话（非 dual），补时序与错误传播 Go 单测 | ✅ 代码与测试完成（未提交） |
+| 29 | X-14 迁移慢路径在咨询锁内逐个版本开事务 | 同一连接持有会话级咨询锁 + 锁内一次读账本全集，只对缺失版本开事务 | ✅ 代码与 PG 测试完成（含池上限 1 不死锁） |
+| 30 | `dualMcp` 默认开启 | 需按 F-5 补齐同表规模对照（已完成）、HTTP 并发曲线（已完成）与 24h 浸泡（未执行），由人决定 | ⏸ 待用户决定（开关仍为默认 false） |

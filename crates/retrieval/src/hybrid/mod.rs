@@ -3,8 +3,8 @@
 //! 设计要点：
 //! - **双路召回**：关键词（`text_contains` 走存储层 FTS）与语义（`similar`
 //!   走 pgvector HNSW）并行执行，任一路失败不影响另一路；
-//! - **软超时**：整体受 `soft_timeout_ms` 约束，超时时降级为纯列表召回，
-//!   保证检索永不无限期挂起；
+//! - **软超时**：整体受 `soft_timeout_ms` 约束，FTS 分支超时且无已完成结果时降级为
+//!   纯列表召回，保证检索永不无限期挂起；FTS 正常完成而向量分支超时时只返回 FTS 结果；
 //! - **融合打分**：sim / kw / conf / rec / prior 五维加权（权重见配置）；
 //! - **MMR 重排**：在相关性与多样性间取平衡，避免 top-k 全是近重复内容；
 //! - **瘦列契约**：ANN 召回不回传向量文本，只有进入 MMR 候选池的条目
@@ -536,13 +536,20 @@ impl Retriever for HybridRetriever {
         // 向量召回超时后保留已算出的 query_vec 供打分，向量时间预算不扩大。
         let vector_branch = async {
             if !vector_enabled {
-                return (Vec::<Scored<MemoryEntry>>::new(), None, false);
+                return (Vec::<Scored<MemoryEntry>>::new(), None);
             }
-            let embed_res = tokio::time::timeout_at(
-                deadline,
-                self.embedder.embed(std::slice::from_ref(&q.query_text)),
-            )
-            .await;
+            // 集合扇出已由 search_collection 预算好的向量直接复用，不再重复调用嵌入服务
+            let precomputed = q.query_embedding.clone();
+            let embed_res = match precomputed {
+                Some(v) => Ok(Ok(vec![v])),
+                None => {
+                    tokio::time::timeout_at(
+                        deadline,
+                        self.embedder.embed(std::slice::from_ref(&q.query_text)),
+                    )
+                    .await
+                }
+            };
             let query_vec = match embed_res {
                 Ok(Ok(mut vectors)) => vectors
                     .pop()
@@ -560,30 +567,31 @@ impl Retriever for HybridRetriever {
                 }
                 Err(_) => {
                     tracing::warn!(timeout_ms = self.soft_timeout.as_millis(), namespace = %q.namespace, "查询嵌入超出软超时预算：向量路本次不可用");
-                    return (Vec::new(), None, true);
+                    return (Vec::new(), None);
                 }
             };
             match tokio::time::timeout_at(deadline, self.vec_candidates(q, query_vec.as_deref()))
                 .await
             {
-                Ok(items) => (items, query_vec, false),
+                Ok(items) => (items, query_vec),
                 Err(_) => {
                     tracing::warn!(timeout_ms = self.soft_timeout.as_millis(), namespace = %q.namespace, "向量分支超出软超时预算：保留已完成的 FTS 结果");
-                    (Vec::new(), query_vec, true)
+                    (Vec::new(), query_vec)
                 }
             }
         };
         let fts_branch = tokio::time::timeout_at(deadline, self.fts_candidates(q));
-        let (fts_res, (vec_items, query_vec, vec_timed_out)) =
-            tokio::join!(fts_branch, vector_branch);
-        let path_timed_out = fts_res.is_err() || vec_timed_out;
+        let (fts_res, (vec_items, query_vec)) = tokio::join!(fts_branch, vector_branch);
+        let fts_timed_out = fts_res.is_err();
         let merged = Self::merge_candidates(fts_res.unwrap_or_default(), vec_items);
 
-        let merged = if merged.is_empty() && path_timed_out {
+        // 列表兜底只由 FTS 分支自身超时触发。FTS 正常完成时（哪怕结果为空），词法答案已经
+        // 完整；此时向量分支超时只表示语义召回本次缺席，返回无关的近期列表会被当作匹配。
+        let merged = if merged.is_empty() && fts_timed_out {
             tracing::warn!(
                 timeout_ms = self.soft_timeout.as_millis(),
                 namespace = %q.namespace,
-                "检索软超时且无已完成结果，降级为列表召回"
+                "FTS 分支超出软超时预算且无已完成结果，降级为列表召回"
             );
             self.fallback_candidates(q)
                 .await
@@ -606,10 +614,37 @@ impl Retriever for HybridRetriever {
             .map(|(e, _)| e.id)
             .collect();
 
+        // X-10：向量路相关性最高的前 pool_n 个候选，几乎必然进入打分截断后的前 pool_n。
+        // 与 spawn_blocking 打分并发发起向量预取，把原本「打分完 → 再串行查向量」的一次往返
+        // 藏起来；若最终进入 pool_n 的向量路条目有未被预取覆盖的，再对剩余 id 补查一次。
+        let top_k_pool = top_k.saturating_mul(MMR_POOL_FACTOR).max(top_k);
+        let prefetch_ids: Vec<uuid::Uuid> = {
+            let model_id = self.embedder.model_id();
+            let mut vec_items_ref: Vec<&(MemoryEntry, Option<f32>)> = merged
+                .iter()
+                .filter(|(e, vec_sim)| {
+                    vec_sim.is_some() && e.embedding_model.as_deref().is_none_or(|m| m == model_id)
+                })
+                .collect();
+            vec_items_ref.sort_by(|a, b| {
+                b.1.unwrap_or(0.0)
+                    .partial_cmp(&a.1.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            vec_items_ref
+                .into_iter()
+                .take(top_k_pool)
+                .map(|(e, _)| e.id)
+                .collect()
+        };
+
         let this = self.clone();
         let q_clone = q.clone();
         let qv_clone = query_vec;
-        let mut scored = tokio::task::spawn_blocking(move || {
+        let namespace_for_fetch = q.namespace.clone();
+        let store_for_prefetch = self.store.clone();
+        let prefetch_ids_for_task = prefetch_ids.clone();
+        let score_fut = tokio::task::spawn_blocking(move || {
             let mut scored = this.score_items(merged, &q_clone, qv_clone.as_deref());
             // min_score 必须在 MMR 之前应用：否则 MMR 先按 top_k 选满、
             // 再被阈值删掉低分项，结果数会少于高阈值下本可返回的数量
@@ -617,34 +652,67 @@ impl Retriever for HybridRetriever {
                 scored.retain(|s| s.score >= min_s);
             }
             scored
-        })
-        .await
-        .map_err(|e| common::HubError::Internal(anyhow::anyhow!("检索打分任务调度失败: {}", e)))?;
+        });
+        let prefetch_fut = async {
+            if prefetch_ids_for_task.is_empty() {
+                return Ok(Vec::new());
+            }
+            store_for_prefetch
+                .embeddings_by_ids(&namespace_for_fetch, &prefetch_ids_for_task)
+                .await
+        };
+        let (scored_join, prefetch_res) = tokio::join!(score_fut, prefetch_fut);
+        let mut scored = scored_join.map_err(|e| {
+            common::HubError::Internal(anyhow::anyhow!("检索打分任务调度失败: {}", e))
+        })?;
+
+        let prefetched: std::collections::HashMap<uuid::Uuid, Vec<f32>> = match prefetch_res {
+            Ok(rows) => rows.into_iter().collect(),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    namespace = %q.namespace,
+                    "并发预取 MMR 向量失败：按需补查剩余向量"
+                );
+                std::collections::HashMap::new()
+            }
+        };
 
         // MMR 相似度只消费按分截断后的前 k×FACTOR 条候选，只对其中向量路的
-        // 条目二次取回向量：瘦列化的 ANN 路不再整包回传 1024 维文本，
-        // 回传量被候选池上限 4×top_k 封顶。伪向量嵌入器的向量虽是哈希噪声，
-        // 但基线口径包含"伪向量参与 MMR"的行为（有评测门禁背书），
-        // 是否连同 MMR 一起关掉属于重冻基线的决策，不在这里顺手改。
-        let pool_n = top_k
-            .saturating_mul(MMR_POOL_FACTOR)
-            .max(top_k)
-            .min(scored.len());
-        let want_vectors = pool_n > 0
-            && scored[..pool_n].iter().any(|s| {
+        // 条目补齐向量：与预取结果合并后与串行实现的向量集合完全一致，
+        // 不改变任何候选在 MMR 中的相似度输入。
+        let pool_n = top_k_pool.min(scored.len());
+        let model_id_now = self.embedder.model_id();
+        for s in scored[..pool_n].iter_mut() {
+            if vec_path_ids.contains(&s.item.id)
+                && s.item
+                    .embedding_model
+                    .as_deref()
+                    .is_none_or(|m| m == model_id_now)
+            {
+                if let Some(v) = prefetched.get(&s.item.id) {
+                    s.item.embedding = Some(v.clone());
+                }
+            }
+        }
+        let missing_ids: Vec<_> = scored[..pool_n]
+            .iter()
+            .filter(|s| {
                 vec_path_ids.contains(&s.item.id)
+                    && s.item.embedding.is_none()
                     && s.item
                         .embedding_model
                         .as_deref()
-                        .is_none_or(|m| m == self.embedder.model_id())
-            });
-        if want_vectors {
-            let ids: Vec<_> = scored[..pool_n]
-                .iter()
-                .filter(|s| vec_path_ids.contains(&s.item.id))
-                .map(|s| s.item.id)
-                .collect();
-            match self.store.embeddings_by_ids(&q.namespace, &ids).await {
+                        .is_none_or(|m| m == model_id_now)
+            })
+            .map(|s| s.item.id)
+            .collect();
+        if !missing_ids.is_empty() {
+            match self
+                .store
+                .embeddings_by_ids(&q.namespace, &missing_ids)
+                .await
+            {
                 Ok(rows) => {
                     let vec_map: std::collections::HashMap<_, _> = rows.into_iter().collect();
                     for s in scored[..pool_n].iter_mut() {

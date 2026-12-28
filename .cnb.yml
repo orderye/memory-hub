@@ -10,7 +10,7 @@
 # Tag 详情页「部署」→ 选 production（见文件末尾 tag_deploy.production，环境定义在
 # .cnb/tag_deploy.yml）：取 tag_push 产出的定版镜像 → ssh 部署到 tx-cloud，与 main 发布共用部署锁
 #
-# 其它分支 push（兜底分支键 `$`）只跑质量门禁 fmt / clippy / test，不构建镜像、不部署。
+# 其它分支 push（兜底分支键 `$`）只跑质量门禁 fmt / clippy / test / go，不构建镜像、不部署。
 #
 # `vscode` 事件是云原生开发环境，走「仅预览模式」：点按钮不再进 WebIDE，而是编译并
 # 起 auth-server（内存存储）到 8686，直接打开账户控制台预览页。镜像见 .ide/Dockerfile，
@@ -117,6 +117,8 @@
 # 命令与 .github/workflows/ci.yml 的「质量门禁」job 一致；PG 集成测试与依赖审计
 # 仍需真库 / 审计库，仍归 GitHub Actions。官方 rust 镜像默认 profile 不含 clippy /
 # rustfmt，环境准备里按需补装（已存在则跳过，不重复联网）。
+# 门禁含桌面端 Go 阶段（vet / test）：镜像同样不带 Go，环境准备里按 desktop/go.mod
+# 的版本安装并软链到 /usr/local/bin（各 stage 共享容器，但 PATH 未必跨 stage 保留）。
 # ==============================================================================
 .quality_gate: &quality_gate
   runner:
@@ -130,6 +132,10 @@
   env:
     CARGO_TERM_COLOR: always
     RUSTFLAGS: -D warnings
+    # Go 模块代理与工具链同走国内镜像：rsproxy 只镜像 Rust 生态，不提供 Go 模块。
+    # 写在流水线级 env 才对后续 stage 生效（stage 脚本内的 export 不跨 stage 保留）
+    GOPROXY: https://mirrors.aliyun.com/goproxy/,direct
+    GOTOOLCHAIN: auto
   stages:
     - name: 环境准备
       timeout: 20m
@@ -138,7 +144,7 @@
         sed -i 's|deb.debian.org|mirrors.tencentyun.com|g; s|security.debian.org|mirrors.tencentyun.com|g' \
           /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
         apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-          pkg-config ca-certificates build-essential
+          pkg-config ca-certificates build-essential curl
         command -v rustfmt >/dev/null 2>&1 || rustup component add rustfmt
         command -v cargo-clippy >/dev/null 2>&1 || rustup component add clippy
         mkdir -p /usr/local/cargo
@@ -148,10 +154,33 @@
           '[source.mirror]' \
           'registry = "sparse+https://rsproxy.cn/index/"' \
           > /usr/local/cargo/config.toml
+        # Go：镜像不带，按 desktop/go.mod 声明的版本装到 /usr/local/go。下载源依次尝试
+        # 腾讯云 / 阿里云 / 官方；版本号缺补丁位时拼不出文件名，直接终止而不猜版本
+        go_version="$(sed -n 's/^go \([0-9][0-9.]*\).*/\1/p' desktop/go.mod)"
+        case "${go_version}" in
+          *.*.*) ;;
+          *) echo "desktop/go.mod 的 go 指令须为 x.y.z 形式，实际为「${go_version}」，无法确定 Go 下载文件名"; exit 1 ;;
+        esac
+        go_archive="go${go_version}.linux-amd64.tar.gz"
+        go_fetched=0
+        for go_mirror in https://mirrors.tencent.com/golang/ https://mirrors.aliyun.com/golang/ https://go.dev/dl/; do
+          echo "尝试下载 ${go_mirror}${go_archive}"
+          if curl -fsSL --connect-timeout 15 --max-time 300 -o /tmp/go.tar.gz "${go_mirror}${go_archive}"; then
+            go_fetched=1
+            break
+          fi
+        done
+        [ "${go_fetched}" = 1 ] || { echo "Go ${go_version} 三个下载源均失败"; exit 1; }
+        rm -rf /usr/local/go
+        tar -C /usr/local -xzf /tmp/go.tar.gz || { echo "解压 ${go_archive} 失败"; exit 1; }
+        rm -f /tmp/go.tar.gz
+        ln -sf /usr/local/go/bin/go /usr/local/bin/go
+        ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+        go version
     - name: 格式检查
       timeout: 20m
       script: bash scripts/ci/quality-gate.sh fmt
-    # 三步命令统一收口在 scripts/ci/quality-gate.sh（与 GitHub Actions 共用，
+    # 各阶段命令统一收口在 scripts/ci/quality-gate.sh（与 GitHub Actions 共用，
     # 含 --all-features 的必要性说明），此处只保留分步超时
     - name: 静态检查（零警告）
       timeout: 60m
@@ -159,6 +188,9 @@
     - name: 单元与集成测试
       timeout: 60m
       script: bash scripts/ci/quality-gate.sh test
+    - name: 桌面端 Go 检查
+      timeout: 20m
+      script: bash scripts/ci/quality-gate.sh go
 
 # ==============================================================================
 # 云原生开发环境（仅预览模式，main 与 `$` 共用）

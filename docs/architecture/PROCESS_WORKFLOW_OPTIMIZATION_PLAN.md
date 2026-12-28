@@ -1,6 +1,6 @@
 # Memory Hub 进程与工作流减负优化方案
 
-> **状态：P0 已提交（`3656107`）/ P1 已实施（未提交，`dualMcp` 桌面默认 false）** —— O1–O6 已作为独立提交落库并通过前后 A/B 实测；P1 N1–N4 已在工作区实施并通过测试门禁与前后 A/B 实测（见第 12 节）。原始源码基线 `7938187862cb`（2026-12-26）。
+> **状态：P0 已提交（`3656107`）/ P1 已提交（`a5be709`，`dualMcp` 桌面默认 false）** —— O1–O6 与 N1–N4 均已作为独立提交落库并通过前后 A/B 实测（见第 12 节）。原始源码基线 `7938187862cb`（2026-12-26）。
 > 配套可视化：[`process-topology-and-workflows.html`](./process-topology-and-workflows.html)「优化方案」页签（交互开关与本文模型一致）。
 
 ## 1. 结论与推荐路径
@@ -370,13 +370,13 @@ cd desktop && go test ./... && go vet ./...
 
 ### 11.4 桌面 8/4/4 连接池预算混合并发验证
 
-- **方法**：可复现脚本 `scripts/benchmarks/p0_pool_load.py`。每轮自起独立临时 PG15，**同时**运行一个真实 HTTP `mcp-server`、一个真实 stdio `mcp-server`（桌面本地代理身份，已完成 Eva 引导）和一个真实 `auth-server`，共享同一个数据库。负载为：HTTP MCP 480 个混合请求（1/3 写入、2/3 检索，客户端并发 32）+ Auth `/readyz` 192 个数据库 ping 请求（16 个 worker 线程）+ stdio 80 个串行读写工具调用，三路并发同时压同一实例。按 `p0(8/4/4) → legacy(10/10/10) → legacy → p0` 顺序交替跑，每侧 2 轮（每侧合计 1,504 个请求）。
+- **方法**：可复现脚本 `scripts/benchmarks/p0_pool_load.py`。每轮自起独立临时 PG15，**同时**运行一个真实 HTTP `mcp-server`、一个真实 stdio `mcp-server`（桌面本地代理身份，已完成 Eva 引导）和一个真实 `auth-server`，共享同一个数据库。负载为：HTTP MCP 480 个混合请求（1/3 写入、2/3 检索，客户端并发 32）+ Auth `/readyz` 192 个数据库 ping 请求（单 worker 串行循环：外层 4 线程池中只占 1 个 future 执行 `list(map(auth_worker, range(16)))`）+ stdio 80 个串行读写工具调用，三路并发同时压同一实例。按 `p0(8/4/4) → legacy(10/10/10) → legacy → p0` 顺序交替跑，每侧 2 轮（每侧合计 1,504 个请求）。
 - **结果**：
 
 | 指标 | 旧预算 10 / 10 / 10 | 新预算 8 / 4 / 4 | 判断 |
 |---|---:|---:|---|
 | 三进程池配置上限合计 | 30 | **16（−46.7%）** | 峰值连接预算显著收敛；`min_connections=0` 不变 |
-| 四路组合运行累计错误（HTTP 工具错误 / Auth 非 200 / stdio 错误） | **0** | **0** | 无连接池耗尽错误 |
+| 三路并发运行累计错误（HTTP 工具错误 / Auth 非 200 / stdio 错误） | **0** | **0** | 无连接池耗尽错误 |
 | HTTP MCP 延迟 p50 / p95（轮次中位数） | 7.776 / 15.112 ms | 8.041 / 15.412 ms | p95 差 +0.30ms（约 +2.0%，小样本运行抖动范围） |
 | HTTP MCP 最大单请求延迟（全轮最大值） | 26.676 ms | **32.351 ms** | 远低于 5 秒 `acquire_timeout` |
 | Auth `/readyz` p95 / 最大延迟 | 5.080 / 18.221 ms | **5.176 / 12.604 ms** | 最大延迟更低 |
@@ -417,14 +417,16 @@ cd desktop && go test ./... && go vet ./...
 
 | 指标 | P0（`3656107`） | P1 最终代码 | 变化 |
 |---|---|---|---|
-| 已授权写前置纯 ACL SQL（非通配） | 3 次（含 `INSERT agents` 写） | **1 次 `SELECT EXISTS` 只读** | 3 → 1（−66.67%） |
-| 本地桥（通配 ACL）已存在命名空间写前置 | 同上 3 次（含 1 次写） | **1 次 `get_namespace` 只读** | 3 → 1（−66.67%） |
+| 已授权写前置纯 ACL SQL（非通配）[^n1-count] | 3 次（含 `INSERT agents` 写） | **1 次 `SELECT EXISTS` 只读** | 3 → 1（−66.67%） |
+| 本地桥（通配 ACL）已存在命名空间写前置[^n1-count] | 同上 3 次（含 1 次写） | **1 次 `get_namespace` 只读** | 3 → 1（−66.67%） |
 | 完整 `DefaultMemoryService.put` 无 key 新建 SQL/次 | 5.000 | **3.000** | SQL -40.00%（精确减少 2 次/次写入） |
 | 无 key 新建延迟 p50 / p95 | 0.349 / 0.606 ms | **0.250 / 0.487 ms** | p50 -28.40% · p95 -19.59% |
 | 完整 `put` 同 key upsert SQL/次 | 6.000 | **4.000** | 6.000 → 4.000（-33.33%） |
 | 同 key upsert 延迟 p50 / p95 | 0.472 / 0.736 ms | **0.377 / 0.639 ms** | p50 -20.10% · p95 -13.25% |
 | 对照：冷 `connect` SQL/次 · p50 | 6.000 次 · 7.669 ms | 6.000 次 · 7.130 ms | 同量级（非 N1 目标） |
 | 对照：`insert_initial` SQL/次 · p50 | 1.020 次 · 0.189 ms | 1.020 次 · 0.183 ms | 保持一致 |
+
+[^n1-count]: 「写前置纯 ACL SQL」两行依据 N1 单元测试对 `MemoryStore` 的调用计数与代码路径审查得出（`memory_service` / `access` 单测），无独立基准脚本单独测量这两行；下方带延迟的完整 `put` SQL 行来自 `store/examples/p0_pg_benchmark.rs` 的实测脚本 `scripts/benchmarks/p1_ab_compare.py`。
 
 - **延迟解读**：N1 直接省掉 2 次数据库往返并消除每次写前的 `INSERT agents` 写操作，无 key 新建 p50 **-28.40%**、p95 **-19.59%**；同 key upsert p50 **-20.10%**、p95 **-13.25%**。两组 p50 降幅均达到方案第 9.2 节建议的 ≥20% 门槛（方案目标为建议值，此处为同机实测）。
 - **正确性与安全边界实测**：只读令牌直调服务层在 `namespaces`/`namespace_grants`/`memory_tasks` 均零新增行；撤权或改 `can_write=false` 后下一次写立即拒绝，重授权立即恢复；非 bootstrap 账户的 `agents.owner_account_id` 归属真实账户而非 bootstrap；跨账户同名 `agent_id` 写命名空间 Fail-Closed 返回 `InsufficientScope`；两个未注册 Agent 并发首写同名新命名空间恰好 1 个 owner 成功、另一方收到干净的 `InsufficientScope`（无 SQL 23505 冲突）；通配本地桥首次写全新命名空间正确创建 `namespaces` 行。
@@ -470,7 +472,7 @@ cd desktop && go test ./... && go vet ./...
 
 #### 隔离环境与执行方法
 
-- **代码版本**：基于 P1 提交 `a5be709f583d`构建的 release `mcp-server` 与 `auth-server`；浸泡测试 `desktop/hub_dual_soak_test.go` 与驱动脚本 `scripts/benchmarks/p1_dual_soak.py` 为本次新增（浸泡测试默认 `t.Skip`，不拖慢常规 `go test`；原始 JSON 结果保存在 Git 忽略的 `target/p1-soak/dual_soak_results.json`）。
+- **代码版本**：基于 P1 提交 `a5be709f583d`构建的 release `mcp-server` 与 `auth-server`；浸泡测试 `desktop/hub_dual_soak_test.go` 与驱动脚本 `scripts/benchmarks/p1_dual_soak.py` 为本次新增（浸泡测试默认 `t.Skip`，不拖慢常规 `go test`；原始 JSON 结果保存在 Git 忽略的 `target/p1-soak/dual_soak_results.json`，与 `scripts/benchmarks/p1_dual_soak.py` 的 `--out` 默认值一致）。
 - **隔离边界**：驱动脚本启动独立临时 PostgreSQL 15（独立 `/tmp` 数据目录、独立 Unix socket 目录、动态端口、`fsync=on`、新建独立数据库），使用临时生成的令牌密钥、临时目录中的 `hub.json`（`SaveConfig` 通过注入的落盘函数写入该临时文件）以及动态分配的回环 `MCPBind`/`AuthBind` 端口。全程不连接或修改本机 5432 实例，不读写用户 `hub.json` 或 Keychain；结束后临时 PG 自动 `pg_ctl -m fast stop` 并删除全部临时目录。
 - **开关与阶段**：先以 `dualMcp=false`（桌面原有两进程形态：HTTP MCP Sidecar 池 8 + 独立 stdio `startSession` 池 4）运行 **120.1 秒基线窗口**；随后切到 `dualMcp=true` 运行 **900 秒（15 分钟）双通道浸泡**（同一个 `mcp-server` `HUB_SERVE_MODE=dual` 进程同时服务本地 stdio 会话与外部 OAuth HTTP 客户端，`auth-server` 独立进程持续运行）。结束后做关闭 `dualMcp` 的重启回滚验证。
 - **混合负载**（全程并发）：
@@ -522,3 +524,5 @@ cd desktop && go test ./... && go vet ./...
 
 - **延迟客观解读**：简单 `memory_put`/`memory_get` 的 p50 在双通道模式下下降约 15%（本地共享服务与更暖的共享缓存）。但本地写 p95/p99（约 12–13ms / 28–29ms）和本地 `memory_search`（p50 6.345→19.648ms、p95 10.235→35.593ms）高于基线：基线里 HTTP 压测跑在独立的 HTTP MCP 进程与独立连接池上，stdio 本地会话有专属进程和池；dual 模式下本地与外部 HTTP 两路压测并发共享同一进程 CPU 与 8 连接池。同时基线窗口从空库起步（检索时表内约 0–1.1k 行），而浸泡后期 `soak-local` 累积了上万行，FTS 检索规模不同。这两类因素在本轮中未拆分单测，真实数字如实列出。
 - **结论与边界**：桌面灰度开关 `dualMcp=true` 在隔离环境中通过了 15 分钟连续混合负载 + 15 次故障注入（含 1 次突发双杀）的稳定性验证：重绑与恢复 100% 成功、崩溃窗口外零业务错误、跨通道引导隔离零泄漏、物理内存中位数降低约三成、回滚开关随时可切回两进程。本轮为 15 分钟浸泡，24 小时长浸泡与浸泡下的生产嵌入端点负载仍未执行。
+
+> **2026-12-28 补充（F-5 同表规模拆分）**：用 `scripts/benchmarks/f5_dual_compare.py` 在固定 20,151 行表规模下交错 A/B 复测，`dualMcp=true` 本地 `memory_search` p50/p95 为 0.897 / 1.607 ms，低于两进程模式的 1.294 / 2.237 ms；上表 6.3→19.6 ms 的检索退化主要来自基线（空库）与浸泡后期（上万行）的表规模差异，而非双通道形态本身。完整数据、外部并发曲线与浸泡复核见 [审核报告 §9.5](../upgrade/PROCESS_OPTIMIZATION_REVIEW_2026-12-27.md#95-第-4-步f-5-对照数据与-dualmcp-默认开启决定)。补充的 5 分钟含故障注入浸泡（`kill_interval=60s`）亦全部通过。`dualMcp` 默认值仍为 `false`。

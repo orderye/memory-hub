@@ -507,6 +507,10 @@ pub struct SearchQuery {
     /// 分层检索范围（`hot_warm` 默认仅扫 L0+L1；`all_active` 穿透 L2 冷层）
     #[serde(default)]
     pub tier_scope: Option<crate::domain::TierScope>,
+    /// 集合扇出时复用的预计算查询向量（内部字段，`serde(skip)`，非 MCP 参数）。
+    /// 由 `MemoryService::search_collection` 预先算一次填入，检索器直接消费，不再重复嵌入。
+    #[serde(skip)]
+    pub query_embedding: Option<Vec<f32>>,
 }
 
 #[cfg(test)]

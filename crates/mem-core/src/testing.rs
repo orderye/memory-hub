@@ -328,6 +328,16 @@ pub struct TestHubStore {
     /// 错误注入：置位后 `get` 返回内部错误（不是 NotFound）。
     /// 用来证明恢复流程不会把"读失败"误判成"库里没有、应当新建"。
     pub fail_get: std::sync::atomic::AtomicBool,
+    /// 调用计数：锁定经验检索的往返次数
+    pub list_experiences_calls: AtomicUsize,
+    /// 调用计数：锁定 bootstrap / tools/list 的读取往返次数
+    pub eva_governance_reads: AtomicUsize,
+    pub eva_charter_single_reads: AtomicUsize,
+    pub eva_charter_batch_reads: AtomicUsize,
+    pub eva_tool_version_single_reads: AtomicUsize,
+    pub eva_tool_version_batch_reads: AtomicUsize,
+    /// 置位后 `get_tool_versions` 退回 trait 默认实现（逐个 `get_tool_version`），用于对照测试
+    pub force_default_tool_versions: std::sync::atomic::AtomicBool,
     /// 错误注入：置位后 `record_version` 失败（恢复中途致命失败的注入点）
     pub fail_record_version: std::sync::atomic::AtomicBool,
     /// 错误注入：`insert_initial` 成功 N 次后失败（`None` = 不注入）。
@@ -1533,6 +1543,7 @@ impl ExperienceStore for TestHubStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<MemoryExperience>> {
+        self.list_experiences_calls.fetch_add(1, Ordering::SeqCst);
         let r = self.experiences.read().unwrap();
         let mut list: Vec<_> = r
             .values()
@@ -1900,6 +1911,7 @@ impl crate::infra::EvaStore for TestHubStore {
         &self,
         account_id: &str,
     ) -> Result<Option<crate::domain::EvaGovernanceRecord>> {
+        self.eva_governance_reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .eva_governance_modes
             .read()
@@ -1934,6 +1946,7 @@ impl crate::infra::EvaStore for TestHubStore {
         account_id: &str,
         target: crate::domain::CharterTarget,
     ) -> Result<Option<crate::domain::EvaCharterVersion>> {
+        self.eva_charter_single_reads.fetch_add(1, Ordering::SeqCst);
         Ok(self
             .eva_charter_versions
             .read()
@@ -1942,6 +1955,29 @@ impl crate::infra::EvaStore for TestHubStore {
             .filter(|v| v.account_id == account_id && v.target == target && v.status == "active")
             .max_by_key(|v| v.version)
             .cloned())
+    }
+
+    async fn get_active_charter_versions(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaCharterVersion>> {
+        self.eva_charter_batch_reads.fetch_add(1, Ordering::SeqCst);
+        let mut out = Vec::new();
+        for target in crate::domain::CharterTarget::all() {
+            if let Some(v) = self
+                .eva_charter_versions
+                .read()
+                .unwrap()
+                .iter()
+                .filter(|v| {
+                    v.account_id == account_id && v.target == *target && v.status == "active"
+                })
+                .max_by_key(|v| v.version)
+            {
+                out.push(v.clone());
+            }
+        }
+        Ok(out)
     }
 
     async fn list_charter_versions(
@@ -2147,6 +2183,8 @@ impl crate::infra::EvaStore for TestHubStore {
         name: &str,
         version: &str,
     ) -> Result<Option<crate::domain::EvaToolVersion>> {
+        self.eva_tool_version_single_reads
+            .fetch_add(1, Ordering::SeqCst);
         Ok(self
             .eva_tool_versions
             .read()
@@ -2154,6 +2192,41 @@ impl crate::infra::EvaStore for TestHubStore {
             .iter()
             .find(|v| v.account_id == account_id && v.name == name && v.version == version)
             .cloned())
+    }
+
+    async fn get_tool_versions(
+        &self,
+        account_id: &str,
+        refs: &[(String, String)],
+    ) -> Result<Vec<crate::domain::EvaToolVersion>> {
+        if self
+            .force_default_tool_versions
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            // 逐条调用单版本接口，复现 trait 默认实现的语义（不用 UFCS 调默认方法，避免自递归）
+            let mut out = Vec::new();
+            for (name, version) in refs {
+                if let Some(v) = self.get_tool_version(account_id, name, version).await? {
+                    out.push(v);
+                }
+            }
+            return Ok(out);
+        }
+        self.eva_tool_version_batch_reads
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .eva_tool_versions
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|v| {
+                v.account_id == account_id
+                    && refs
+                        .iter()
+                        .any(|(n, ver)| n == &v.name && ver == &v.version)
+            })
+            .cloned()
+            .collect())
     }
 
     async fn activate_tool_version(

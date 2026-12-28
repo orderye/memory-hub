@@ -27,8 +27,15 @@ jobs:
       - name: 缓存 cargo
         uses: Swatinem/rust-cache@v2
 
+      # 桌面端 Go 阶段需要工具链：版本取自 desktop/go.mod，与本地开发版本一致
+      - name: 安装 Go 工具链
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+
       # 命令唯一事实来源：与 .cnb.yml 的 quality_gate 共用同一脚本，避免双份定义漂移
-      - name: 质量门禁（fmt / clippy / test）
+      - name: 质量门禁（fmt / clippy / test / go）
         run: scripts/ci/quality-gate.sh
 
       - name: 文档构建

@@ -435,3 +435,94 @@ async fn pg_n1_wildcard_local_bridge_first_write_creates_namespace_row() {
     .unwrap();
     cleanup_ns(&store, &scoped).await;
 }
+
+/// 轮询直到有后端在等锁（后到事务阻塞在唯一索引上），上限 5 秒。
+async fn wait_for_blocked_backend(pool: &sqlx::PgPool) {
+    for _ in 0..250 {
+        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_locks where not granted")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if waiting > 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("后到事务未在预期时间内进入等锁状态");
+}
+
+async fn cleanup_account(store: &PostgresHubStore, acc: Uuid, agents: &[AgentId]) {
+    sqlx::query("delete from agents where agent_id = any($1::text[])")
+        .bind(agents.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        .execute(&store.pool())
+        .await
+        .unwrap();
+    sqlx::query("delete from accounts where id = $1")
+        .bind(acc)
+        .execute(&store.pool())
+        .await
+        .unwrap();
+}
+
+/// 已注册的同一 Agent 并发首写同一新命名空间：先到事务提交之前，后到事务已进入慢路径
+/// 并阻塞在唯一索引上。READ COMMITTED 下后到事务的 CTE 看不到等待期间提交的授权行，
+/// 返回 false 前必须用新语句复核，否则被误判为无写权限。
+/// （Agent 行尚未提交时，后到事务会先阻塞在 agents 的插入上，CTE 取到的是新快照，
+/// 不触发该问题，因此这里先落库 Agent 行。）
+#[tokio::test]
+#[ignore = "需要 DATABASE_URL"]
+async fn pg_n1_same_agent_concurrent_first_write_is_not_denied() {
+    let store = connect().await;
+    let tag = Uuid::new_v4().simple().to_string()[..8].to_string();
+    let acc = Uuid::new_v4();
+    let agent: AgentId = format!("p1-same-agent-{tag}");
+    let ns = mem_core::account_scope::scope_name(&acc, &format!("p1same-{tag}"));
+    store
+        .ensure_account(&acc, &format!("p1-same-{tag}"), "Same Agent")
+        .await
+        .unwrap();
+    sqlx::query("insert into agents (agent_id, name, owner_account_id) values ($1, $1, $2)")
+        .bind(&agent)
+        .bind(acc)
+        .execute(&store.pool())
+        .await
+        .unwrap();
+
+    // 先到事务：写入命名空间与 owner 授权后保持未提交
+    let mut first = store.pool().begin().await.unwrap();
+    sqlx::query("insert into namespaces (namespace, owner_agent) values ($1, $2)")
+        .bind(&ns)
+        .bind(&agent)
+        .execute(&mut *first)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into namespace_grants (namespace, agent_id, can_read, can_write, granted_by, created_at)
+         values ($1, $2, true, true, $2, now())",
+    )
+    .bind(&ns)
+    .bind(&agent)
+    .execute(&mut *first)
+    .await
+    .unwrap();
+
+    // 后到事务：另一连接进入慢路径，阻塞在唯一索引上等待先到事务
+    let later = tokio::spawn({
+        let store = store.clone();
+        let ns = ns.clone();
+        let agent = agent.clone();
+        async move { store.ensure_write_access(&acc, &ns, &agent).await }
+    });
+
+    // 等到后到事务确实在等锁再提交，保证复现的是并发交错
+    wait_for_blocked_backend(&store.pool()).await;
+    first.commit().await.unwrap();
+
+    assert!(
+        later.await.unwrap().unwrap(),
+        "同一 Agent 的并发首写不得被误判为无写权限"
+    );
+
+    cleanup_ns(&store, &ns).await;
+    cleanup_account(&store, acc, &[agent]).await;
+}

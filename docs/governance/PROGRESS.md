@@ -471,3 +471,36 @@
   - 新增 `ExistingMemoryHint` 与 `ChatCognitiveExtractor::extract_candidates_with_context`；`ChatCognitiveService` 与 `DreamingService` 抽取前注入最近活跃偏好/事实只读对照；`LlmCognitiveExtractor` 支持解析 `supersedes_memory_id` 并按传入白名单校验防幻觉；自动模式下 `model_inferred` 取代 `user_stated`/`tool_verified` 强制降级为 `PendingReview`。
 - **Phase 4（P2）**：
   - `ContextStore` 扩展 `IntegrationStore`；`memory_context_get` 与 `memory_search` 对命中 `Open` 冲突提案的记忆附带 `has_open_conflict` 与 `conflict_proposal_ids`；`memory_context_feedback(used=true)` 联动 `record_access` 闭环 `FC-06` 正面采纳唤醒。
+
+### 进程与工作流减负：P0/P1 审核整改与第二批减耗（代码完成，未提交，2026-12-28）
+
+**改了什么**
+- **门禁（F-1 / F-2）**：`scripts/ci/quality-gate.sh` 新增 `go` 阶段（`go vet ./...` + `go test ./... -count=1`），纳入 `all`；
+  GitHub Actions 补 `actions/setup-go@v5`，CNB `.quality_gate` 在环境准备阶段安装 Go（`GOPROXY` 用阿里云镜像）并新增「桌面端 Go 检查」stage。
+  新增无 PG 依赖的 `desktop/internal/pg/bootstrap_script_test.go`（SQL 走 stdin 不进 argv、口令单引号处理、psql 非零退出显式失败）。
+  浸泡结果 `dual_soak_results.json` 文件名与脚本统一，跨通道隔离指标拆分为同会话与未引导会话两项，`verdict_pass` 同时看 `!t.Failed()`。
+- **口径修复（F-3 / F-4 / F-6 / F-7）**：O4 列表兜底仅在 FTS 自身超时时触发；N1 PG 慢路径 CTE 返回 false 后新快照复核 `namespace_grants`（修 BUG-020 同一 Agent 并发首写误拒）；O6 调度决策收口为 `JobCursor` 纯状态机并测试生产游标；补齐 O1 缺账本回退与连接级 HNSW 参数、O2 CTE 全列一致性、O3 过期缓存后台清理与单飞名额测试。
+- **第一批优化 X-1…X-8**：可读命名空间单条 JOIN（X-1）、`eva_bootstrap` 热核单条 SQL 与章程/工具版本批量查询（X-2，实测 `eva_bootstrap` 由 9.00 降到 5.00 SQL/次）、检索冲突标注只取命中关联（X-3）、`memory_stats` 单条聚合（X-4）、版本历史单条 JOIN 修重复行（X-5，同时关闭 F-8 / BUG-021）、经验检索单条 `limit 2000`（X-6 扫描部分；词元缓存键保留正文指纹不改）、lite 档位限流用内存桶（X-7，作业租约仍用 PG）、上下文重建链接与条目各一次批量读（X-8，8 页 16 链接重建由约 32 次降到 8 次 SQL）。
+- **文档口径（D-1…D-8）**：方案文档、`docs/README.md`、ADR-022、`.env.example`、PROGRESS / TASK_POOL 同步至 `a5be709`、54 工具、ADR-023 口径。
+
+**验证**
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（42 个测试目标全过）、
+  `tool_schema_contract`、`env_example_contract`、`eval_bench`、`consolidation_eval` 全部通过；54 个静态工具契约零 diff。
+- 隔离临时 PG 15：`clippy -p store --features pg-integration --all-targets -- -D warnings` 通过；PG 集成测试 36 项通过（18 内置 + 5 P0 + 6 P1 + 7 round2 新增）；慢嵌入端到端测试通过。
+- `bash scripts/ci/quality-gate.sh go` 通过（6 个包 ok）。
+- **未做**：24h 长浸泡与生产嵌入端点浸泡负载未执行；`dualMcp` 桌面默认值仍保持 `false`（F-5 对照数据与短浸泡见方案与审核报告更新）。
+
+### 第二批减耗 X-9…X-14 与 F-5 对照补齐（未提交，2026-12-28）
+
+**改了什么**
+- **F-5 对照**：新增 `scripts/benchmarks/f5_dual_compare.py`；同表规模（20,151 行）下交错 A/B，`dualMcp=true`
+  本地 `memory_search` p50/p95 = 0.897/1.607 ms，优于两进程模式的 1.294/2.237 ms；外部 HTTP 并发 0→8 时本地延迟曲线基本平坦（检索 p50 在 1.52–1.59 ms）。5 分钟修正口径浸泡（`kill_interval=60s`）通过：5/5 重绑、`same_session` 与 `unbootstrapped` 隔离探针各 17/0、崩溃窗口外 0 错误、`verdict_pass=true`。`dualMcp` 默认值仍保持 `false`（24h 浸泡与开关 UI 未做，交用户决定）。
+- **表 6-2 全部落地**：X-9 集合扇出预计算嵌入一次 + 4 路有界并发（`SearchQuery.query_embedding` 为 `serde(skip)` 内部字段）；
+  X-10 向量取回与打分并发预取并对缺失补齐（`eval_bench` 排序指标通过）；X-11 页面链接单条 `unnest` 批量插入；
+  X-12 分层刷新瘦列扫描（`retention_entries_in_namespace`）；X-13 桌面 `runStartupConcurrent` 并发拉起 MCP/auth 与本地会话；
+  X-14 迁移慢路径同一连接会话级咨询锁 + 一次读账本只对缺失版本开事务（无锁泄漏、池上限 1 不死锁）。
+
+**验证**
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、PG 特性 store clippy 全部通过。
+- `cargo test --workspace` 全过；`tool_schema_contract`（54 工具零 diff）、`env_example_contract`、`eval_bench`、`consolidation_eval` 全过。
+- 隔离临时 PG 集成测试 39 项全过（18 内置 + 5 P0 + 6 P1 + 10 round2 新增）；`go test ./... -count=1` 6 个包全过（含 X-13 并发启动时序单测）。

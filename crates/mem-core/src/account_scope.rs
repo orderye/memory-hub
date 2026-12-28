@@ -149,6 +149,11 @@ impl<S: MemoryStore + ?Sized> MemoryStore for AccountScopedStore<S> {
         Ok(self.entry_out(e))
     }
 
+    async fn get_many(&self, namespace: &str, ids: &[Uuid]) -> Result<Vec<MemoryEntry>> {
+        let entries = self.inner.get_many(&self.scoped(namespace), ids).await?;
+        Ok(entries.into_iter().map(|e| self.entry_out(e)).collect())
+    }
+
     async fn get_by_key(&self, namespace: &str, key: &str) -> Result<Option<MemoryEntry>> {
         let e = self.inner.get_by_key(&self.scoped(namespace), key).await?;
         Ok(e.map(|e| self.entry_out(e)))
@@ -252,6 +257,17 @@ impl<S: MemoryStore + ?Sized> MemoryStore for AccountScopedStore<S> {
             .await
     }
 
+    async fn retention_entries_in_namespace(&self, namespace: &str) -> Result<Vec<MemoryEntry>> {
+        let mut entries = self
+            .inner
+            .retention_entries_in_namespace(&self.scoped(namespace))
+            .await?;
+        for e in &mut entries {
+            e.namespace = self.unscoped(&e.namespace);
+        }
+        Ok(entries)
+    }
+
     async fn all_in_namespace(
         &self,
         namespace: &str,
@@ -262,6 +278,19 @@ impl<S: MemoryStore + ?Sized> MemoryStore for AccountScopedStore<S> {
             .all_in_namespace(&self.scoped(namespace), include_merged)
             .await?;
         Ok(rows.into_iter().map(|e| self.entry_out(e)).collect())
+    }
+
+    async fn namespace_stats(
+        &self,
+        namespace: &str,
+        expiring_before: DateTime<Utc>,
+    ) -> Result<crate::domain::MemoryStats> {
+        let mut stats = self
+            .inner
+            .namespace_stats(&self.scoped(namespace), expiring_before)
+            .await?;
+        stats.namespace = namespace.to_string();
+        Ok(stats)
     }
 
     async fn list_namespaces(&self) -> Result<Vec<Namespace>> {
@@ -286,12 +315,36 @@ impl<S: MemoryStore + ?Sized> MemoryStore for AccountScopedStore<S> {
     }
 
     async fn all_versions_in_namespace(&self, namespace: &str) -> Result<Vec<MemoryVersion>> {
-        let entries = self.all_in_namespace(namespace, true).await?;
-        let mut versions = Vec::new();
-        for entry in entries {
-            versions.extend(self.inner.versions(entry.id).await?);
+        // 直接委托内层实现：PG 侧是单条 JOIN，比逐条目再查一次版本少一轮往返
+        self.inner
+            .all_versions_in_namespace(&self.scoped(namespace))
+            .await
+    }
+
+    async fn l0_active_in_namespaces(
+        &self,
+        namespaces: &[String],
+        limit: usize,
+    ) -> Result<Vec<MemoryEntry>> {
+        // 只接受属于本账户的命名空间；调用方传入可见名称或完整内部名均可
+        let scoped: Vec<String> = namespaces
+            .iter()
+            .map(|ns| {
+                if ns.starts_with(&format!("{}/", self.account)) {
+                    ns.clone()
+                } else {
+                    self.scoped(ns)
+                }
+            })
+            .collect();
+        let mut entries = self.inner.l0_active_in_namespaces(&scoped, limit).await?;
+        for e in &entries {
+            self.assert_owned(&e.namespace)?;
         }
-        Ok(versions)
+        for e in &mut entries {
+            e.namespace = self.unscoped(&e.namespace);
+        }
+        Ok(entries)
     }
 
     async fn archive_expired(&self, now: DateTime<Utc>) -> Result<usize> {
@@ -470,6 +523,16 @@ impl<S: IntegrationStore + ?Sized> IntegrationStore for AccountScopedStore<S> {
             .collect())
     }
 
+    async fn open_conflict_links(
+        &self,
+        namespace: &str,
+        memory_ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>> {
+        self.inner
+            .open_conflict_links(&self.scoped(namespace), memory_ids)
+            .await
+    }
+
     async fn open_exists(
         &self,
         namespace: &str,
@@ -569,6 +632,15 @@ impl<S: GrantStore + ?Sized> GrantStore for AccountScopedStore<S> {
     async fn list_namespace_infos(&self) -> Result<Vec<NamespaceInfo>> {
         let all = self.inner.list_namespace_infos().await?;
         Ok(all
+            .into_iter()
+            .filter(|i| in_scope(&self.account, &i.namespace))
+            .map(|i| self.namespace_info_out(i))
+            .collect())
+    }
+
+    async fn list_readable_namespaces(&self, agent_id: &AgentId) -> Result<Vec<NamespaceInfo>> {
+        let visible = self.inner.list_readable_namespaces(agent_id).await?;
+        Ok(visible
             .into_iter()
             .filter(|i| in_scope(&self.account, &i.namespace))
             .map(|i| self.namespace_info_out(i))
@@ -1367,6 +1439,16 @@ impl<S: crate::infra::EvaStore + ?Sized> crate::infra::EvaStore for AccountScope
             .await
     }
 
+    async fn get_active_charter_versions(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<crate::domain::EvaCharterVersion>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.get_active_charter_versions(account_id).await
+    }
+
     async fn list_charter_versions(
         &self,
         account_id: &str,
@@ -1524,6 +1606,17 @@ impl<S: crate::infra::EvaStore + ?Sized> crate::infra::EvaStore for AccountScope
             return Err(HubError::InsufficientScope);
         }
         self.inner.get_tool_version(account_id, name, version).await
+    }
+
+    async fn get_tool_versions(
+        &self,
+        account_id: &str,
+        refs: &[(String, String)],
+    ) -> Result<Vec<crate::domain::EvaToolVersion>> {
+        if account_id != self.account.to_string() {
+            return Err(HubError::InsufficientScope);
+        }
+        self.inner.get_tool_versions(account_id, refs).await
     }
 
     async fn activate_tool_version(

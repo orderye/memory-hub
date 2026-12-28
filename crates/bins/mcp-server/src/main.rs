@@ -368,14 +368,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     // ===== 限流 =====
-    // PG 后端一律走共享桶：进程内桶在多副本下每个副本各自放行，配额形同虚设。
-    let rate_limiter = Some(match shared_rate_store {
-        Some(shared) => {
-            info!("限流桶使用 PostgreSQL 共享存储（多副本配额一致）");
-            mcp::transport::RateLimiter::with_store(shared, cfg.rate_limit_per_agent_rps)
-        }
-        None => mcp::transport::RateLimiter::new(cfg.rate_limit_per_agent_rps),
-    });
+    let rate_limiter = Some(build_rate_limiter(&cfg, shared_rate_store));
 
     // ===== 创界山智能接入层防腐中间件 =====
     #[cfg(feature = "adapter-cjs")]
@@ -480,6 +473,29 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error>> {
 /// 布尔辅助：是否配置了 PostgreSQL 连接串
 fn cfg_is_pg(cfg: &AppConfig) -> bool {
     cfg.db_url.starts_with("postgres://") || cfg.db_url.starts_with("postgresql://")
+}
+
+/// 选择限流桶存储：production 的 PG 后端使用共享桶，保证多副本配额一致；
+/// lite（单机个人部署）使用进程内桶，省去每个带令牌请求一次 `rate_limit_buckets` upsert，
+/// 同时避免同一 Agent 的并发请求在同一桶行上串行等锁。
+///
+/// 注意：`shared` 同时兼作内嵌后台作业的数据库租约存储，即使 lite 下不把它交给限流器，
+/// 也不能在 `build_store` 里省略构造。
+fn build_rate_limiter(
+    cfg: &AppConfig,
+    shared: Option<Arc<dyn common::RateLimitStore>>,
+) -> Arc<mcp::transport::RateLimiter> {
+    if cfg.deployment_profile.is_lite() {
+        info!("限流桶使用进程内存储（lite 档位：单副本，配额不跨进程共享）");
+        return mcp::transport::RateLimiter::new(cfg.rate_limit_per_agent_rps);
+    }
+    match shared {
+        Some(shared) => {
+            info!("限流桶使用 PostgreSQL 共享存储（多副本配额一致）");
+            mcp::transport::RateLimiter::with_store(shared, cfg.rate_limit_per_agent_rps)
+        }
+        None => mcp::transport::RateLimiter::new(cfg.rate_limit_per_agent_rps),
+    }
 }
 
 /// 构建存储：PostgreSQL 优先，连接失败时以显式环境变量开关决定是否退回内存。
@@ -663,5 +679,45 @@ mod tests {
             )
             .unwrap();
         assert!(introspector.introspect(&token).await.is_err());
+    }
+
+    /// X-7：lite 下即使提供了 PG 共享桶也不写入它；production 下仍写入 PG 共享桶。
+    /// 用计数替身捕获 `check` 落到的存储，避免依赖具体类型内省。
+    #[tokio::test]
+    async fn rate_limiter_uses_in_memory_store_only_for_lite_profile() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingStore(AtomicUsize);
+        #[async_trait::async_trait]
+        impl common::RateLimitStore for CountingStore {
+            async fn try_acquire_in_window(
+                &self,
+                _dimension: common::RateDimension,
+                _key: &str,
+                _capacity: u32,
+                _window_seconds: u32,
+            ) -> common::Result<bool> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+        }
+
+        for (profile, shared_hit) in [
+            (common::DeploymentProfile::Lite, 0),
+            (common::DeploymentProfile::Production, 1),
+        ] {
+            let mut cfg = AppConfig::defaults_for(profile);
+            cfg.rate_limit_per_agent_rps = 100;
+            let counting = Arc::new(CountingStore(AtomicUsize::new(0)));
+            let shared: Arc<dyn common::RateLimitStore> = counting.clone();
+            let limiter = build_rate_limiter(&cfg, Some(shared));
+            assert!(!limiter.is_disabled());
+            let _ = limiter.check("agent-a").await;
+            assert_eq!(
+                counting.0.load(Ordering::SeqCst),
+                shared_hit,
+                "profile={} 的限流请求落到 PG 共享桶的次数不符",
+                profile.as_str()
+            );
+        }
     }
 }

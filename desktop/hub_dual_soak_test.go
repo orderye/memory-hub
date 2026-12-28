@@ -255,6 +255,10 @@ type soakResult struct {
 	ProbeTransportRetries   int            `json:"probe_transport_retries"`
 	ProbeSkippedCycles      int            `json:"probe_skipped_cycles"`
 	CrossChannelFailures    int            `json:"cross_channel_isolation_failures"`
+	SameSessionChecks       int            `json:"cross_channel_same_session_checks"`
+	SameSessionFailures     int            `json:"cross_channel_same_session_failures"`
+	UnbootstrappedChecks    int            `json:"unbootstrapped_session_checks"`
+	UnbootstrappedFailures  int            `json:"unbootstrapped_session_failures"`
 	TokenRefreshCount       int            `json:"token_refresh_count"`
 	SaveConfigDiskDualMCP   bool           `json:"save_config_disk_dual_mcp"`
 	RollbackTwoProcesses    int            `json:"rollback_check_mcp_processes"`
@@ -555,7 +559,9 @@ func TestDesktopDualMcpSoak(t *testing.T) {
 		}
 		res.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		res.FailReasons = failReasons
-		res.VerdictPass = len(failReasons) == 0
+		// t.Fatalf 早退时 failReasons 可能为空，只看它会写出 verdict_pass=true；
+		// 最终判定以 go test 结果为准，JSON 必须与之保持一致
+		res.VerdictPass = len(failReasons) == 0 && !t.Failed()
 		b, _ := json.MarshalIndent(res, "", "  ")
 		if err := os.WriteFile(outPath, append(b, '\n'), 0o644); err != nil {
 			t.Logf("写浸泡结果 JSON 失败: %v", err)
@@ -759,7 +765,8 @@ func TestDesktopDualMcpSoak(t *testing.T) {
 	}
 
 	var inCrash atomic.Bool
-	var isoChecks, isoFails atomic.Int64
+	var sameSessionChecks, sameSessionFails atomic.Int64
+	var unbootstrappedChecks, unbootstrappedFails atomic.Int64
 	var tokenRefreshes atomic.Int64
 	var stateFailedHits atomic.Int64
 	var failedLatched atomic.Bool
@@ -771,54 +778,62 @@ func TestDesktopDualMcpSoak(t *testing.T) {
 
 	var probeTransportRetries atomic.Int64
 	var probeSkippedCycles atomic.Int64
+	// probeSession 经 HTTP 带指定 mcp-session-id 调 memory_put，期望被 Eva 引导门以
+	// bootstrapCode 拒绝。只有拿到服务端明确应答才计一次判定；传输层失败只重试不计数，
+	// 否则崩溃边界的连接重置会被算成隔离失败。
+	probeSession := func(sid string, checks, fails *atomic.Int64) {
+		definitive := false
+		for attempt := 0; attempt < 5; attempt++ {
+			if inCrash.Load() {
+				break
+			}
+			callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			tr, _, err := callToolHTTP(callCtx, baseURL(cfg.MCPBind), tokenFn(), sid, "memory_put", map[string]any{
+				"namespace": "soak-http-ns",
+				"kind":      "fact",
+				"key":       fmt.Sprintf("iso-probe-%d-%d", time.Now().UnixNano(), soakHTTPCounter.Add(1)),
+				"content":   "cross channel isolation probe must be blocked",
+			})
+			cancel()
+			if err != nil {
+				probeTransportRetries.Add(1)
+				time.Sleep(600 * time.Millisecond)
+				continue
+			}
+			definitive = true
+			code := ""
+			if len(tr.Structured) > 0 {
+				var sc struct {
+					Code string `json:"code"`
+				}
+				_ = json.Unmarshal(tr.Structured, &sc)
+				code = sc.Code
+			}
+			checks.Add(1)
+			if !tr.IsError || code != bootstrapCode {
+				fails.Add(1)
+				t.Logf("跨通道隔离探针真实失败（服务端应答）sid=%q isErr=%v code=%s", sid, tr.IsError, code)
+			}
+			break
+		}
+		if !definitive {
+			if inCrash.Load() {
+				probeSkippedCycles.Add(1)
+			} else {
+				t.Logf("警告：非崩溃窗口内探针 5 次传输尝试未拿到应答 sid=%q", sid)
+			}
+		}
+	}
 	probeIsolation := func() {
 		if inCrash.Load() {
 			probeSkippedCycles.Add(1)
 			return
 		}
-		for _, sid := range []string{"desktop", "unbootstrapped-http-probe"} {
-			definitive := false
-			for attempt := 0; attempt < 5; attempt++ {
-				if inCrash.Load() {
-					break
-				}
-				callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				tr, _, err := callToolHTTP(callCtx, baseURL(cfg.MCPBind), tokenFn(), sid, "memory_put", map[string]any{
-					"namespace": "soak-http-ns",
-					"kind":      "fact",
-					"key":       fmt.Sprintf("iso-probe-%d-%d", time.Now().UnixNano(), soakHTTPCounter.Add(1)),
-					"content":   "cross channel isolation probe must be blocked",
-				})
-				cancel()
-				if err != nil {
-					probeTransportRetries.Add(1)
-					time.Sleep(600 * time.Millisecond)
-					continue
-				}
-				definitive = true
-				code := ""
-				if len(tr.Structured) > 0 {
-					var sc struct {
-						Code string `json:"code"`
-					}
-					_ = json.Unmarshal(tr.Structured, &sc)
-					code = sc.Code
-				}
-				isoChecks.Add(1)
-				if !tr.IsError || code != bootstrapCode {
-					isoFails.Add(1)
-					t.Logf("跨通道隔离探针真实失败（服务端应答）sid=%q isErr=%v code=%s", sid, tr.IsError, code)
-				}
-				break
-			}
-			if !definitive {
-				if inCrash.Load() {
-					probeSkippedCycles.Add(1)
-				} else {
-					t.Logf("警告：非崩溃窗口内探针 5 次传输尝试未拿到应答 sid=%q", sid)
-				}
-			}
-		}
+		// 两个 session 键测的不是同一件事，分开计数与判定：
+		//   desktop 与本地 stdio 会话键相同 → 跨通道不共享引导戳（dual 模式的隔离目标）
+		//   unbootstrapped-http-probe 从未引导   → 既有 Eva 门对未引导会话的拒绝（对照组）
+		probeSession("desktop", &sameSessionChecks, &sameSessionFails)
+		probeSession("unbootstrapped-http-probe", &unbootstrappedChecks, &unbootstrappedFails)
 	}
 	// 初始隔离检查
 	probeIsolation()
@@ -1046,10 +1061,15 @@ func TestDesktopDualMcpSoak(t *testing.T) {
 	res.UnexpectedErrorSamples = soakGroup.samples
 	soakGroup.mu.Unlock()
 
-	res.CrossChannelChecks = int(isoChecks.Load())
+	// 合计键是两类探针之和，保留给只看总量的读者；判定用分项键
+	res.SameSessionChecks = int(sameSessionChecks.Load())
+	res.SameSessionFailures = int(sameSessionFails.Load())
+	res.UnbootstrappedChecks = int(unbootstrappedChecks.Load())
+	res.UnbootstrappedFailures = int(unbootstrappedFails.Load())
+	res.CrossChannelChecks = res.SameSessionChecks + res.UnbootstrappedChecks
+	res.CrossChannelFailures = res.SameSessionFailures + res.UnbootstrappedFailures
 	res.ProbeTransportRetries = int(probeTransportRetries.Load())
 	res.ProbeSkippedCycles = int(probeSkippedCycles.Load())
-	res.CrossChannelFailures = int(isoFails.Load())
 	res.TokenRefreshCount = int(tokenRefreshes.Load())
 
 	// 验证 SaveConfig 落盘 hub.json 保留 dualMcp=true
@@ -1083,9 +1103,15 @@ func TestDesktopDualMcpSoak(t *testing.T) {
 	if res.UnexpectedLocalErrs > 0 || res.UnexpectedHTTPErrs > 0 {
 		addFail(fmt.Sprintf("崩溃窗口外出现非预期错误：local=%d http=%d", res.UnexpectedLocalErrs, res.UnexpectedHTTPErrs))
 	}
+	// P1_SOAK_MIN_ISO 是两类探针合计的判定数下限（驱动脚本按 周期数×2 计算，上限 20）。
+	// 分项判定后每个 session 各占一半：15 分钟实测合计 94 次，同 sid 一侧约 47 次，
+	// 单侧下限取合计下限的一半。两侧都必须拿到足够多的服务端明确应答，缺任一侧都算异常
 	minIso := envInt("P1_SOAK_MIN_ISO", 20)
-	if res.CrossChannelFailures > 0 || res.CrossChannelChecks < minIso {
-		addFail(fmt.Sprintf("跨通道隔离检查异常：checks=%d failures=%d", res.CrossChannelChecks, res.CrossChannelFailures))
+	minIsoEach := max(1, (minIso+1)/2)
+	if res.SameSessionFailures > 0 || res.UnbootstrappedFailures > 0 ||
+		res.SameSessionChecks < minIsoEach || res.UnbootstrappedChecks < minIsoEach {
+		addFail(fmt.Sprintf("跨通道隔离检查异常：sameSession checks=%d failures=%d, unbootstrapped checks=%d failures=%d（单侧下限 %d）",
+			res.SameSessionChecks, res.SameSessionFailures, res.UnbootstrappedChecks, res.UnbootstrappedFailures, minIsoEach))
 	}
 	if !res.SaveConfigDiskDualMCP {
 		addFail("SaveConfig 后磁盘 hub.json 未保留 dualMcp=true")

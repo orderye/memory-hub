@@ -166,9 +166,21 @@ impl ToolDispatcher {
         let mut merged: Vec<(f32, mem_core::MemoryEntry)> = Vec::new();
         let mut experiences: Vec<Value> = Vec::new();
 
-        for ns in &namespaces {
-            let q = mem_core::SearchQuery {
-                namespace: ns.clone(),
+        // X-9：记忆检索走批量扇出——查询嵌入只算一次，命名空间检索有界并发（4 路），
+        // 返回时已按原命名空间顺序与分数排序。
+        let build_q = |ns: &str| -> Option<mem_core::SearchQuery> {
+            let scene = match (req.scene, filter.as_ref().and_then(|f| f.scene)) {
+                (Some(a), Some(b)) if a != b => return None,
+                (Some(a), _) => Some(a),
+                (None, b) => b,
+            };
+            let layer = match (req.layer, filter.as_ref().and_then(|f| f.layer)) {
+                (Some(a), Some(b)) if a != b => return None,
+                (Some(a), _) => Some(a),
+                (None, b) => b,
+            };
+            Some(mem_core::SearchQuery {
+                namespace: ns.to_string(),
                 query_text: req.query_text.clone(),
                 kinds: merge_kind_filter(req.kinds.as_deref(), filter.as_ref()),
                 tags: merge_tag_filter(req.tags.as_deref(), filter.as_ref()),
@@ -179,42 +191,39 @@ impl ToolDispatcher {
                         .map(|f| f.statuses.contains(&mem_core::MemoryStatus::Archived))
                         .unwrap_or(false),
                 min_score: req.min_score,
-                scene: match (req.scene, filter.as_ref().and_then(|f| f.scene)) {
-                    (Some(a), Some(b)) if a != b => {
-                        // 集合与请求声明了不同场景：交集为空，该命名空间不产出结果
-                        continue;
-                    }
-                    (Some(a), _) => Some(a),
-                    (None, b) => b,
-                },
-                layer: match (req.layer, filter.as_ref().and_then(|f| f.layer)) {
-                    (Some(a), Some(b)) if a != b => continue,
-                    (Some(a), _) => Some(a),
-                    (None, b) => b,
-                },
+                scene,
+                layer,
                 valid_at: req.valid_at,
                 include_superseded: req.include_superseded,
                 tier_scope: req.tier_scope,
                 min_provenance: req.min_provenance,
-            };
-            match self.memory.search(auth, q).await {
-                Ok(results) => {
-                    for s in results {
-                        if let Some(f) = &filter {
-                            if !f.statuses.is_empty() && !f.statuses.contains(&s.item.status) {
-                                continue;
-                            }
-                        }
-                        merged.push((s.score, s.item));
-                    }
-                }
-                Err(e) if Self::scope_denial_is_skippable(&e, fan_out) => skipped.push(ns.clone()),
-                Err(e) => return ToolCallResult::error(&e),
-            }
-
-            // 集合显式包含经验时，同一范围内附带经验检索（分数体系不同，单独返回）
+                ..Default::default()
+            })
+        };
+        let search_queries: Vec<mem_core::SearchQuery> =
+            namespaces.iter().filter_map(|ns| build_q(ns)).collect();
+        let (mem_skipped, mem_rows) = match self
+            .memory
+            .search_collection(auth, &search_queries, fan_out)
+            .await
+        {
+            Ok(out) => out,
+            Err(e) => return ToolCallResult::error(&e),
+        };
+        skipped.extend(mem_skipped);
+        for s in mem_rows {
             if let Some(f) = &filter {
-                if f.include_experiences {
+                if !f.statuses.is_empty() && !f.statuses.contains(&s.item.status) {
+                    continue;
+                }
+            }
+            merged.push((s.score, s.item));
+        }
+
+        // 集合显式包含经验时，同一范围内附带经验检索（分数体系不同，单独返回）
+        if let Some(f) = &filter {
+            if f.include_experiences {
+                for ns in &namespaces {
                     let service = self
                         .working_memory
                         .clone()
@@ -263,31 +272,27 @@ impl ToolDispatcher {
         merged.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         merged.truncate(req.top_k.clamp(1, 50));
 
-        // 透出未决冲突标记：仅查命中结果涉及的命名空间（账户沙箱隔离），查询失败只告警不阻塞检索
+        // 透出未决冲突标记：仅查命中结果涉及的命名空间（账户沙箱隔离），查询失败只告警不阻塞检索。
+        // 按命中条目 id 在存储侧过滤，不把命名空间的全部未决提案拉回。
         let mut conflict_map: std::collections::HashMap<uuid::Uuid, Vec<uuid::Uuid>> =
             std::collections::HashMap::new();
         if !merged.is_empty() {
             let scoped_store =
                 mem_core::AccountScopedStore::new(self.store.clone(), auth.account_id);
-            let mut hit_namespaces: Vec<&str> =
-                merged.iter().map(|(_, e)| e.namespace.as_str()).collect();
-            hit_namespaces.sort_unstable();
-            hit_namespaces.dedup();
-            for ns in hit_namespaces {
-                match mem_core::IntegrationStore::list_proposals(
-                    &scoped_store,
-                    ns,
-                    Some(mem_core::ProposalStatus::Open),
-                )
-                .await
+            let mut ids_by_namespace: std::collections::BTreeMap<&str, Vec<uuid::Uuid>> =
+                std::collections::BTreeMap::new();
+            for (_, e) in &merged {
+                ids_by_namespace
+                    .entry(e.namespace.as_str())
+                    .or_default()
+                    .push(e.id);
+            }
+            for (ns, ids) in ids_by_namespace {
+                match mem_core::IntegrationStore::open_conflict_links(&scoped_store, ns, &ids).await
                 {
-                    Ok(proposals) => {
-                        for p in proposals {
-                            if p.kind == mem_core::IntegrationKind::Conflict {
-                                for mid in p.member_ids {
-                                    conflict_map.entry(mid).or_default().push(p.id);
-                                }
-                            }
+                    Ok(links) => {
+                        for (proposal_id, memory_id) in links {
+                            conflict_map.entry(memory_id).or_default().push(proposal_id);
                         }
                     }
                     Err(e) => {

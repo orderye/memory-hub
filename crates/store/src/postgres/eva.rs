@@ -137,6 +137,27 @@ impl EvaStore for PostgresHubStore {
         row.as_ref().map(charter_from_row).transpose()
     }
 
+    async fn get_active_charter_versions(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<EvaCharterVersion>> {
+        // distinct on 每个目标取最高版本；外层按目标排序以保持确定性
+        let rows = sqlx::query(
+            "select * from ( \
+               select distinct on (target) id, account_id, target, version, content, sha256, policy_yaml, \
+                      reason, status, parent_version_id, created_by, created_at \
+               from eva_charter_versions \
+               where account_id = $1 and status = 'active' \
+               order by target, version desc \
+             ) t order by target",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        rows.iter().map(charter_from_row).collect()
+    }
+
     async fn list_charter_versions(
         &self,
         account_id: &str,
@@ -536,6 +557,50 @@ impl EvaStore for PostgresHubStore {
             created_by: r.try_get("created_by").pg()?,
             created_at: r.try_get("created_at").pg()?,
         }))
+    }
+
+    async fn get_tool_versions(
+        &self,
+        account_id: &str,
+        refs: &[(String, String)],
+    ) -> Result<Vec<EvaToolVersion>> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // uq_eva_tool_versions_acct_name_ver 保证 (name, version) 唯一；多参数 unnest 成对展开
+        let rows = sqlx::query(
+            "select v.id, v.tool_id, v.account_id, v.name, v.version, v.description, \
+                    v.input_schema, v.pipeline_def, v.test_cases, v.status, v.created_by, v.created_at \
+             from eva_tool_versions v \
+             join unnest($2::text[], $3::text[]) as r(name, version) \
+               on v.name = r.name and v.version = r.version \
+             where v.account_id = $1 \
+             order by v.name, v.version, v.created_at desc",
+        )
+        .bind(account_id)
+        .bind(refs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>())
+        .bind(refs.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>())
+        .fetch_all(&self.pool)
+        .await
+        .pg()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            out.push(EvaToolVersion {
+                id: r.try_get("id").pg()?,
+                tool_id: r.try_get("tool_id").pg()?,
+                account_id: r.try_get("account_id").pg()?,
+                name: r.try_get("name").pg()?,
+                version: r.try_get("version").pg()?,
+                description: r.try_get("description").pg()?,
+                input_schema: r.try_get("input_schema").pg()?,
+                pipeline_def: r.try_get("pipeline_def").pg()?,
+                test_cases: r.try_get("test_cases").pg()?,
+                status: r.try_get("status").pg()?,
+                created_by: r.try_get("created_by").pg()?,
+                created_at: r.try_get("created_at").pg()?,
+            });
+        }
+        Ok(out)
     }
 
     async fn activate_tool_version(
